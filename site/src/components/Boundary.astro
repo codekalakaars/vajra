@@ -34,8 +34,10 @@ const outside = [
     <p class="eyebrow">The boundary</p>
     <h2 id="boundary-heading">What the agent can reach, and what they cannot see.</h2>
     <p class="lede">
-      With no <code>.vajra.json</code>, the project is read-only: the agent can read it and create
-      new files in its root, and detected secrets are hidden. You choose what else it may change.
+      Under the balanced default, the agent can read the project and
+      create new files in its root (unless a hidden secret sits directly there), detected secrets
+      are hidden, and you choose what else it may change in the dashboard or with a policy file
+      passed by <code>--policy</code>.
     </p>
 
     <div class="panel cut">

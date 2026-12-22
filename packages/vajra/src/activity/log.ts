@@ -1,3 +1,4 @@
+import { forgetPermissions } from '../session/permissions-db.js'
 import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync, writeSync, chmodSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
@@ -194,6 +195,13 @@ export class ActivityLog {
     try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
   }
 
+  setHelperWaiting(waiting: boolean): void {
+    if (this.fd === null || (this.meta.helperWaiting === true) === waiting) return
+    if (waiting) this.meta.helperWaiting = true
+    else delete this.meta.helperWaiting
+    try { writeAtomic(join(this.dir, 'meta.json'), JSON.stringify(this.meta)) } catch {}
+  }
+
   setPolicyHash(hash: string): void {
     if (this.fd === null || this.meta.policyHash === hash) return
     this.meta.policyHash = hash
@@ -260,6 +268,10 @@ export function listSessions(root = activityRoot()): StoredSession[] {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return []
+    if (code === 'ENOTDIR') {
+      // A disabled activity leaf has no logs. A broken state ancestor is still a configuration error.
+      try { if (lstatSync(root).isFile()) return [] } catch {}
+    }
     throw new Error(`the activity directory ${root} cannot be read (${error instanceof Error ? error.message : String(error)}); check XDG_STATE_HOME and the directory's permissions`)
   }
   const sessions: StoredSession[] = []
@@ -326,6 +338,7 @@ export function pruneActivity(root = activityRoot(), policy: RetentionPolicy = {
       failures.push({ id: candidate.id, dir: candidate.dir, message: error instanceof Error ? error.message : String(error) })
     }
   }
+  try { forgetPermissions(root, removed.map(candidate => candidate.id)) } catch {}
   const removedBytes = removed.reduce((sum, candidate) => sum + candidate.sizeBytes, 0)
   return {
     removed,
@@ -374,6 +387,7 @@ export function removeSessionRecord(id: string, root = activityRoot()): RemoveSe
   if (!removeSessionDir(dir)) {
     return { ok: false, reason: 'not-removable', message: `session ${id} could not be removed; left alone` }
   }
+  try { forgetPermissions(root, [id]) } catch {}
   return { ok: true, message: `Removed session ${id}.` }
 }
 

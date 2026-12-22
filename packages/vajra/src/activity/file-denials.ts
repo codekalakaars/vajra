@@ -28,6 +28,7 @@ export interface DenialSnapshot {
   defaultRights: PolicyRights
   fromFile: boolean
   preset: string
+  sessionPolicyLabel?: string
   git: 'read-only' | 'commit'
   policyFile: string
   readOnlyGrants: readonly string[]
@@ -96,10 +97,11 @@ function rightWords(rights: EffectiveRights): string {
 }
 
 function sourceOf(snapshot: DenialSnapshot): string {
-  return snapshot.fromFile ? '.vajra.json' : `the ${snapshot.preset} default`
+  return snapshot.sessionPolicyLabel ?? (snapshot.fromFile ? '.vajra.json' : `the ${snapshot.preset} default`)
 }
 
 function entryWhere(snapshot: DenialSnapshot, entry: string): string {
+  if (snapshot.sessionPolicyLabel !== undefined) return `entry "${entry}" in ${snapshot.sessionPolicyLabel}`
   return snapshot.fromFile
     ? `.vajra.json entry "${entry}"`
     : `the ${snapshot.preset} default's entry "${entry}" (no .vajra.json here; in memory, nothing written)`
@@ -124,7 +126,7 @@ function hiddenDenial(snapshot: DenialSnapshot, rel: string, entry: string, path
     rule,
     fix: secret
       ? `leave it hidden unless the agent really needs it; check: vajra why ${path}`
-      : `show it only if the agent really needs it (remove read: false in .vajra.json); check: vajra why ${path}`,
+      : `show it only if the agent really needs it (review read access in the dashboard or in the explicit session policy); check: vajra why ${path}`,
   }
 }
 
@@ -161,6 +163,11 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
 
   const entryFix = (rel: string, needed: 'read' | 'write' | 'delete', ruleKey: string | null, op: FileOp): string => {
     const gitIndex = rel.split('/').indexOf('.git')
+    if (snapshot.sessionPolicyLabel !== undefined) {
+      const target = gitIndex > 0 ? rel.split('/').slice(0, gitIndex).join('/') : needed === 'delete' || op === 'create' || op === 'mkdir' ? dirname(rel) : rel
+      const right = op === 'create' || op === 'mkdir' ? 'creation' : needed
+      return `review ${right} access for "${target}" in the dashboard (vajra ui)`
+    }
     if (gitIndex > 0) {
       const repoFolder = rel.split('/').slice(0, gitIndex).join('/')
       return `add a "${repoFolder}/": { "${needed}": true } entry to .vajra.json (path rules cannot name anything under a .git folder; protected git pieces stay read-only)`
@@ -186,7 +193,9 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     return finish({
       kind: 'refused',
       rule: `git is read-only in this project, so "${rel}" cannot be written; path rules cannot name anything under .git`,
-      fix: `enable git commit mode for this project: the top-level "git": "commit" in .vajra.json (trusted with vajra trust), the dashboard's Git mode, or --git commit for this run; check: vajra why ${path}`,
+      fix: snapshot.sessionPolicyLabel !== undefined
+        ? `enable git commit mode in the dashboard or with --git commit for this run; check: vajra why ${path}`
+        : `enable git commit mode for this project: the top-level "git": "commit" in .vajra.json (trusted with vajra trust), the dashboard's Git mode, or --git commit for this run; check: vajra why ${path}`,
     })
   }
 
@@ -201,7 +210,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       if (snapshot.git !== 'commit' && rel.split('/').includes('.git')) return gitDenial(path, rel)
       const rule = rights.ruleKey !== null
         ? `${entryWhere(snapshot, rights.ruleKey)} gives ${rightWords(rights)}`
-        : snapshot.fromFile
+        : snapshot.sessionPolicyLabel !== undefined ? `${snapshot.sessionPolicyLabel}'s default gives ${rightWords(rights)}` : snapshot.fromFile
           ? `no entry in .vajra.json names "${rel}", so the file's default gives ${rightWords(rights)}`
           : `no .vajra.json here, so the ${snapshot.preset} default policy (in memory, nothing written) gives ${rightWords(rights)}`
       return finish({ kind: 'refused', rule, fix: `${entryFix(rel, 'read', rights.ruleKey, op)}; check: vajra why ${path}` })
@@ -211,7 +220,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
       return finish({
         kind: 'refused',
         rule: `.vajra.json itself stays read-only and undeletable under the policy default`,
-        fix: `edit .vajra.json from outside the shell, in the dashboard (vajra ui); check: vajra why ${path}`,
+        fix: `edit the legacy file from outside the shell; choose session rights in the dashboard (vajra ui); check: vajra why ${path}`,
       })
     }
     const protectedHit = protectedSorted.find(root => covers(root, path))
@@ -248,7 +257,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     if (granted) return null
     const rule = rights.ruleKey !== null
       ? `${entryWhere(snapshot, rights.ruleKey)} gives ${rightWords(rights)}`
-      : snapshot.fromFile
+      : snapshot.sessionPolicyLabel !== undefined ? `${snapshot.sessionPolicyLabel}'s default gives ${rightWords(rights)}` : snapshot.fromFile
         ? `no entry in .vajra.json names "${rel}", so the file's default gives ${rightWords(rights)}`
         : `no .vajra.json here, so the ${snapshot.preset} default policy (in memory, nothing written) gives ${rightWords(rights)}`
     return finish({ kind: 'refused', rule, fix: `${entryFix(rel, needed, rights.ruleKey, op)}; check: vajra why ${path}` })
@@ -289,7 +298,7 @@ export function createFileDenialEvaluator(snapshot: DenialSnapshot): DenialEvalu
     }
     return finish({
       kind: inView === false ? 'hidden' : 'refused',
-      rule: `not granted (deny by default): no rule in .vajra.json, your configuration or an agent profile grants "${path}" in this session`,
+      rule: `not granted (deny by default): no session rule, user configuration or agent profile grants "${path}"`,
       fix: `grant it in your configuration or in the dashboard (vajra ui) only if the agent really needs it; check: vajra why ${path}`,
     })
   }

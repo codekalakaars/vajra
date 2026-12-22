@@ -6,7 +6,8 @@
 <h2 id="record">The record</h2>
 <p>Sessions are recorded under <code>$XDG_STATE_HOME/vajra/activity</code> (else <code>~/.local/state/vajra/activity</code>), directories <code>0700</code> and files <code>0600</code>, written only by the outer <code>vajra</code> process.</p>
 <p>That path is under your home directory, which the confined shell cannot see, so an agent cannot read or edit its own record.</p>
-<p>If the record cannot be made (a full disk, an unwritable state directory), Vajra prints one line — <code>vajra: activity recording is off: …</code> — and the session runs normally.</p>
+<p>The activity header's policy line is the preset (<code>balanced</code>/<code>review</code>), <code>imported</code>, or <code>dashboard</code>; its source class is <code>preset</code>, <code>session</code>, <code>file</code> (legacy) or <code>unknown</code>. The full rules snapshot and source are in the session&rsquo;s permission revisions.</p>
+<p>If the record cannot be made (a full disk, an unwritable state directory), Vajra prints one line — <code>vajra: activity recording is off: …</code> — and the session runs normally. One exception: each session&rsquo;s permissions revisions are kept in <code>vajra.db</code> beside the activity records, and a session whose permissions cannot be recorded does not start. <code>vajra session permissions &lt;session&gt;</code> shows each revision, the policy source and rules snapshot, and when it was in force; every start, dashboard restart under changed rules and live host change appends one. <code>vajra activity show</code> and <code>export</code> link to them, and <code>prune</code> removes them with the session (including permission-only sessions with no activity record).</p>
 <div class="codeblock"><pre><code>vajra activity
 vajra activity show last
 vajra activity suggest last
@@ -57,5 +58,5 @@ vajra activity export last --format json --output report.json</code></pre></div>
 <li>Automatically at session start, and on demand with <code>vajra activity prune</code>: keep the newest <strong>200</strong> sessions, none ended more than <strong>30 days</strong> ago, under <strong>500M</strong> in total, deleting oldest first.</li>
 <li>Each <code>prune</code> flag (<code>--keep</code>, <code>--older-than &lt;days&gt;d</code>, <code>--max-size</code>) overrides its default for that run; a limit not named still applies.</li>
 <li><code>--dry-run</code> prints what would be removed and removes nothing.</li>
-<li>A session still running is never removed, and anything that is not a recognisable session directory is left exactly as it is.</li>
+<li>A session still running is never removed, and anything that is not a recognisable session directory is left exactly as it is. Permission-only sessions with no activity record follow the same age and count limits on their <code>vajra.db</code> rows.</li>
 </ul>

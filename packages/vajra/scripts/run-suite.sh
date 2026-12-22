@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Run the whole vajra test suite, one run at a time on this machine (machine-wide lock, low priority; run from packages/vajra after a build).
-#   scripts/run-suite.sh [test files...]   # default: test/**/*.test.mjs
+# Run vajra tests without overloading the machine, however many checkouts are testing at once (low priority; build first).
+#   scripts/run-suite.sh                     the whole suite: one at a time on this machine, 4 test files at once
+#   scripts/run-suite.sh <test files...>     a few files: does not wait for a full run
+#   scripts/run-suite.sh --changed [base]    the test files nearest to what changed since base (default origin/staging)
+# Full runs share one lock. A run of at most 12 files takes one of 2 small slots instead and runs 2 files at once, so the worst case is 4 + 2 x 2 = 8 test files at once on the machine.
 # Watchdog: the idle timeout (default 600s) must stay above the 300s per-test timeout, or a merely slow test is mistaken for a hung one.
 set -uo pipefail
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
@@ -27,20 +30,53 @@ if [ "$IDLE_TIMEOUT" -lt 1 ] || [ "$KILL_GRACE" -lt 1 ]; then
   echo "run-suite.sh: idle timeout and kill grace must be at least 1 second" >&2; exit 2
 fi
 
+SMALL_SLOTS=2
+SMALL_FILES=12
+if [ "${1:-}" = "--changed" ]; then
+  picked=$(node scripts/affected-tests.mjs "${@:2}") || exit 2
+  if [ -z "$picked" ]; then echo "run-suite.sh: no test file is near the change; run the full suite before calling it done" >&2; exit 0; fi
+  mapfile -t files <<< "$picked"
+  printf '  %s\n' "${files[@]}" >&2
+  echo "run-suite.sh: this is a quick check; run the full suite before calling the change done" >&2
+else
+  files=("$@")
+fi
+small=1
+if [ ${#files[@]} -eq 0 ] || [ ${#files[@]} -gt "$SMALL_FILES" ]; then small=0; fi
+# A pattern can stand for any number of files, so it counts as a full run.
+for file in "${files[@]}"; do case "$file" in *[*?[]*) small=0 ;; esac; done
+[ ${#files[@]} -eq 0 ] && files=("test/**/*.test.mjs")
+
 # Hold the machine-wide lock on a descriptor this supervisor keeps for the whole run (no flock parent to orphan it; the runner closes the descriptor before exec, so no descendant can hold the lock after we exit).
 if [ ! -d "$(dirname "$LOCK")" ]; then
   echo "run-suite.sh: lock file directory does not exist: $(dirname "$LOCK") (VAJRA_TEST_LOCK=$LOCK)" >&2
   exit 1
 fi
-exec {lockfd}>>"$LOCK"
+if [ "$small" -eq 1 ]; then
+  # The kernel drops a slot when its holder dies, however it dies, so none can be lost.
+  concurrency="${VAJRA_TEST_CONCURRENCY:-2}"
+  lock_deadline=$((SECONDS + 7200))
+  lockfd=""
+  while [ -z "$lockfd" ]; do
+    for ((slot = 1; slot <= SMALL_SLOTS; slot++)); do
+      exec {slotfd}>>"$LOCK.small.$slot"
+      if flock -n "$slotfd"; then lockfd=$slotfd; break; fi
+      exec {slotfd}>&-
+    done
+    [ -n "$lockfd" ] && break
+    if [ "$SECONDS" -ge "$lock_deadline" ]; then echo "run-suite.sh: timed out after 7200s waiting for a small-run slot ($LOCK.small.*)" >&2; exit 75; fi
+    sleep 0.5
+  done
+else
+  concurrency="${VAJRA_TEST_CONCURRENCY:-4}"
+  exec {lockfd}>>"$LOCK"
+fi
 if ! flock -w 7200 "$lockfd"; then
   echo "run-suite.sh: timed out after 7200s waiting for the machine-wide suite lock ($LOCK); another run may still be going" >&2
   exit 75
 fi
+if [ "$small" -eq 1 ]; then echo "run-suite.sh: small run in slot $slot, ${#files[@]} test file(s), $concurrency at once" >&2; fi
 close_lock="exec ${lockfd}>&-"
-
-files=("$@")
-[ ${#files[@]} -eq 0 ] && files=("test/**/*.test.mjs")
 
 log_file=$(mktemp "${TMPDIR:-/tmp}/.vajra-suite-log.XXXXXX") || exit 1
 marker_file=$(mktemp "${TMPDIR:-/tmp}/.vajra-suite-start.XXXXXX") || { rm -f "$log_file"; exit 1; }
@@ -48,6 +84,7 @@ marker_file=$(mktemp "${TMPDIR:-/tmp}/.vajra-suite-start.XXXXXX") || { rm -f "$l
 runner_pid=""
 tail_pid=""
 runner_cgroup=""
+runner_started=0
 cleaning=0
 
 # Read /proc/<pid>/stat fields 3/4/5; the comm in parentheses may contain spaces, so strip up to the last ')'.
@@ -139,7 +176,15 @@ running_files() {
   return $((1 - found))
 }
 
+# Vajra processes of this checkout, begun since the runner started, that left its group: a dashboard detaches on purpose, so a test that starts one in the background has to stop it. Another session on this checkout could be listed too, so they are named and never killed.
+detached_processes() {
+  ps -eo pid=,etimes=,pgid=,args= 2>/dev/null \
+    | VAJRA_CLI="$PWD/dist/cli/index.js" awk -v group="$runner_pid" -v age="$((SECONDS - runner_started + 1))" '$2 <= age && $3 != group && index($0, ENVIRON["VAJRA_CLI"]) { sub(/^ +/, ""); print "  " substr($0, 1, 400) }'
+}
+
 report_leftovers() {
+  local detached
+  detached=$(detached_processes)
   local gpids count=0 tmpcount cgcount=0 tmpdirs cgdirs="" pid
   gpids=$(group_pids "$runner_pid")
   for pid in $gpids; do count=$((count + 1)); done
@@ -154,6 +199,7 @@ report_leftovers() {
     if [ -n "$gpids" ]; then printf '  group pids: %s\n' "$(echo $gpids | cut -c1-200)"; fi
     if [ -n "$tmpdirs" ]; then echo "$tmpdirs" | sed 's/^/  temp: /'; fi
     if [ -n "$cgdirs" ]; then echo "$cgdirs" | sed 's/^/  cgroup: /'; fi
+    if [ -n "$detached" ]; then echo "vajra suite: still running after this run, in the background (pid, seconds, group, command); stop them if a test left them:"; echo "$detached"; fi
   } >&2
 }
 
@@ -200,9 +246,10 @@ watchdog_fire() {
 if [ -n "${VAJRA_SUITE_COMMAND:-}" ]; then
   setsid bash -c "$close_lock; exec nice -n 10 bash -c \"\$VAJRA_SUITE_COMMAND\" _ \"\$@\"" _ "${files[@]}" >>"$log_file" 2>&1 &
 else
-  setsid bash -c "$close_lock; exec \"\$@\"" _ nice -n 10 node --test --test-concurrency="${VAJRA_TEST_CONCURRENCY:-4}" --test-timeout=300000 --test-reporter=spec "${files[@]}" >>"$log_file" 2>&1 &
+  setsid bash -c "$close_lock; exec \"\$@\"" _ nice -n 10 node --test --test-concurrency="$concurrency" --test-timeout=300000 --test-reporter=spec "${files[@]}" >>"$log_file" 2>&1 &
 fi
 runner_pid=$!
+runner_started=$SECONDS
 runner_cgroup=$(awk -F: '/^0::/{print $3}' "/proc/$runner_pid/cgroup" 2>/dev/null || true)
 
 bash -c "$close_lock; exec tail -F -s 0.2 -n +1 \"\$1\"" _ "$log_file" 2>/dev/null &

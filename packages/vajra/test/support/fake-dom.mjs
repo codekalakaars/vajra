@@ -147,12 +147,23 @@ class FakeElement {
 
   getAttribute(name) { return name in this._attributes ? this._attributes[name] : null }
 
+  removeAttribute(name) {
+    delete this._attributes[name]
+    if (name === 'hidden') this.hidden = false
+    else if (name === 'disabled') this.disabled = false
+  }
+
   focus() {
     this._focused = true
     if (this._harness) {
       this._harness.focusedElement = this
       this._harness.focusCalls.push(this)
+      if (this._harness.document) this._harness.document.activeElement = this
     }
+  }
+
+  scrollIntoView() {
+    if (this._harness) this._harness.scrollCalls.push(this)
   }
 
   click() {
@@ -223,6 +234,19 @@ class FakeDocument {
     this.body = body
     this.documentElement = body
     this.activeElement = null
+    this._listeners = {}
+  }
+
+  addEventListener(type, callback) {
+    if (!this._listeners[type]) this._listeners[type] = []
+    this._listeners[type].push(callback)
+  }
+
+  removeEventListener(type, callback) {
+    const list = this._listeners[type]
+    if (!list) return
+    const at = list.indexOf(callback)
+    if (at >= 0) list.splice(at, 1)
   }
 
   getElementById(id) {
@@ -328,7 +352,7 @@ function normalizeRouteResult(result, url) {
 }
 
 export class FakePageHarness {
-  constructor(html, { routes = {}, hash = '#token=test-token', pathname = '/', confirm = () => true } = {}) {
+  constructor(html, { routes = {}, hash = '#token=test-token', pathname = '/', port = '', confirm = () => true } = {}) {
     listenForPageErrors()
     this.routes = routes
     this.textWrites = []
@@ -336,6 +360,7 @@ export class FakePageHarness {
     this.confirmCalls = []
     this.focusCalls = []
     this.focusedElement = null
+    this.scrollCalls = []
     this.clipboardWrites = []
     this.historyCalls = []
     this.anchorClicks = []
@@ -351,7 +376,7 @@ export class FakePageHarness {
     const body = buildInitialTree(this, html)
     this.document = strictDocument(new FakeDocument(this, body))
 
-    this.location = { hash, pathname, search: '', href: `http://127.0.0.1${pathname}${hash}` }
+    this.location = { hash, pathname, search: '', port, href: `http://127.0.0.1${port ? `:${port}` : ''}${pathname}${hash}` }
     this.history = {
       replaceState: (state, title, url) => {
         this.historyCalls.push({ state, title, url })
@@ -384,6 +409,7 @@ export class FakePageHarness {
       return normalizeRouteResult(result, call.url)
     }
 
+    this.nowMs = Date.now()
     this._sandbox = {
       document: this.document,
       window: this.window,
@@ -403,6 +429,8 @@ export class FakePageHarness {
         revokeObjectURL: url => { this.revokedUrls.push(String(url)) },
       }),
       confirm: this.window.confirm,
+      // Date.now() follows a clock the test moves (advanceTime), so a message that stays for a minimum time can be tested without waiting.
+      Date: Object.assign(class FakeDate extends Date {}, { now: () => this.nowMs }),
       console: { log: () => {}, warn: () => {}, error: () => {} },
       setInterval: (callback, ms) => {
         const entry = { id: this._nextTimerId++, callback, ms, cleared: false }
@@ -421,6 +449,8 @@ export class FakePageHarness {
     this._sandbox.window.window = this._sandbox
     this._sandbox.self = this._sandbox
   }
+
+  advanceTime(ms) { this.nowMs += ms }
 
   _makeElement(tagName) { return strictElement(new FakeElement(tagName, this)) }
 
@@ -520,6 +550,21 @@ export class FakePageHarness {
     element.value = value
     if (typeof element.oninput !== 'function') throw new Error(`fake-dom: ${element.describe()} has no oninput`)
     return element.oninput({ target: element })
+  }
+
+  // Keyboard events reach document listeners with the focused element (or the given target) as
+  // event.target, matching a browser so a page can ignore shortcuts while typing in a field.
+  keydown(key, { target, ctrlKey = false, metaKey = false, altKey = false, shiftKey = false } = {}) {
+    let prevented = false
+    const event = {
+      key,
+      target: target ?? this.document.activeElement ?? this.document.body,
+      ctrlKey, metaKey, altKey, shiftKey,
+      preventDefault() { prevented = true },
+    }
+    for (const callback of [...(this.document._listeners.keydown ?? [])]) callback(event)
+    this.lastKeydownPrevented = prevented
+    return event
   }
 
   change(element, value) {

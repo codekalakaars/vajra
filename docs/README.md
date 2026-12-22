@@ -16,10 +16,12 @@ New here? Read the [quick start](quickstart.md).
 
 | Page | Read it to |
 |------|------------|
-| [Project policy](project-policy.md) | Write `.vajra.json` |
+| [Session policy](project-policy.md) | Read or write a policy file for `--policy` |
 | [Your configuration](user-config.md) | Set per-agent defaults for every project |
+| [Session settings](settings.md) | Defaults for new sessions (global and per project), and one session's own choices |
 | [Learn mode](learn.md) | Build file rights from what a run tried to do |
 | [Network policy](network-policy.md) | Understand the allowlist and the proxy |
+| [Command rules](command-rules.md) | Block or allow commands such as `npm publish` |
 | [Git access](git-access.md) | Understand read-only and commit mode |
 | [Ecosystems](ecosystems.md) | See what each language toolchain gets |
 | [Caches](caches.md) | Package manager caches and build output |
@@ -38,6 +40,7 @@ New here? Read the [quick start](quickstart.md).
 |------|------------|
 | [Development setup](development.md) | Set up a checkout from a clean machine |
 | [Testing](testing.md) | Run the tests |
+| [Evals](evals.md) | Check that an agent can do real work inside Vajra |
 | [Releasing](releasing.md) | Package and publish |
 | [View design](view-design.md) | What exists inside the sandbox, and why |
 | [Activity tracing](activity-trace.md) | How `--trace` works |

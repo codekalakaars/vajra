@@ -6,8 +6,12 @@ import type { NetworkDenial } from '../network/session.js'
 import type { ChangeReport } from '../session/change.js'
 import type { RestartPreview } from '../session/preview.js'
 import { boundPanelActivity, boundPanelOverload, loadRunningActivity, runningBlockedFiles, runningOverload, type PanelActivity, type PanelOverload } from './activity.js'
-import { modeConfirmation, offerableTargets, saveNetworkAllow, saveNetworkMode, summariseDenials } from './network.js'
-import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draftConflict, listFolder, loadPanelPolicy, policyProblem, policyText, readPanelPolicyObject, RightsError, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, type DraftRightsChange, type GitMode, type PanelPreset, type Rights } from './rights.js'
+import { modeConfirmation, networkAllowTop, networkModeTop, networkRemoveTop, offerableTargets, saveNetworkAllow, saveNetworkMode, saveNetworkRemove, summariseDenials } from './network.js'
+import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draftBeforeRightsTop, draftConflict, draftTopWith, findInProject, gitTopWith, listFolder, loadPanelPolicy, loadPolicyTop, policyProblem, policyText, readPanelPolicyObject, RightsError, rightsTopWith, sameRights, saveDraftChanges, saveGitMode, saveRights, validateDraftRights, validateDraftRightsTop, type DraftRightsChange, type GitMode, type PanelPreset, type Rights, type SessionPolicyStore } from './rights.js'
+import type { ProjectPolicy } from '../guard/project-policy.js'
+import { checkSettingName, parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue } from '../settings/registry.js'
+import type { SettingsView } from './settings.js'
+import type { Desk } from '../delegate/desk.js'
 
 // A session's rule changes only through this private Unix socket, which the dashboard reaches after
 // verifying the session's process. The socket file's permissions (0600, in a 0700 state directory the
@@ -16,14 +20,23 @@ import { blockedFileAllow, cleanGitMode, cleanRelative, draftBeforeRights, draft
 
 export interface PanelNetwork {
   applied: NetworkPolicy | null
+  /** What the next start would use, with this run's flags and settings applied. */
+  pending?: NetworkPolicy | null
+  /** A learning run lets every host through, whatever its list says. */
+  learning?: boolean
   denials: readonly NetworkDenial[]
 }
 
 export interface ControlServerOptions {
   projectRoot: string
   preset?: PanelPreset
+  // The production path: the session's own host-side pending policy, held in memory by the shell
+  // for the life of the run. When it is given, every read and mutation here works on it and
+  // nothing reads or writes the project's .vajra.json. Without it the legacy file behaviour is
+  // kept (the helpers the explicit init/learn/undo commands use), which no production session takes.
+  sessionPolicyStore?: SessionPolicyStore
   appliedPolicy: () => string
-  /** The session was started with --git commit, which outlasts every restart and overrides the file. */
+  /** The session was started with --git commit, which outlasts every restart and overrides the pending policy. */
   gitFlag?: boolean
   agent: () => string | null
   onApply: () => void
@@ -37,6 +50,19 @@ export interface ControlServerOptions {
   network?: () => PanelNetwork | null
   activity?: () => PanelActivity
   overload?: () => PanelOverload | null
+  // The session's own settings (see settings/registry.ts): the shell supplies how they are read and changed, and this server only validates what arrives and answers. Without it the routes answer 404.
+  settings?: SettingsPort
+  // The delegation request waiting for the developer, and the one place it is answered. The agent's own socket is another one, with no way to answer. Without it the routes answer 404.
+  delegation?: Pick<Desk, 'pending' | 'decide'>
+}
+
+export interface SettingsPort {
+  view: () => SettingsView
+  // Throws SettingsError for a refusal the person should read. Returns whether the change took effect live or waits for the restart.
+  set: (name: SettingName, value: SettingValue) => 'live' | 'restart'
+  clear: (name: SettingName) => 'live' | 'restart'
+  // True while this session holds its own value for a setting another door also edits (the Git and network mode controls): that door is refused until the value is cleared, so two controls never disagree about one setting.
+  overridden: (name: SettingName) => boolean
 }
 
 export interface ControlServer {
@@ -92,10 +118,10 @@ function flag(body: Record<string, unknown>, name: string): boolean {
 
 export async function startControlServer(options: ControlServerOptions): Promise<ControlServer> {
   // File and Git changes from the dashboard are staged here, in this session's memory, and reach
-  // .vajra.json only when the person saves the reviewed batch (which then restarts the shell).
-  // The snapshot the batch started from is kept beside it, so a save that would overwrite a change
-  // made outside the dashboard in the meantime is refused instead. Discarding is simply forgetting
-  // this state; nothing was ever written. It lives and dies with this session process.
+  // the session's pending policy only when the person saves the reviewed batch (which then
+  // restarts the shell to apply it). The snapshot the batch started from is kept beside it, so a
+  // save that would overwrite a change made in the meantime is refused instead. Discarding is
+  // simply forgetting this state; nothing was ever written. It lives and dies with this session.
   interface Draft {
     baseTop: Record<string, unknown>
     rights: DraftRightsChange[]
@@ -103,14 +129,38 @@ export async function startControlServer(options: ControlServerOptions): Promise
   }
   const MAX_DRAFT_RIGHTS = 1000
   let draft: Draft | null = null
+  const store = options.sessionPolicyStore
 
   function clearDraftIfEmpty(): void {
     if (draft !== null && draft.rights.length === 0 && draft.git === null) draft = null
   }
 
+  // The pending top the dashboard shows and edits: the session store's, never a file's, when the
+  // shell supplied one; the legacy file read only on the path no production session takes.
+  function topNow(): Record<string, unknown> {
+    if (store !== undefined) return store.get()
+    return readPanelPolicyObject(options.projectRoot, options.preset)
+  }
+
+  function loadedNow(): ProjectPolicy {
+    if (store !== undefined) {
+      try {
+        return loadPolicyTop(options.projectRoot, store.get())
+      } catch (error) {
+        if (error instanceof PolicyFileError) throw new RightsError(`the current policy is not usable, so it cannot be edited here: ${error.message}`)
+        throw error
+      }
+    }
+    return loadPanelPolicy(options.projectRoot, options.preset)
+  }
+
+  function problemNow(): string | null {
+    return store !== undefined ? store.problem() : policyProblem(options.projectRoot, options.preset)
+  }
+
   function snapshotTop(): Record<string, unknown> {
     try {
-      return JSON.parse(JSON.stringify(readPanelPolicyObject(options.projectRoot, options.preset))) as Record<string, unknown>
+      return JSON.parse(JSON.stringify(topNow())) as Record<string, unknown>
     } catch (error) {
       throw new RightsError(`the current policy is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -125,9 +175,9 @@ export async function startControlServer(options: ControlServerOptions): Promise
     if (draft === null) return null
     let currentTop: Record<string, unknown>
     try {
-      currentTop = readPanelPolicyObject(options.projectRoot, options.preset)
+      currentTop = topNow()
     } catch {
-      return 'The .vajra.json on disk has changed and cannot be read, so these unsaved changes cannot be saved safely. Discard them, fix the file, then make the changes again.'
+      return 'The policy has changed and cannot be read, so these unsaved changes cannot be saved safely. Discard them, fix the policy, then make the changes again.'
     }
     return draftConflict(draft.baseTop, currentTop, draft.rights, draft.git?.to ?? null)
   }
@@ -146,6 +196,10 @@ export async function startControlServer(options: ControlServerOptions): Promise
     }
   }
 
+  function refuseWhileOverridden(name: SettingName): void {
+    if (options.settings?.overridden(name) === true) throw new RightsError(`${settingDef(name).label} is set for this session in the Settings tab, which wins over this control. Clear it there first`)
+  }
+
   // Saving "read-only" would change the file and leave the shell able to commit, so it is refused
   // with the reason rather than accepted and ignored.
   function refuseReadOnlyUnderFlag(mode: unknown): void {
@@ -155,10 +209,14 @@ export async function startControlServer(options: ControlServerOptions): Promise
   // Staging one path's rights with the session: the one place a ticked box and a blocked-file
   // allow both end up, so both are validated, conflict-checked and held unsaved the same way.
   function stageDraftRights(rawPath: unknown, isDir: boolean, desired: Rights): string {
-    const rel = validateDraftRights(options.projectRoot, rawPath, isDir, desired, options.preset)
-    const beforeNow = draftBeforeRights(options.projectRoot, rel, isDir, options.preset)
+    const rel = store !== undefined
+      ? validateDraftRightsTop(options.projectRoot, store.get(), rawPath, isDir, desired)
+      : validateDraftRights(options.projectRoot, rawPath, isDir, desired, options.preset)
+    const beforeNow = store !== undefined
+      ? draftBeforeRightsTop(options.projectRoot, store.get(), rel, isDir)
+      : draftBeforeRights(options.projectRoot, rel, isDir, options.preset)
     const existing = draft?.rights.find(change => change.path === rel)
-    // Back to the rights on disk: the change is unstaged, unless a folder above it is also
+    // Back to the pending policy's rights: the change is unstaged, unless a folder above it is also
     // staged (then this path's own rule is what keeps its rights when that folder saves).
     const stagedAncestor = draft?.rights.some(change => change.path !== rel && (change.path === '' || rel.startsWith(`${change.path}/`))) ?? false
     if (existing !== undefined && sameRights(desired, beforeNow) && !stagedAncestor) {
@@ -174,11 +232,11 @@ export async function startControlServer(options: ControlServerOptions): Promise
     return rel
   }
 
-  // The shared ending of apply and of saving a draft: restart only when the change on disk needs
+  // The shared ending of apply and of saving a draft: restart only when the pending change needs
   // one, take a live network change live when the session can, and say which happened.
   function respondApply(res: ServerResponse, extra: Record<string, unknown> = {}): void {
     // With no change report from the session, applying (or saving a batch) restarts, as it always
-    // has: the caller asked for the on-disk rules to take effect.
+    // has: the caller asked for the pending rules to take effect.
     const change = options.change?.() ?? fallbackChange(true)
     if (change.kind === 'none') return send(res, 200, { ok: true, restarted: false, ...extra })
     if (change.kind === 'live' && options.applyLive?.() === true) return send(res, 200, { ok: true, restarted: false, live: true, ...extra })
@@ -195,33 +253,63 @@ export async function startControlServer(options: ControlServerOptions): Promise
         return send(res, 409, { error: 'the shell is still starting; try again in a moment' })
       }
       if (req.method === 'GET' && url.pathname === '/api/status') {
-        const problem = policyProblem(options.projectRoot, options.preset)
+        const problem = problemNow()
         let git: 'read-only' | 'commit' = 'read-only'
-        try { git = loadPanelPolicy(options.projectRoot, options.preset).git } catch {}
-        // The page must show what the shell can do, not only what the file says.
+        try { git = loadedNow().git } catch {}
+        // The page must show what the shell can do, not only what the pending policy says.
         if (options.gitFlag) git = 'commit'
-        const change = options.change?.() ?? fallbackChange(policyText(options.projectRoot) !== options.appliedPolicy())
+        const change = options.change?.() ?? fallbackChange((store !== undefined ? store.text() : policyText(options.projectRoot)) !== options.appliedPolicy())
         const overload = boundPanelOverload(options.overload !== undefined ? options.overload() : runningOverload())
         const staged = draftView()
         // A staged batch restarts the shell when saved, exactly like a change already on disk, so
         // the preview of what resumes and what ends is offered for it too, before anything is saved.
-        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' || staged !== null ? options.preview?.() ?? null : null, draft: staged, agent: options.agent(), problem, overload })
+        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' || staged !== null ? options.preview?.() ?? null : null, draft: staged, agent: options.agent(), problem, overload, delegation: options.delegation?.pending() ?? null })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
-        const loaded = loadPanelPolicy(options.projectRoot, options.preset)
+        const loaded = loadedNow()
         return send(res, 200, { entries: listFolder(options.projectRoot, rel, loaded.config, new Set(loaded.create)), create: rel === '' ? loaded.create.includes('') : undefined, read: rel === '' ? loaded.config.default.read : undefined })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/find') {
+        // Read-only: names matching the search text, and the folders above them as the tree lists
+        // them, judged against the same pending policy as /api/list. Nothing is written here.
+        const loaded = loadedNow()
+        return send(res, 200, findInProject(options.projectRoot, url.searchParams.get('q') ?? '', loaded.config, new Set(loaded.create)))
+      }
+      if (req.method === 'GET' && url.pathname === '/api/rules') {
+        // Read-only: every explicit rule in the session's pending policy, so the dashboard can
+        // summarise the whole project without expanding each folder first. Nothing is written here.
+        const loaded = loadedNow()
+        const create = new Set(loaded.create)
+        const rules = Object.entries(loaded.config.files ?? {}).map(([key, perms]) => {
+          const isDir = key.endsWith('/')
+          return {
+            path: isDir ? key.slice(0, -1) : key,
+            isDir,
+            rights: { read: perms.read === true, write: perms.write === true, delete: perms.delete === true, create: create.has(key) },
+          }
+        }).sort((a, b) => a.path.localeCompare(b.path))
+        const root = loaded.config.default
+        return send(res, 200, {
+          default: { read: root.read === true, write: root.write === true, delete: root.delete === true, create: create.has('') },
+          rules,
+        })
       }
       if (req.method === 'POST' && url.pathname === '/api/rights') {
         const body = await readJson(req)
         const rights: Rights = { read: flag(body, 'read'), write: flag(body, 'write'), delete: flag(body, 'delete'), create: body.create === undefined ? false : flag(body, 'create') }
-        saveRights(options.projectRoot, body.path, flag(body, 'isDir'), rights, options.preset)
+        // The store validates the whole next policy before replacing its own, so a change the
+        // shell could not start from is refused here with the pending policy untouched.
+        if (store !== undefined) store.replace(rightsTopWith(options.projectRoot, store.get(), body.path, flag(body, 'isDir'), rights))
+        else saveRights(options.projectRoot, body.path, flag(body, 'isDir'), rights, options.preset)
         return send(res, 200, { ok: true })
       }
       if (req.method === 'POST' && url.pathname === '/api/git') {
         const body = await readJson(req)
         refuseReadOnlyUnderFlag(body.git)
-        saveGitMode(options.projectRoot, body.git, options.preset)
+        refuseWhileOverridden('git')
+        if (store !== undefined) store.replace(gitTopWith(store.get(), body.git))
+        else saveGitMode(options.projectRoot, body.git, options.preset)
         return send(res, 200, { ok: true })
       }
       if (req.method === 'POST' && url.pathname === '/api/draft/rights') {
@@ -235,15 +323,22 @@ export async function startControlServer(options: ControlServerOptions): Promise
         // One-click allow for a blocked file attempt: like a refused host, the entry must be in
         // this session's own record (a policy evaluation, the kernel's verdict is not observed),
         // and the change it stages is the narrowest rights change that would allow it. Staged
-        // only, exactly like a ticked box: nothing reaches .vajra.json until the reviewed batch
-        // is saved. Hidden and protected paths get no offer (blockedFileAllow returns null).
+        // only, exactly like a ticked box: nothing reaches the pending policy until the reviewed
+        // batch is saved. Hidden and protected paths get no offer (blockedFileAllow returns null).
         const body = await readJson(req)
         const entryPath = body.path
         const entryOp = body.op
         if (typeof entryPath !== 'string' || typeof entryOp !== 'string') throw new RightsError('this file attempt was not denied to the running shell, so it cannot be allowed from the denied list. Use File permissions for a path that was not denied')
         const recorded = runningBlockedFiles().find(entry => entry.path === entryPath && entry.op === entryOp)
         if (recorded === undefined) throw new RightsError('this file attempt was not denied to the running shell, so it cannot be allowed from the denied list. Use File permissions for a path that was not denied')
-        const allow = blockedFileAllow(options.projectRoot, recorded.path, recorded.op, recorded.kind, undefined, options.preset)
+        let allow: ReturnType<typeof blockedFileAllow>
+        if (store !== undefined) {
+          let loaded: ProjectPolicy | undefined
+          try { loaded = loadPolicyTop(options.projectRoot, store.get()) } catch { loaded = undefined }
+          allow = loaded === undefined ? null : blockedFileAllow(options.projectRoot, recorded.path, recorded.op, recorded.kind, loaded, options.preset)
+        } else {
+          allow = blockedFileAllow(options.projectRoot, recorded.path, recorded.op, recorded.kind, undefined, options.preset)
+        }
         if (allow === null) throw new RightsError('this denied attempt cannot be allowed with a file rule: it is hidden, protected (.git or .vajra.json), or outside the project. Its fix in the Files tab says what to do instead')
         const rel = stageDraftRights(allow.path, allow.isDir, allow.rights)
         return send(res, 200, { ok: true, staged: true, path: rel, isDir: allow.isDir, needed: allow.needed })
@@ -252,7 +347,8 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const body = await readJson(req)
         const mode = cleanGitMode(body.git)
         refuseReadOnlyUnderFlag(mode)
-        const currentGit = loadPanelPolicy(options.projectRoot, options.preset).git
+        refuseWhileOverridden('git')
+        const currentGit = loadedNow().git
         if (mode === currentGit) {
           if (draft !== null) draft.git = null
         } else {
@@ -273,7 +369,10 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const conflict = currentConflict()
         if (conflict !== null) return send(res, 409, { error: `${conflict} Saving is refused until the unsaved changes are discarded.` })
         const staged = draft
-        saveDraftChanges(options.projectRoot, staged.rights, staged.git?.to ?? null, options.preset)
+        // Saving replaces the pending policy only after the whole batch validates; the batch is
+        // cleared only on success, so a refused save keeps it staged for review or discard.
+        if (store !== undefined) store.replace(draftTopWith(options.projectRoot, store.get(), staged.rights, staged.git?.to ?? null))
+        else saveDraftChanges(options.projectRoot, staged.rights, staged.git?.to ?? null, options.preset)
         draft = null
         return respondApply(res, { saved: true })
       }
@@ -283,12 +382,14 @@ export async function startControlServer(options: ControlServerOptions): Promise
         let pending: NetworkPolicy | null = null
         let problem: string | null = null
         try {
-          pending = loadPanelPolicy(options.projectRoot, options.preset).network
+          // What the next start would use, flags and settings included, when the session can say; the policy alone otherwise.
+          pending = state?.pending ?? loadedNow().network
         } catch (error) {
           problem = error instanceof Error ? error.message : String(error)
         }
         return send(res, 200, {
           applied: state?.applied ?? null,
+          learning: state?.learning === true,
           pending,
           problem,
           denials: summariseDenials(state?.denials ?? []),
@@ -302,7 +403,30 @@ export async function startControlServer(options: ControlServerOptions): Promise
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow') {
         const body = await readJson(req)
-        const network = saveNetworkAllow(options.projectRoot, body.host, options.preset)
+        // The pending policy gains the host first; applyLive then hands the addition to the
+        // running proxy and records it in the session's durable permissions record, or reports
+        // false and the host waits for the restart that applies the pending policy.
+        let network: NetworkPolicy
+        if (store !== undefined) {
+          const result = networkAllowTop(store.get(), body.host, options.network?.()?.pending)
+          store.replace(result.top)
+          network = result.network
+        } else {
+          network = saveNetworkAllow(options.projectRoot, body.host, options.preset)
+        }
+        return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/network/remove') {
+        const body = await readJson(req)
+        if (options.network?.()?.learning === true) throw new RightsError('this is a learning run, which lets every host through, so there is no allowlist to remove from')
+        let network: NetworkPolicy
+        if (store !== undefined) {
+          const result = networkRemoveTop(store.get(), body.host, options.network?.()?.pending)
+          store.replace(result.top)
+          network = result.network
+        } else {
+          network = saveNetworkRemove(options.projectRoot, body.host, options.preset)
+        }
         return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/allow-denied') {
@@ -313,23 +437,67 @@ export async function startControlServer(options: ControlServerOptions): Promise
         if (typeof entry !== 'string' || !offerableTargets(denials).has(entry)) {
           throw new RightsError(`this host was not denied to the running shell, so it cannot be allowed from the denial list: ${typeof entry === 'string' ? JSON.stringify(entry) : 'no host'}. Use "add a host" for a host that was not denied`)
         }
-        const network = saveNetworkAllow(options.projectRoot, entry, options.preset)
+        let network: NetworkPolicy
+        if (store !== undefined) {
+          const result = networkAllowTop(store.get(), entry, options.network?.()?.pending)
+          store.replace(result.top)
+          network = result.network
+        } else {
+          network = saveNetworkAllow(options.projectRoot, entry, options.preset)
+        }
         return send(res, 200, { ok: true, network, live: options.applyLive?.() ?? false })
       }
       if (req.method === 'POST' && url.pathname === '/api/network/mode') {
         const body = await readJson(req)
-        const network = saveNetworkMode(options.projectRoot, body.mode, body.confirm, options.preset)
+        // A mode change is never live: it lands in the pending policy and applies on restart.
+        refuseWhileOverridden('network')
+        let network: NetworkPolicy
+        if (store !== undefined) {
+          const result = networkModeTop(store.get(), body.mode, body.confirm)
+          store.replace(result.top)
+          network = result.network
+        } else {
+          network = saveNetworkMode(options.projectRoot, body.mode, body.confirm, options.preset)
+        }
         return send(res, 200, { ok: true, network })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/settings') {
+        if (options.settings === undefined) return send(res, 404, { error: 'this session has no settings to show' })
+        return send(res, 200, options.settings.view())
+      }
+      if (req.method === 'POST' && url.pathname === '/api/settings') {
+        if (options.settings === undefined) return send(res, 404, { error: 'this session has no settings to change' })
+        const body = await readJson(req)
+        // Unknown names, values outside the registry's list and unconfirmed loosening are all refused here, before the shell is asked to change anything.
+        const name = checkSettingName(body.name)
+        let how: 'live' | 'restart'
+        if (body.value === null) {
+          how = options.settings.clear(name)
+        } else {
+          const value = parseSettingValue(name, body.value)
+          const sentence = settingDef(name).loosens(value)
+          if (sentence !== null && body.confirm !== sentence) throw new RightsError(`this choice was not confirmed. The confirmation text is: ${sentence}`)
+          how = options.settings.set(name, value)
+        }
+        return send(res, 200, { ok: true, live: how === 'live', restarted: false, ...options.settings.view() })
+      }
+      if (req.method === 'POST' && url.pathname === '/api/delegation') {
+        if (options.delegation === undefined) return send(res, 404, { error: 'this session does not hand tasks to helpers' })
+        const body = await readJson(req)
+        if (typeof body.id !== 'string' || typeof body.digest !== 'string') throw new RightsError('the answer must name the request it is for')
+        // The digest names exactly what was shown, so an answer can never land on another request.
+        if (!options.delegation.decide(body.id, body.digest, flag(body, 'allow'))) return send(res, 409, { error: 'that request is no longer waiting for an answer' })
+        return send(res, 200, { ok: true })
       }
       if (req.method === 'POST' && url.pathname === '/api/apply') {
         await readJson(req)
-        const problem = policyProblem(options.projectRoot, options.preset)
+        const problem = problemNow()
         if (problem !== null) return send(res, 409, { error: `the rules cannot be used, so the shell was not restarted: ${problem}` })
         return respondApply(res)
       }
       return send(res, 404, { error: 'not found' })
     } catch (error) {
-      if (error instanceof RightsError || error instanceof PolicyFileError) return send(res, 400, { error: error.message })
+      if (error instanceof RightsError || error instanceof PolicyFileError || error instanceof SettingsError) return send(res, 400, { error: error.message })
       return send(res, 500, { error: 'internal error' })
     }
   }

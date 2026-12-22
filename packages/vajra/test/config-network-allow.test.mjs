@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
-const { loadLaunchPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { loadLaunchPolicy, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -45,7 +45,12 @@ function fixture(t, files = { 'package.json': '{}\n' }) {
     chmodSync(join(config, 'vajra', 'config.json'), 0o600)
   }
   const writeProject = object => writeFileSync(join(project, '.vajra.json'), JSON.stringify(object))
-  return { root, project, home, config, env, resolve, run, cliRun, writeConfig, writeProject }
+  // Only an explicitly named file is read for a session; the helpers pass the snapshot the same way the CLI does.
+  const imported = object => {
+    writeProject(object)
+    return { sessionPolicy: readSessionPolicy(join(project, '.vajra.json')), sessionPolicySource: 'imported' }
+  }
+  return { root, project, home, config, env, resolve, run, cliRun, writeConfig, writeProject, imported }
 }
 
 test('config set network.allow alone adds to the built-in default (loadLaunchPolicy and a real run)', { skip }, t => {
@@ -81,28 +86,36 @@ test('an explicit user network.mode open still opens', t => {
   assert.equal(fx.resolve({ command: ['claude'], agent: 'claude' }).policy.network.mode, 'open')
 })
 
-test('a project file with its own network states its complete list, floored by the resulting user effective list', t => {
+test('a checkout .vajra.json is never read for network; an imported policy states its complete list as given', t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, agents: { claude: { network: { mode: 'restricted', allow: ['example.test:443'] } } } })
 
-  fx.writeProject({ version: 1 })
-  let net = fx.resolve({ command: ['claude'], agent: 'claude' }).policy.network
-  for (const host of ['api.anthropic.com:443', 'platform.claude.com:443', 'example.test:443']) {
-    assert.ok(net.effective.includes(host), `${host} in ${net.effective.join(', ')}`)
-  }
-
-  fx.writeProject({ version: 1, network: { mode: 'restricted', presets: ['anthropic'], allow: ['project.example:443'] } })
-  const floored = fx.resolve({ command: ['claude'], agent: 'claude' })
-  assert.deepEqual(floored.policy.network.effective, ['api.anthropic.com:443', 'platform.claude.com:443'])
-  assert.ok(floored.floorLines.some(line => line.includes('ignored .vajra.json network')), floored.floorLines.join(''))
-
+  // The file in the checkout asks for an open network, but a launch that does not name it gets the user configuration's restricted list.
   fx.writeProject({ version: 1, network: { mode: 'open' } })
-  const opened = fx.resolve({ command: ['claude'], agent: 'claude' })
-  assert.equal(opened.policy.network.mode, 'restricted')
-  for (const host of ['api.anthropic.com:443', 'example.test:443']) {
-    assert.ok(opened.policy.network.effective.includes(host), `${host} in ${opened.policy.network.effective.join(', ')}`)
+  const ignored = fx.resolve({ command: ['claude'], agent: 'claude' })
+  assert.equal(ignored.policySource, 'default')
+  assert.equal(ignored.policy.network.mode, 'restricted')
+  for (const host of ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443', 'example.test:443']) {
+    assert.ok(ignored.policy.network.effective.includes(host), `${host} in ${ignored.policy.network.effective.join(', ')}`)
   }
-  assert.ok(opened.floorLines.some(line => line.includes('ignored .vajra.json network')))
+  assert.deepEqual(ignored.floorLines, [], 'an ignored file is never reported on')
+
+  // An imported policy that omits network takes the configuration's effective network.
+  const omitted = fx.resolve({ command: ['claude'], agent: 'claude', ...fx.imported({ version: 1 }) })
+  assert.equal(omitted.policySource, 'imported')
+  for (const host of ['api.anthropic.com:443', 'platform.claude.com:443', 'registry.npmjs.org:443', 'example.test:443']) {
+    assert.ok(omitted.policy.network.effective.includes(host), `${host} in ${omitted.policy.network.effective.join(', ')}`)
+  }
+
+  // A stated network is applied as given: not floored by the user's list, and the policy's own allow entry is kept.
+  const stated = fx.resolve({ command: ['claude'], agent: 'claude', ...fx.imported({ version: 1, network: { mode: 'restricted', presets: ['anthropic'], allow: ['project.example:443'] } }) })
+  assert.deepEqual(stated.policy.network.effective, ['api.anthropic.com:443', 'platform.claude.com:443', 'project.example:443'])
+  assert.deepEqual(stated.floorLines, [], 'a named policy is applied as given, not floored')
+
+  // An imported open network stays open for that run.
+  const opened = fx.resolve({ command: ['claude'], agent: 'claude', ...fx.imported({ version: 1, network: { mode: 'open' } }) })
+  assert.equal(opened.policy.network.mode, 'open')
+  assert.deepEqual(opened.floorLines, [])
 })
 
 test('config show prints the effective mode and hosts, built-in separately from added', t => {

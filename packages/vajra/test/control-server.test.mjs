@@ -58,6 +58,32 @@ test('a listing shows the rights of each entry', async (t) => {
   assert.equal(inside[0].source, 'inherited')
 })
 
+test('a read-only rules answer lists the project-wide defaults and every explicit rule, without writing anything', async (t) => {
+  const policy = {
+    version: 1,
+    default: { create: true },
+    paths: {
+      'secret.txt': { read: false },
+      'src/': { write: true, delete: true },
+    },
+  }
+  const { call, root } = await panel(t, { policy })
+  const file = join(root, '.vajra.json')
+  const before = readFileSync(file, 'utf-8')
+  const res = await call('/api/rules')
+  assert.equal(res.status, 200)
+  const body = await res.json()
+  assert.deepEqual(body, {
+    default: { read: true, write: false, delete: false, create: true },
+    rules: [
+      { path: 'secret.txt', isDir: false, rights: { read: false, write: false, delete: false, create: false } },
+      { path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false } },
+    ],
+  })
+  assert.equal(readFileSync(file, 'utf-8'), before, 'reading the rules wrote nothing')
+  assert.equal((await call('/api/rules', { method: 'POST', body: {} })).status, 404, 'the rules route is read-only')
+})
+
 test('a path outside the project is refused', async (t) => {
   const { call } = await panel(t)
   for (const bad of ['..', '../..', '/etc', 'src/../..']) assert.equal((await call(`/api/list?path=${encodeURIComponent(bad)}`)).status, 400, bad)
@@ -72,7 +98,7 @@ test('changing a right writes the file, and it shows as waiting to be applied', 
   assert.equal(res.status, 200)
   const saved = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
   assert.deepEqual(saved.env, { mode: 'filtered' })
-  assert.deepEqual(saved.paths, { 'src/': { write: true, delete: true }, 'secret.txt': { write: true } })
+  assert.deepEqual(saved.paths, { 'secret.txt': { write: true } }, 'the default grants nothing of its own')
   const status = await (await call('/api/status')).json()
   assert.equal(status.pending, true)
   assert.equal(status.agent, 'claude')
@@ -224,7 +250,7 @@ test('a concurrent edit to a staged rule refuses the save and keeps the batch; a
   // Someone else edits the same rule on disk in the meantime.
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ ...policy, paths: { 'src/': { write: true }, 'secret.txt': { read: false } } }))
   const clashed = await (await call('/api/status')).json()
-  assert.match(clashed.draft.conflict, /rights for secret\.txt changed in \.vajra\.json since/)
+  assert.match(clashed.draft.conflict, /rights for secret\.txt changed .* since/)
   const refused = await call('/api/draft/save', { method: 'POST', body: {} })
   assert.equal(refused.status, 409)
   assert.match((await refused.json()).error, /Saving is refused/)
@@ -272,7 +298,7 @@ test('the Git access control saves only validated modes through the control sock
   const before = readFileSync(join(root, '.vajra.json'), 'utf-8')
   assert.equal((await call('/api/git', { method: 'POST', body: { git: 'writable' } })).status, 400)
   assert.equal(readFileSync(join(root, '.vajra.json'), 'utf-8'), before)
-  assert.match(extractDashboardScript(), /control\/draft\/git/, 'the dashboard stages the Git mode through the control socket route')
+  assert.match(extractDashboardScript(), /control\/settings/, 'the dashboard changes the Git setting through the control socket settings route')
   assert.match(extractDashboardScript(), /control\/draft\/save/, 'the dashboard saves a staged batch through the control socket route')
 })
 

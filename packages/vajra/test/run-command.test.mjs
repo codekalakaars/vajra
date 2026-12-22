@@ -38,6 +38,8 @@ ${extra}
   chmodSync(file, 0o755)
 }
 
+const withPolicy = args => args.includes('--no-browser') && !args.includes('--policy') && !args.includes('--preset') ? ['--policy', '.vajra.json', ...args] : args
+
 function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true } } }, agents = AGENTS, state = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-run-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -76,7 +78,8 @@ function makeFixture(t, { policy = { version: 1, paths: { 'out/': { write: true 
     DISPLAY: '',
     WAYLAND_DISPLAY: '',
   }
-  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...args], {
+  // Every session this fixture starts imports its own policy file on purpose: a .vajra.json in the project is never read unless it is named.
+  const run = (args, options = {}) => spawnSync(process.execPath, [cli, ...withPolicy(args)], {
     cwd: project,
     env: { ...env, ...(options.env ?? {}) },
     encoding: 'utf-8',
@@ -105,7 +108,7 @@ function assertNoCreatedState(home) {
 }
 
 function startDirect(fixture, args) {
-  const child = spawn(process.execPath, [cli, ...args], { cwd: fixture.project, env: fixture.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, ...withPolicy(args)], { cwd: fixture.project, env: fixture.env, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
@@ -460,7 +463,7 @@ while :; do sleep 1; done
     PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '',
   }
-  const child = spawn(process.execPath, [cli, '--no-browser', 'claude'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, '--policy', '.vajra.json', '--no-browser', 'claude'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
@@ -518,7 +521,7 @@ while :; do sleep 1; done
     PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_DATA_HOME: '', XDG_STATE_HOME: '', XDG_CACHE_HOME: '', XDG_CONFIG_HOME: '', XDG_RUNTIME_DIR: '',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '',
   }
-  const child = spawn(process.execPath, [cli, '--no-browser', 'run', '--agent', 'none', '--', 'mytool', '--tag=abc'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, '--policy', '.vajra.json', '--no-browser', 'run', '--agent', 'none', '--', 'mytool', '--tag=abc'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
@@ -578,7 +581,7 @@ while :; do sleep 1; done
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
-  const child = spawn('node', [cli, '--no-browser', agent, ...startArgs], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn('node', [cli, '--policy', '.vajra.json', '--no-browser', agent, ...startArgs], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let output = ''
   child.stdout.on('data', chunk => { output += chunk })
@@ -651,7 +654,7 @@ test('an unknown flag and a token-looking flag are dropped on restart, named, an
 
 test('restricted network works through vajra run, and its banner is on stderr', { skip }, async t => {
   const fx = makeFixture(t, { agents: [], policy: { version: 1, network: { mode: 'restricted', allow: [] } } })
-  const child = spawn(process.execPath, [cli, 'run', '--verbose', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--verbose', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo restricted-out'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   reap(t, child)
   let stdout = ''
   let stderr = ''

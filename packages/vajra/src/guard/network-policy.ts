@@ -59,12 +59,13 @@ export function networkAllowHint(agent: string, target: string): string {
 }
 
 export function shortNetworkReason(reason: string): string {
-  if (/add it to the network allowlist/.test(reason)) return 'not in the allowlist'
+  if (/add it to (?:the|this session's) network allowlist/.test(reason)) return 'not in the allowlist'
   if (/only TCP 443/.test(reason)) return 'only port 443 is permitted'
   if (/resolved to a loopback, private, link-local or special-use address/.test(reason)) return 'resolved to a blocked address'
   if (/IP-literal CONNECT targets/.test(reason)) return 'IP-literal targets are denied'
   if (/Could not resolve/.test(reason)) return 'could not resolve'
   if (/Could not connect/.test(reason)) return 'could not connect'
+  if (/TLS handshake names (?!no |more |an )/.test(reason)) return 'the TLS handshake names another host'
   if (/connection limit/.test(reason)) return 'the proxy is at its connection limit'
   return reason.replace(/\.$/, '')
 }

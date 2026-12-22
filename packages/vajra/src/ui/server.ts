@@ -10,8 +10,13 @@ import { request as httpRequest } from 'node:http'
 import { controlSocketPath } from '../session/control.js'
 import { renderUiPage } from './page.js'
 import { findUiSession, getUiSession, listUiSessions } from './data.js'
+import { bytesOf } from '../panel/activity.js'
 import { sessionExport, type ExportFormat } from '../activity/export.js'
 import { collectSystemSnapshot } from './system.js'
+import { checkSettingName, isSettingName, parseSettingValue, settingDef, SettingsError, SETTING_LAYERS, SOURCE_TEXT, type SettingName, type SettingSource, type SettingValue } from '../settings/registry.js'
+import { writeProjectDefault } from '../session/settings-db.js'
+import { setGlobalDefault } from '../guard/user-config-write.js'
+import { PolicyFileError } from '../guard/policy-error.js'
 
 // Loopback only, a random token (exchanged once at login for a signed session cookie plus a derived header secret), exact Host/Origin checks and a nonce CSP: a confined session in open network mode shares the host network and can reach this port, and everything it recorded is untrusted text the page displays.
 // Apart from stopping a session through the same verified stop `vajra stop` uses and removing a finished
@@ -25,6 +30,8 @@ export interface UiServerOptions {
   /** Close on its own after this many seconds with no running session and no viewer; the command that waits on the server uses onIdleExit to stop waiting. */
   idleExitSeconds?: number
   onIdleExit?: () => void
+  /** Called once the page's Stop dashboard route has answered and this server closed itself; the command waiting on the server uses it to exit. */
+  onStop?: () => void
   /** How long an authenticated request counts as a viewer for the viewers route; library callers and tests may shorten it, the command line never does. */
   viewerRecentMs?: number
 }
@@ -433,6 +440,32 @@ function pickDraft(value: unknown): Record<string, unknown> | null {
   }
 }
 
+const DELEGATION_WHAT = new Set(['agent', 'model', 'read', 'write', 'host', 'minutes', 'runs'])
+
+// The person approves what is shown here, so nothing is cut short: a request that cannot be shown whole is not offered at all.
+function pickDelegation(value: unknown): Record<string, unknown> | null {
+  const pending = recordOf(value)
+  const request = recordOf(pending?.request)
+  if (pending === null || request === null || !Array.isArray(pending.beyond)) return null
+  const texts = (list: unknown): string[] | null => (Array.isArray(list) && list.length <= 200 && list.every(item => typeof item === 'string' && item.length <= 1024) ? list.map(item => safe(item as string)) : null)
+  const read = texts(request.read)
+  const write = texts(request.write)
+  const hosts = texts(request.hosts)
+  const { id, digest, commit } = pending
+  const { task, agent, model, minutes } = request
+  if (read === null || write === null || hosts === null || typeof minutes !== 'number') return null
+  if (typeof id !== 'string' || !/^[0-9a-f]{1,64}$/.test(id) || typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(commit)) return null
+  if (typeof task !== 'string' || task.length > 64 * 1024 || typeof agent !== 'string' || typeof model !== 'string' || agent.length > 200 || model.length > 200) return null
+  const beyond: { what: string; value: string }[] = []
+  for (const item of pending.beyond) {
+    const entry = recordOf(item)
+    if (entry === null || typeof entry.what !== 'string' || !DELEGATION_WHAT.has(entry.what) || typeof entry.value !== 'string' || entry.value.length > 1024) return null
+    beyond.push({ what: entry.what, value: safe(entry.value) })
+  }
+  if (beyond.length === 0) return null
+  return { id, digest, commit, beyond, task: task.replace(/[^\n\t]+/g, part => safe(part)), agent: safe(agent), model: safe(model), read, write, hosts, minutes }
+}
+
 function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
   const pending = body.pending === true
   return {
@@ -445,6 +478,7 @@ function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
     agent: shownText(body.agent),
     problem: shownText(body.problem),
     overload: pickOverload(body.overload),
+    delegation: pickDelegation(body.delegation),
   }
 }
 
@@ -483,6 +517,7 @@ function pickNetwork(body: Record<string, unknown>): Record<string, unknown> {
   const confirm = recordOf(body.confirm)
   return {
     applied: pickNetworkPolicy(body.applied),
+    learning: body.learning === true,
     pending: pickNetworkPolicy(body.pending),
     problem: shownText(body.problem),
     denials: pickDenials(body.denials),
@@ -491,6 +526,58 @@ function pickNetwork(body: Record<string, unknown>): Record<string, unknown> {
       restricted: confirm !== null && typeof confirm.restricted === 'string' ? confirm.restricted : '',
     },
   }
+}
+
+// The Settings answer rebuilt from the registry's own text and the session's few dynamic fields. A session never supplies a label,
+// description or confirmation sentence: those come from this build's registry, so a hostile answer cannot put words in them,
+// and every value and source is checked against what the registry allows.
+function pickSettings(body: Record<string, unknown>): Record<string, unknown> {
+  const rows = Array.isArray(body.settings) ? body.settings : []
+  const scalar = (name: SettingName, value: unknown): SettingValue | null => {
+    try { return parseSettingValue(name, value) } catch { return null }
+  }
+  const source = (value: unknown): SettingSource | null => (typeof value === 'string' && value in SOURCE_TEXT ? (value as SettingSource) : null)
+  const settings: Record<string, unknown>[] = []
+  for (const item of rows.slice(0, 32)) {
+    const row = recordOf(item)
+    if (row === null || !isSettingName(row.name)) continue
+    const def = settingDef(row.name)
+    const value = scalar(def.name, row.value)
+    const applied = scalar(def.name, row.applied)
+    const fallback = scalar(def.name, row.fallback)
+    const decided = source(row.source)
+    const fallbackSource = source(row.fallbackSource)
+    if (value === null || applied === null || fallback === null || decided === null || fallbackSource === null) continue
+    const layers: Record<string, SettingValue> = {}
+    const given = recordOf(row.layers)
+    for (const layer of SETTING_LAYERS) {
+      const layerValue = given === null || given[layer] === undefined ? null : scalar(def.name, given[layer])
+      if (layerValue !== null) layers[layer] = layerValue
+    }
+    settings.push({
+      name: def.name,
+      label: def.label,
+      description: def.description,
+      type: def.type,
+      choices: def.values.map(choice => ({ value: choice, confirm: def.loosens(choice), notDefault: def.notDefault(choice) })),
+      value,
+      source: decided,
+      sourceText: SOURCE_TEXT[decided],
+      from: shownText(row.from),
+      layers,
+      overridden: row.overridden === true,
+      fallback,
+      fallbackSource,
+      fallbackSourceText: SOURCE_TEXT[fallbackSource],
+      applied,
+      pendingRestart: row.pendingRestart === true,
+      apply: def.apply,
+      liveNote: def.liveNote ?? null,
+      wired: def.wired,
+      note: def.placeholderNote ?? null,
+    })
+  }
+  return { settings, pendingRestart: body.pendingRestart === true }
 }
 
 function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
@@ -509,6 +596,8 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
       failed: countOf(host.failed),
       reason: shownText(host.reason),
       offerable: host.offerable === true,
+      sent: bytesOf(host.sent),
+      received: bytesOf(host.received),
     })
   }
   const changes = recordOf(body.changes)
@@ -576,6 +665,30 @@ function pickActivity(body: Record<string, unknown>): Record<string, unknown> {
   }
 }
 
+function pickRights(value: unknown): Record<string, unknown> {
+  const rights = recordOf(value)
+  return {
+    read: rights?.read === true,
+    write: rights?.write === true,
+    delete: rights?.delete === true,
+    create: rights?.create === true,
+  }
+}
+
+// The explicit rules list for the Files tab summary: every path and right is rebuilt field by
+// field, with any extra field or unexpected type dropped, and the path itself travels as a bounded
+// plain string (written with textContent by the page).
+function pickRules(body: Record<string, unknown>): Record<string, unknown> {
+  const rulesIn = Array.isArray(body.rules) ? body.rules : []
+  const rules: Record<string, unknown>[] = []
+  for (const item of rulesIn.slice(0, 5000)) {
+    const rule = recordOf(item)
+    if (rule === null || typeof rule.path !== 'string' || rule.path.length > 4096) continue
+    rules.push({ path: rule.path, isDir: rule.isDir === true, rights: pickRights(rule.rights) })
+  }
+  return { default: pickRights(body.default), rules }
+}
+
 function pickList(body: Record<string, unknown>): Record<string, unknown> {
   const entriesIn = Array.isArray(body.entries) ? body.entries : []
   const entries: Record<string, unknown>[] = []
@@ -604,6 +717,24 @@ function pickList(body: Record<string, unknown>): Record<string, unknown> {
     ...(typeof body.create === 'boolean' ? { create: body.create } : {}),
     ...(typeof body.read === 'boolean' ? { read: body.read } : {}),
   }
+}
+
+function pickFind(body: Record<string, unknown>): Record<string, unknown> {
+  const matchesIn = Array.isArray(body.matches) ? body.matches : []
+  const matches: Record<string, unknown>[] = []
+  for (const item of matchesIn.slice(0, 200)) {
+    const match = recordOf(item)
+    if (match === null || typeof match.path !== 'string' || match.path === '' || match.path.length > 4096) continue
+    matches.push({ path: match.path, isDir: match.isDir === true })
+  }
+  const foldersIn = recordOf(body.folders) ?? {}
+  // No prototype, so a folder named __proto__ is just another key.
+  const folders: Record<string, unknown> = Object.create(null)
+  for (const key of Object.keys(foldersIn).slice(0, 2000)) {
+    if (key === '' || key.length > 4096) continue
+    folders[key] = pickList({ entries: foldersIn[key] }).entries
+  }
+  return { matches, folders, truncated: body.truncated === true }
 }
 
 function sessionError(status: number, body: Record<string, unknown>): { status: number; body: Record<string, unknown> } {
@@ -734,9 +865,25 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       const controlMatch = /^\/api\/sessions\/([^/]+)\/control(?:\/(.*))?$/.exec(url.pathname)
       const exportMatch = /^\/api\/sessions\/([^/]+)\/export$/.exec(url.pathname)
       const detailMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname)
+      const defaultsMatch = /^\/api\/sessions\/([^/]+)\/defaults$/.exec(url.pathname)
 
       if (viewersRoute) {
         return send(res, 200, { recent: viewerRecent() })
+      }
+      // Stopping the dashboard is the page's own version of `vajra ui --stop`: behind the same
+      // authentication and Host/Origin checks as every other state-changing route, it answers the
+      // caller, then closes this server and removes its record so watchDashboard leaves it stopped.
+      if (req.method === 'POST' && url.pathname === '/api/dashboard/stop') {
+        await readJson(req)
+        send(res, 200, { ok: true })
+        res.once('finish', () => {
+          setImmediate(() => {
+            void close().then(() => {
+              try { options.onStop?.() } catch {}
+            })
+          })
+        })
+        return
       }
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         return send(res, 200, listUiSessions())
@@ -897,6 +1044,22 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
           return send(res, 200, pickList(answer.body))
         }
+        if (req.method === 'GET' && action === 'find') {
+          // Only the search text is taken from the query, re-encoded on the way out, and the answer is
+          // rebuilt field by field like a list answer; the session judges the text itself.
+          const q = url.searchParams.get('q') ?? ''
+          if (q.length > 200) throw new UiError(400, '"q" is too long')
+          const answer = await callControl(pid, 'GET', `/api/find?q=${encodeURIComponent(q)}`)
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickFind(answer.body))
+        }
+        if (req.method === 'GET' && action === 'rules') {
+          // Read-only summary of the session's explicit rules: the same forwarded allowlist as list,
+          // and the session itself judges what is in its pending policy.
+          const answer = await callControl(pid, 'GET', '/api/rules')
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickRules(answer.body))
+        }
         if (req.method === 'POST' && action === 'rights') {
           const body = await readJson(req)
           const forwarded = {
@@ -981,6 +1144,20 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }
+        if (req.method === 'POST' && action === 'network/remove') {
+          const body = await readJson(req)
+          const host = requiredString(body, 'host', 512)
+          const answer = await callControl(pid, 'POST', '/api/network/remove', { host })
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'delegation') {
+          const body = await readJson(req)
+          const forwarded = { id: requiredString(body, 'id', 64), digest: requiredString(body, 'digest', 64), allow: requiredBool(body, 'allow') }
+          const answer = await callControl(pid, 'POST', '/api/delegation', forwarded)
+          const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
         if (req.method === 'POST' && action === 'network/mode') {
           const body = await readJson(req)
           const mode = requiredString(body, 'mode', 32)
@@ -990,6 +1167,25 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const picked = pickPostAnswer(answer)
           return send(res, picked.status, picked.body)
         }
+        if (req.method === 'GET' && action === 'settings') {
+          const answer = await callControl(pid, 'GET', '/api/settings')
+          if (answer.status !== 200) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, pickSettings(answer.body))
+        }
+        if (req.method === 'POST' && action === 'settings') {
+          // Only a registered name and a value the registry accepts (or null, to clear this session's own choice) travel; the session checks them again and judges the confirmation.
+          const body = await readJson(req)
+          const name = checkSettingName(requiredString(body, 'name', 64))
+          const forwarded: Record<string, unknown> = { name }
+          if (body.value === null) forwarded.value = null
+          else {
+            forwarded.value = parseSettingValue(name, body.value)
+            if (body.confirm !== undefined) forwarded.confirm = requiredString(body, 'confirm', 1024)
+          }
+          const answer = await callControl(pid, 'POST', '/api/settings', forwarded)
+          if (answer.status < 200 || answer.status >= 300) { const failed = sessionError(answer.status, answer.body); return send(res, failed.status, failed.body) }
+          return send(res, 200, { ok: true, live: answer.body.live === true, ...pickSettings(answer.body) })
+        }
         if (req.method === 'POST' && action === 'apply') {
           await readJson(req)
           const answer = await callControl(pid, 'POST', '/api/apply', {})
@@ -997,6 +1193,43 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           return send(res, picked.status, picked.body)
         }
         return send(res, 404, { error: 'not found' })
+      }
+      // Defaults for new sessions, written by this process (which runs as the developer, outside any session): the project's own, in the state directory, or the global ones in the user configuration. The project is the one the named session ran in, never a path the page types, so a request cannot reach another project's defaults by guessing a name.
+      if (req.method === 'POST' && defaultsMatch !== null) {
+        let id: string
+        try {
+          id = decodeURIComponent(defaultsMatch[1] as string)
+        } catch {
+          return send(res, 400, { error: 'bad session id' })
+        }
+        const body = await readJson(req)
+        const scope = requiredString(body, 'scope', 16)
+        if (scope !== 'project' && scope !== 'global') throw new UiError(400, '"scope" must be "project" or "global"')
+        const name = checkSettingName(requiredString(body, 'name', 64))
+        const value = body.value === null ? null : parseSettingValue(name, body.value)
+        // A default that loosens something needs the same confirmation as choosing it for one session, since it will apply to sessions nobody is watching.
+        const sentence = value === null ? null : settingDef(name).loosens(value)
+        if (sentence !== null && body.confirm !== sentence) throw new UiError(400, `this choice was not confirmed. The confirmation text is: ${sentence}`)
+        let session
+        try {
+          session = findUiSession(id)
+        } catch (error) {
+          if (error instanceof Error && /no session matches|no recorded sessions/.test(error.message)) return send(res, 404, { error: safe(error.message) })
+          throw error
+        }
+        try {
+          if (scope === 'project') {
+            if (typeof session.meta.project !== 'string' || session.meta.project === '') throw new UiError(409, 'this session has no recorded project, so a project default cannot be set from it')
+            writeProjectDefault(activityRoot(), session.meta.project, name, value)
+          } else {
+            setGlobalDefault(name, value)
+          }
+        } catch (error) {
+          if (error instanceof UiError) throw error
+          if (error instanceof SettingsError || error instanceof PolicyFileError) throw new UiError(400, error.message)
+          throw error
+        }
+        return send(res, 200, { ok: true, scope, name })
       }
       if (req.method === 'POST' && restartMatch !== null) {
         let id: string
@@ -1022,6 +1255,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       return send(res, 404, { error: 'not found' })
     } catch (error) {
       if (error instanceof UiError) return send(res, error.status, { error: safe(error.message) })
+      if (error instanceof SettingsError) return send(res, 400, { error: safe(error.message) })
       return send(res, 500, { error: 'internal error' })
     }
   }

@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -211,14 +210,13 @@ for (const case_ of CASES) {
     timeout: 600_000,
   }, async t => {
     const { home, project, tmp } = fixture(t, case_)
-    trustPolicyFile(project, vajraEnv(home, tmp))
     const cacheDir = projectCacheDir(project, home)
     const script = [
       case_.script,
       'echo INSTALL_OK',
       'node negative-probe.mjs; n=$?; if [ $n -ne 0 ]; then echo "NEGATIVE_FAILED:$n"; exit 3; fi',
     ].join('\n')
-    const result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
+    const result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', script], {
       cwd: project,
       env: vajraEnv(home, tmp),
       encoding: 'utf-8',

@@ -32,8 +32,14 @@ approved host:443
 - No IP literals, wildcards or subdomains.
 - It resolves names itself and refuses loopback, private, link-local and
   special-use answers. It connects to the address it checked.
-- It rejects ambiguous or body-bearing requests, limits headers to 8 KiB, has
-  DNS, connect and header timeouts, and never reads the TLS stream.
+- It rejects ambiguous or body-bearing requests, limits headers to 8 KiB, and has
+  DNS, connect, header and TLS-hello timeouts.
+- The first thing sent to a named host must be a TLS ClientHello whose server
+  name (SNI) is the CONNECT host. Another name, no name, more than one, a
+  hello it cannot read the name from, or a protocol that is not TLS (SSH on port
+  443, for example) is refused before any byte reaches the host. It does not check
+  the rest of the hello. It reads nothing after that hello and decrypts nothing.
+  Loopback ports you name are exempt: they carry any protocol.
 
 **Fail closed.** If the namespace, relay, socket or proxy cannot be set up, the
 session refuses to start. The banner is printed only after all of them work and
@@ -52,20 +58,23 @@ With nothing configured, the network is **restricted** to:
   gets none);
 - the registry of each ecosystem found at the project root.
 
-This also applies to a project file with no `network` key, and to
-`--preset review`.
+This also applies to `--preset review`, and to a policy passed with `--policy`
+that omits `network` (or states no mode). A policy passed with `--policy` that
+does state `network` uses that key as given.
 
 | What sets the network | Effect on the default |
 |-----------------------|-----------------------|
 | Your configuration's `network.allow` | **Adds** hosts |
 | Your configuration's `network.presets` | Replaces the base that hosts are added to |
 | Your configuration's `network.mode: open` | Opens the network |
-| A project's `network` key | That project's complete list, limited to what yours permits |
+| A policy passed with `--policy <path>`: its `network` key | That policy's complete list, as given for the session |
 | `--network open\|restricted` | Replaces everything, for one run |
 
-A cloned project that asks for more than your limit (an open network or extra
-hosts) is ignored until you [trust that exact file](user-config.md#your-consent-to-one-file).
-See also [how `network.allow` adds](user-config.md#your-networkallow-adds-to-the-default).
+A checkout `.vajra.json` is never read at launch, so its `network` key never
+applies; use `--policy <path>` for a reviewed file, the dashboard for a running
+session, or your configuration. The legacy `vajra trust` record authorises
+nothing. See also
+[how `network.allow` adds](user-config.md#your-networkallow-adds-to-the-default).
 An open session prints `network: NOT restricted`.
 
 A host that was never measured, such as a login page or another provider's API,
@@ -90,8 +99,10 @@ versioned data: they are never fetched or updated while a shell runs.
 `vajra config show` and the [dashboard](dashboard.md) show the resulting
 list.
 
-**Changing it while running:** adding a host in the dashboard
-works at once. Removing a host or switching mode waits for a restart.
+**Changing it while running:** adding or removing a host in the dashboard works
+at once and appends a permissions revision. Removing a host also closes its open
+connections. If a restart is already pending, or the session is a learning run,
+neither is live, and the dashboard says so. Switching mode waits for a restart.
 
 ### Agent presets
 
@@ -185,7 +196,8 @@ vajra run --learn-network -- <command>
 ```
 
 The same namespace and proxy, but any host on port 443 is let through and
-recorded. At the end you get a `network` key to paste into `.vajra.json`.
+recorded. At the end you get a `network` key to put in a policy file you pass
+with `--policy <path>`, or in your configuration.
 
 - It keeps the other checks, and there is still no direct route out.
 - It is **not** restricted: the status lines say `network: learning (…)` and warn.
@@ -198,6 +210,11 @@ After an ordinary session, `vajra activity suggest` turns its refusals into
 
 - **An allowed host is a data channel.** The agent can send anything it can read
   to it. Filtering cannot judge whether a request is appropriate.
+- **Another site behind the same address.** Many sites share one CDN address, and
+  the proxy checks only the server name in the first TLS hello. What it cannot
+  see can still name another site there, if the CDN accepts it: the HTTP `Host`
+  header inside the encrypted connection, Encrypted Client Hello, or a changed
+  name in the second hello after a server's retry request.
 - The proxy sees names, addresses and timing, not paths, headers or content.
 - The proxy resolves DNS on the host, so your resolver sees the names. Rebinding
   is stopped by pinning a checked address; a compromised resolver is not.
@@ -221,10 +238,10 @@ After an ordinary session, `vajra activity suggest` turns its refusals into
 In open mode the shell still shares pathname sockets in granted directories and
 all abstract sockets.
 
-Code: `packages/vajra/src/network/` (`proxy.ts`, `session.ts`, `relay.ts`,
-`address.ts`), `src/view/launch.ts`, `src/cli/shell-inner.ts`,
+Code: `packages/vajra/src/network/` (`proxy.ts`, `client-hello.ts`, `session.ts`,
+`relay.ts`, `address.ts`), `src/view/launch.ts`, `src/cli/shell-inner.ts`,
 `src/cli/shell.ts` and `src/guard/network-policy.ts`. Tests:
-`network-isolation`, `network-proxy`, `network-relay`, `network-policy`,
+`network-isolation`, `network-proxy`, `network-sni`, `network-relay`, `network-policy`,
 `panel-network` and `session-notice` in `packages/vajra/test/`.
 
 ## Prototype evidence

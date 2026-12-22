@@ -51,7 +51,7 @@ function runTraced({ home, project }, script, extra = []) {
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
   delete env.VAJRA_TEST_COMMAND
-  return spawnSync(process.execPath, [cli, 'run', '--headless', '--trace', ...extra, '--agent', 'none', '--', 'sh', '-c', script], {
+  return spawnSync(process.execPath, [cli, 'run', '--headless', '--policy', '.vajra.json', '--trace', ...extra, '--agent', 'none', '--', 'sh', '-c', script], {
     cwd: project,
     encoding: 'utf-8',
     env,
@@ -206,8 +206,8 @@ test('trace: denied file attempts carry the policy verdict, and activity show an
   const deniedWrite = fileEvent(events, 'write', join(project, 'ro.txt'))
   assert.ok(deniedWrite, 'the denied write is traced')
   assert.equal(deniedWrite.denied?.kind, 'refused')
-  assert.match(deniedWrite.denied?.rule ?? '', /default gives readable/)
-  assert.match(deniedWrite.denied?.fix ?? '', /"write": true/)
+  assert.match(deniedWrite.denied?.rule ?? '', /default .*gives readable/)
+  assert.match(deniedWrite.denied?.fix ?? '', /review write access for "ro\.txt" in the dashboard/)
 
   const homeRead = fileEvent(events, 'read', join(home, '.bash_history'))
   assert.ok(homeRead, 'the attempt on an ungranted home path is traced')
@@ -253,7 +253,7 @@ test('trace: the end-of-session summary names a denied write the run went on wit
   const result = runTraced({ home, project }, 'echo y > ro.txt || true; echo x >> box/a.txt', ['--summary'])
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stderr, /1 file changed \(box\/a\.txt\); 1 denied file attempt by policy evaluation \(ro\.txt\); see vajra activity show last/, result.stderr)
-  assert.match(result.stderr, /vajra: suggestion: add a "ro\.txt": \{ "write": true \} entry to \.vajra\.json/, result.stderr)
+  assert.match(result.stderr, /vajra: suggestion: review write access for "ro\.txt" in the dashboard/, result.stderr)
   assert.equal(readFileSync(join(project, 'ro.txt'), 'utf-8'), 'pinned\n', 'the denied write did not land')
 })
 

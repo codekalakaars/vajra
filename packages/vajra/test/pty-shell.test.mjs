@@ -7,7 +7,6 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { spawnPty, ptyAvailable } from './support/pty.mjs'
-import { trustPolicyFile } from './support/trust.mjs'
 import { removeTree } from './support/remove-tree.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -20,17 +19,16 @@ const skip = !view.works ? `bubblewrap cannot build the view here: ${view.detail
   : ptyProblem ? `a real pseudo-terminal is unavailable here: ${ptyProblem}`
     : false
 
-test('a subdirectory launch asks before using the enclosing project', { skip }, async t => {
+test('a terminal launch in a subdirectory widens the project only with --project', { skip }, async t => {
   const fx = fixture(t)
   const subdir = join(fx.project, 'subdir')
   mkdirSync(subdir)
-  for (const [answer, expected] of [['n', subdir], ['y', fx.project]]) {
-    const pty = spawnPty({ argv: [process.execPath, cli, 'run', '--no-browser', '--network', 'open', '--agent', 'none', '--', 'pwd'], cwd: subdir, env: fx.env })
+  for (const [flags, expected] of [[[], subdir], [['--project', '..'], fx.project]]) {
+    const pty = spawnPty({ argv: [process.execPath, cli, 'run', '--no-browser', '--network', 'open', '--agent', 'none', ...flags, '--', 'pwd'], cwd: subdir, env: fx.env })
     t.after(() => pty.kill())
-    await pty.waitFor(() => pty.output().includes('Use that project while working'), 'the project choice')
-    pty.write(`${answer}\n`)
     const result = await pty.waitExit()
     assert.equal(result.code, 0, pty.output())
+    assert.doesNotMatch(pty.output(), /Use that project while working/)
     assert.match(pty.output(), new RegExp(`project: ${expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
     assert.ok(pty.output().includes(subdir), 'the command keeps the subdirectory as its working directory')
   }
@@ -86,6 +84,8 @@ function fixture(t, { policy } = {}) {
   chmodSync(run, 0o700)
   writeFileSync(join(project, '.vajra.json'), JSON.stringify(policy ?? {
     version: 1,
+    // The fake agent is steered by variables the test sets on the host, so the imported policy states passthrough instead of getting the filtered default.
+    env: { mode: 'passthrough' },
     network: { mode: 'open' },
     paths: { 'out/': { write: true, delete: true } },
   }))
@@ -110,7 +110,6 @@ function fixture(t, { policy } = {}) {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
   }
-  trustPolicyFile(project, env)
   const fx = { root, project, home, bin, state, env }
   t.after(async () => {
     for (const proc of related(root)) { try { process.kill(proc.pid, 'SIGKILL') } catch {} }
@@ -137,8 +136,12 @@ function related(needle) {
 
 const agentLog = fx => { try { return readFileSync(join(fx.project, 'out', 'agent.log'), 'utf8') } catch { return '' } }
 
+// The fixture's rules reach a session only by naming the file, as a developer would: the checkout file is never read on its own. It goes right after an agent's name, or first for the plain shell.
+const AGENT_NAMES = new Set(['claude', 'codex', 'opencode'])
+const withPolicy = args => ['--policy', '.vajra.json', ...args]
+
 function start(t, fx, args, { env = {}, cols = 80, rows = 24 } = {}) {
-  const pty = spawnPty({ argv: [process.execPath, cli, ...args], cwd: fx.project, env: { ...fx.env, ...env }, cols, rows })
+  const pty = spawnPty({ argv: [process.execPath, cli, ...withPolicy(args)], cwd: fx.project, env: { ...fx.env, ...env }, cols, rows })
   t.after(() => pty.kill())
   return pty
 }
@@ -293,6 +296,30 @@ test('pty: an agent killed mid-screen inside the shell leaves a sane prompt', { 
   assertSaneTermios(await pty.termios())
 })
 
+// Leaving the alternate screen a second time makes a terminal restore a cursor it saved earlier (seen in tmux), so
+// what follows is printed over the text above it. Entering it first saves the cursor where it is now.
+const LEAVES_ALONE = /(?<!\x1b\[\?1049h)\x1b\[\?1049l/
+
+test('pty: Vajra\'s own screen reset keeps the cursor where the agent left it', { skip }, async t => {
+  const fx = fixture(t)
+  const agent = start(t, fx, ['claude'])
+  await fakeReady(agent)
+  agent.write('q')
+  assert.equal((await agent.waitExit(30_000)).code, 0)
+  const after = agent.output().split('FAKEAGENT BYE')[1]
+  assert.ok(after.includes('\x1b[?1049l'), 'the reset is still sent')
+  assert.doesNotMatch(after, LEAVES_ALONE)
+
+  const pty = start(t, fx, ['--name', 'ptytest'])
+  await shellPrompt(pty)
+  pty.write('echo ONE$((1))\r')
+  await pty.waitFor(() => /ONE1[\s\S]*vajra\(ptytest\):/.test(pty.output()), 'the next prompt', 15_000)
+  pty.write('exit 0\r')
+  assert.equal((await pty.waitExit(30_000)).code, 0)
+  assert.ok(pty.output().includes('\x1b[?1049l'), 'the prompt still resets the screen')
+  assert.doesNotMatch(pty.output(), LEAVES_ALONE)
+})
+
 test('pty: SIGTERM to vajra reaches the agent, which restores the screen itself', { skip }, async t => {
   const fx = fixture(t)
   const pty = start(t, fx, ['claude'])
@@ -319,7 +346,7 @@ test('pty: SIGTERM to a plain vajra shell ends the session (bash ignores SIGTERM
 
 test('pty: nothing of Vajra\'s own is printed while an agent is on the screen (proxy denial)', { skip }, async t => {
   const fx = fixture(t, {
-    policy: { version: 1, paths: { 'out/': { write: true, delete: true } } },
+    policy: { version: 1, env: { mode: 'passthrough' }, paths: { 'out/': { write: true, delete: true } } },
   })
   const pty = start(t, fx, ['claude'], { env: { FAKE_POKE: '1' } })
   await fakeReady(pty)
@@ -363,9 +390,8 @@ test('pty: restart via `vajra restart` resumes the agent and the prompt, once', 
 
 test('pty: restart resumes opencode in the session it printed as it closed, directly and from the shell, and resizing reaches it through the relay', { skip }, async t => {
   const fx = fixture(t)
-  // OpenCode's state may only be made under HOME, so its state home belongs under the fixture home here (and the policy trust is recorded for that state directory).
+  // OpenCode's state may only be made under HOME, so its state home belongs under the fixture home here.
   fx.env.XDG_STATE_HOME = join(fx.home, '.local', 'state')
-  trustPolicyFile(fx.project, fx.env)
   // The launch names one session; the fake opencode prints another as it closes (as a person switching conversations inside OpenCode would leave), and the printed one must win.
   const pty = start(t, fx, ['opencode', '-s', 'ses_aaaaaaaaaaaaaaaaaaaaaaaa'])
   await fakeReady(pty)
@@ -384,7 +410,6 @@ test('pty: restart resumes opencode in the session it printed as it closed, dire
 
   const fx2 = fixture(t)
   fx2.env.XDG_STATE_HOME = join(fx2.home, '.local', 'state')
-  trustPolicyFile(fx2.project, fx2.env)
   const shell = start(t, fx2, ['--name', 'ptytest'])
   await shellPrompt(shell)
   shell.write('opencode\r')
@@ -445,17 +470,17 @@ test('pty: TERM, COLORTERM, LANG, LC_* and SHELL reach a filtered shell; the pro
 
 test('pty: stdin from a pipe or /dev/null runs the commands then exits; stdout piped does not break', { skip }, async t => {
   const fx = fixture(t)
-  const piped = spawnSync(process.execPath, [cli, '--name', 'ptytest'], {
+  const piped = spawnSync(process.execPath, [cli, ...withPolicy(['--name', 'ptytest'])], {
     cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000, input: 'echo PIPEHELLO\nexit 3\n',
   })
   assert.equal(piped.status, 3, piped.stderr)
   assert.match(piped.stdout, /PIPEHELLO/)
-  const eof = spawnSync(process.execPath, [cli, '--name', 'ptytest'], {
+  const eof = spawnSync(process.execPath, [cli, ...withPolicy(['--name', 'ptytest'])], {
     cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000, input: 'echo PIPEEOF\n',
   })
   assert.equal(eof.status, 0, eof.stderr)
   assert.match(eof.stdout, /PIPEEOF/)
-  const devnull = spawnSync('/bin/sh', ['-c', `"${process.execPath}" "${cli}" --name ptytest < /dev/null`], {
+  const devnull = spawnSync('/bin/sh', ['-c', `"${process.execPath}" "${cli}" --policy .vajra.json --name ptytest < /dev/null`], {
     cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 60_000,
   })
   assert.equal(devnull.status, 0, devnull.stderr)

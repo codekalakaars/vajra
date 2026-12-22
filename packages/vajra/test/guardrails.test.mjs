@@ -215,14 +215,14 @@ test('a runaway fork is stopped at the process limit, with exit 124 and a clear 
   const { run } = project(t)
   const result = run(['--no-cgroup', '--max-processes', '30', '--agent', 'none', '--', 'sh', '-c', 'for i in $(seq 1 150); do sleep 20 & done; wait'])
   assert.equal(result.status, 124, result.stderr)
-  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or \.vajra\.json; stopping the session/)
+  assert.match(result.stderr, /limit reached: the session has \d+ processes, over the limit of 30; to allow more, raise --max-processes <n> for one run, or limits\.maxProcesses in your configuration or an explicit --policy file; stopping the session/)
 })
 
 test('a disk filler is stopped at the disk limit', { skip }, t => {
   const { run } = project(t)
-  const result = run(['--max-disk', '10M', '--agent', 'none', '--', 'sh', '-c', 'i=0; while [ $i -lt 300 ]; do head -c 2000000 /dev/zero > src/f$i; i=$((i+1)); sleep 0.1; done'])
+  const result = run(['--max-disk', '10M', '--agent', 'none', '--', 'sh', '-c', 'i=0; while [ $i -lt 300 ]; do head -c 2000000 /dev/zero > f$i; i=$((i+1)); sleep 0.1; done'])
   assert.equal(result.status, 124, result.stderr)
-  assert.match(result.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk <size> for one run, or limits\.maxDisk in your configuration or \.vajra\.json \(0 turns the cap off\); stopping the session/)
+  assert.match(result.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk <size> for one run, or limits\.maxDisk in your configuration or an explicit --policy file \(0 turns the cap off\); stopping the session/)
 })
 
 test('a well-behaved session under generous limits is untouched, and bad values are usage errors', { skip }, t => {

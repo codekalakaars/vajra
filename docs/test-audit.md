@@ -387,3 +387,20 @@ The remaining head is sequential CLI process starts (`cli-matrix`, `user-config`
 (exit 0; the two threat-model notes it prints are the pre-existing allowed ones). No workflow
 files were touched, so `check-workflows.mjs` was not needed, and no man-page source changed.
 
+## Follow-up, 2026-12-22: why the suite got slow again, and how many workers
+
+Same 12-core machine, 139 files at `1ba377c`. Other work was going on beside the later runs, so
+read the times as approximate.
+
+| Run | Duration | Highest load | Time some task waited for a CPU |
+|---|---:|---:|---:|
+| Before, 4 workers | 270 s | 8 | 8% |
+| Leaked timers fixed, 4 workers | 222 s | 11 | 7% |
+| Leaked timers fixed, 8 workers | 222 s | 20 | 27% |
+
+- **Leaked timers.** `Promise.race([exited, delay(60_000)])` left the timer running after the
+  process had exited, so the test file idled until it fired and held a worker. `init` took 61 s
+  for 3 s of work; it now takes 8 s. `pty-shell` went from 61 s to 33 s, `ui-autostart` from 75 s
+  to 53 s and `ui-server` from 27 s to 15 s. No assertion changed.
+- **Workers.** Eight are no faster than four and nearly double the load, so the default stays 4.
+- **Small runs** no longer wait for a full one: see [testing.md](testing.md#which-run-to-use).

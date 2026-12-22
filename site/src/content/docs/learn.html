@@ -14,20 +14,20 @@ vajra run --learn --learn-write --agent claude -- claude -p &quot;fix the tests&
 <li>Attempts are noisier evidence than outcomes — a tool may probe several config locations and need only one — so the proposal is printed with its evidence (path, operation, count) for you to trim, and each proposed rule is checked by the real policy parser and view planner before it is printed.</li>
 </ul>
 <ul>
-<li><strong>Proposed rights</strong> — in the real <code>.vajra.json</code> grammar, after the run, on stderr (stdout still carries only the command&rsquo;s output).
+<li><strong>Proposed rights</strong> — in the real policy-file grammar, after the run, on stderr (stdout still carries only the command&rsquo;s output).
 <ul>
 <li>Attempts under an ecosystem output folder collapse to that folder; otherwise to the smallest enclosing existing folder.</li>
 <li>Never proposed: the project root&rsquo;s write or delete (only <code>default.create</code> for new root names), the home directory, or <code>/</code>.</li>
 </ul></li>
 <li><strong>Touched, not proposed</strong> — secret-looking paths (such as <code>~/.ssh</code>, <code>~/.aws</code>, browser profiles, other agents&rsquo; state, <code>.env</code> files and key files) and paths the policy hides are reported as touched, never turned into rights. Hidden stays hidden.</li>
-<li><strong>Outside the project, reported separately</strong> — <code>.vajra.json</code> cannot grant those at all. If a path there is genuinely needed, add a grant yourself (see <a href="/docs/configuration#grants">Configuration</a>); learning never writes one.</li>
+<li><strong>Outside the project, reported separately</strong> — a session policy file cannot grant those at all. If a path there is genuinely needed, add a grant yourself (see <a href="/docs/configuration#grants">Configuration</a>); learning never writes one.</li>
 </ul>
 <p>Nothing is written by printing.</p>
 <ul>
-<li><code>--learn-write</code> writes the proposed rights to <code>.vajra.json</code> at the end, through the same validate-before-keep path as <code>vajra init</code>, with the previous file kept in policy history so <code>vajra undo</code> reverts it.</li>
+<li><code>--learn-write</code> writes the proposed rights to a compatibility <code>.vajra.json</code> at the end, through the same validate-before-keep path as <code>vajra init</code>, with the previous file kept in policy history so <code>vajra undo</code> reverts it. That checkout file is not read at launch; pass it with <code>--policy &lt;path&gt;</code> for one run (or apply the rights to a running session in the dashboard).</li>
 <li>Without it, an interactive terminal is asked first and a non-terminal run never prompts.</li>
 <li>On its own (without <code>--learn</code>), <code>--learn-write</code> writes nothing.</li>
-<li>The flags come from the command line only: a <code>learn</code> key in <code>.vajra.json</code> is refused as unknown (125).</li>
+<li>The flags come from the command line only: a <code>learn</code> key is not a policy key, so a policy file passed with <code>--policy</code> that contains one is refused as unknown (125). A checkout <code>.vajra.json</code> is not read at launch in any case.</li>
 <li>A path the run did not exercise — an update check, a login flow — is not listed.</li>
 <li>And learning never changes the enclosed command&rsquo;s exit code.</li>
 </ul>
@@ -38,6 +38,6 @@ vajra run --learn --learn-write --agent claude -- claude -p &quot;fix the tests&
 <ul>
 <li>It is a way to build an allowlist for an agent — and it is <strong>not</strong> a restricted network, so the status line says <code>network: learning</code> and a warning is printed.</li>
 <li>It widens what the proxy allows, not what the shell can reach: there is still no direct route out, and the other proxy checks still apply (only port 443, no IP literals, no name resolving to a loopback, private or special-use address).</li>
-<li>It comes from the command line only, never a project file, and replaces the policy&rsquo;s own network mode for that run. Review the list, then run restricted with it.</li>
+<li>It comes from the command line only, never a policy file, and replaces the session policy&rsquo;s own network mode for that run. Review the list, then run restricted with it in a policy file passed with <code>--policy</code> or in your configuration.</li>
 </ul>
 <div class="callout"><p><strong>Rule of thumb:</strong> learn on a throwaway or example task first, read the evidence, and only then write. The proposal is a starting point for your review, not a verdict that every attempted path should be granted.</p></div>

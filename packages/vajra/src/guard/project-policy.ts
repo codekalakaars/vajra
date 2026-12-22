@@ -6,6 +6,7 @@ import { PolicyFileError, describeValue } from './policy-error.js'
 import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvPolicy } from './env-policy.js'
 import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js'
+import { parseCommandsPolicy, type CommandsPolicy } from './command-policy.js'
 import { parseLimitsPolicy, type LimitsSettings } from './limits-policy.js'
 
 export { PolicyFileError }
@@ -19,7 +20,7 @@ export const MAX_DEPTH = 8
 
 export const NOT_WALKED = new Set(['.git', 'node_modules', 'target'])
 
-const TOP_KEYS = new Set(['version', 'default', 'paths', 'git', 'network', 'env', 'overload', 'limits'])
+const TOP_KEYS = new Set(['version', 'default', 'paths', 'git', 'network', 'env', 'overload', 'limits', 'commands'])
 const RIGHT_KEYS = new Set(['read', 'write', 'delete', 'create'])
 
 export interface ProjectPolicy {
@@ -39,6 +40,7 @@ export interface ProjectPolicy {
   overloadExplicit: boolean
   limits: LimitsSettings
   limitsExplicit: boolean
+  commands: CommandsPolicy
 }
 
 export interface PolicyChanges {
@@ -53,12 +55,14 @@ const START: FilePermissions = { read: true, write: false, edit: false, delete: 
 
 export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {}, absent: ReadonlySet<string> = new Set(), policyOverride?: unknown): ProjectPolicy {
   const file = join(projectDir, POLICY_FILE)
-  const fromFile = existsSync(file)
+  // A handed-in policy is the whole policy: the file beside it is neither read nor probed, so its presence can never change what a session reports about where its rules came from.
+  const fromFile = policyOverride === undefined && existsSync(file)
   const top = policyOverride === undefined ? (fromFile ? readPolicyFile(file) : { version: 1 }) : object(policyOverride, POLICY_FILE, TOP_KEYS)
   const network = parseNetworkPolicy(top.network)
   const env = parseEnvPolicy(top.env)
   const overload = parseOverloadPolicy(top.overload, POLICY_FILE, '"overload"')
   const limits = parseLimitsPolicy(top.limits, POLICY_FILE, '"limits"')
+  const commands = parseCommandsPolicy(top.commands, POLICY_FILE, '"commands"')
   const projectReal = realpathSync(projectDir)
 
   const paths: Record<string, unknown> = {}
@@ -115,7 +119,7 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
     }
   }
   const json = policyJson(top, paths, git)
-  return { git, config, create, kernel, lines, fromFile, json, changed, network, networkExplicit: top.network !== undefined, env, overload, overloadExplicit: top.overload !== undefined, limits, limitsExplicit: top.limits !== undefined }
+  return { git, config, create, kernel, lines, fromFile, json, changed, network, networkExplicit: top.network !== undefined, env, overload, overloadExplicit: top.overload !== undefined, limits, limitsExplicit: top.limits !== undefined, commands }
 }
 
 function policyJson(top: Record<string, unknown>, paths: Record<string, unknown>, git: 'read-only' | 'commit'): string {
@@ -134,6 +138,8 @@ function policyJson(top: Record<string, unknown>, paths: Record<string, unknown>
       if (top.overload !== undefined) out.overload = top.overload
     } else if (key === 'limits') {
       if (top.limits !== undefined) out.limits = top.limits
+    } else if (key === 'commands') {
+      if (top.commands !== undefined) out.commands = top.commands
     } else if (key === 'paths') {
       out.paths = paths
     }

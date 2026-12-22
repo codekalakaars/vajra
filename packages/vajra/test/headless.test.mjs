@@ -123,7 +123,7 @@ test('headless starts no control socket or listener, and a policy edit restarts 
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true } } }))
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nexec sleep 1000\n')
-  const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(() => { try { child.kill('SIGKILL') } catch {} })
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
@@ -169,34 +169,34 @@ test('--project names the root from another cwd, and a cwd inside it is kept', {
   assert.equal(missing.stdout, '')
 })
 
-test('headless launches from a subdirectory keep the boundary unless an enclosing project is named', { skip }, t => {
+test('a launch from a subdirectory makes that folder the project unless --project names another; no folder above it is searched', { skip }, t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, paths: { 'src/': { write: true, delete: true } } }))
   const deep = join(fx.project, 'src', 'deep')
   mkdirSync(deep, { recursive: true })
+  const policy = join(fx.project, '.vajra.json')
 
-  const fromSubdir = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--project', fx.project, '--', 'sh', '-c', 'pwd; echo after >> ../note.txt; cat ../note.txt'], { cwd: deep })
+  const fromSubdir = fx.run(['run', '--headless', '--network', 'open', '--policy', policy, '--agent', 'none', '--project', fx.project, '--', 'sh', '-c', 'pwd; echo after >> ../note.txt; cat ../note.txt'], { cwd: deep })
   assert.equal(fromSubdir.status, 0, fromSubdir.stderr)
   assert.equal(fromSubdir.stdout, `${deep}\nbefore\nafter\n`)
   assert.match(fromSubdir.stderr, /working directory:/)
 
   const explicit = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--project', '.', '--', 'sh', '-c', 'pwd; cat ../note.txt'], { cwd: deep })
   assert.equal(explicit.stdout, `${deep}\n`, `an explicit --project . confines only the current folder, so ../note.txt is outside it:\n${explicit.stderr}`)
-  assert.doesNotMatch(explicit.stderr, /enclosing project/)
   const implicit = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'pwd; cat ../note.txt'], { cwd: deep })
-  assert.equal(implicit.stdout, `${deep}\n`)
-  assert.match(implicit.stderr, /project policy found in/)
+  assert.equal(implicit.stdout, `${deep}\n`, 'without --project the current folder is the project, and the policy file above it is not looked for')
+  assert.doesNotMatch(implicit.stderr, /project policy found in|enclosing project/)
 })
 
-test('in nested projects a launch from the inner subdirectory uses the inner policy, not the outer one', { skip }, t => {
+test('a policy file passed for an inner project governs it, and an outer one is not consulted', { skip }, t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, env: { mode: 'filtered' }, paths: { 'src/': { write: true, delete: true } } }))
   writeFileSync(join(fx.project, 'src', '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'filtered' } }))
   const deep = join(fx.project, 'src', 'deep')
   mkdirSync(deep, { recursive: true })
 
-  const result = fx.run(['run', '--headless', '--network', 'open', '--agent', 'none', '--project', join(fx.project, 'src'), '--', 'sh', '-c', 'pwd; echo after >> ../note.txt; cat ../note.txt'], { cwd: deep })
-  assert.equal(result.stdout, `${deep}\nbefore\n`, `the inner project (src/) governs, and it grants no write to note.txt:\n${result.stderr}`)
+  const result = fx.run(['run', '--headless', '--network', 'open', '--policy', join(fx.project, 'src', '.vajra.json'), '--agent', 'none', '--project', join(fx.project, 'src'), '--', 'sh', '-c', 'pwd; echo after >> ../note.txt; cat ../note.txt'], { cwd: deep })
+  assert.equal(result.stdout, `${deep}\nbefore\n`, `the inner project (src/) governs, and the policy passed for it grants no write to note.txt:\n${result.stderr}`)
   assert.match(result.stderr, /working directory:/)
 })
 
@@ -275,21 +275,16 @@ test('a project inside the home directory works with no flag, and --allow-home-p
   assert.match(allowed.stderr, /code\/app|inside the home directory/)
 })
 
-test('--preset balanced applies the init proposal in memory: edits and a test run work, .env stays hidden, no file written', { skip }, t => {
+test('--preset balanced applies the init proposal in memory: existing files are read-only, new root files work, no file written', { skip }, t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, 'package.json'), '{"name":"demo"}\n')
-  writeFileSync(join(fx.project, '.env'), 'SECRET=hunter2\n')
-  writeFileSync(join(fx.project, 'check.js'), "const fs=require('fs'); if (fs.readFileSync('src/note.txt','utf8').trim() !== 'edited') process.exit(3); console.log('check-ok')\n")
-  const script = 'echo edited > src/note.txt && node check.js; if [ -e .env ]; then echo env-visible; else echo env-hidden; fi; cat .env 2>/dev/null || echo env-unreadable'
+  const script = 'echo made > made.txt && cat made.txt; echo edited > src/note.txt && echo wrote-src || echo refused-src'
   const result = fx.run(['run', '--headless', '--preset', 'balanced', '--agent', 'none', '--', 'sh', '-c', script])
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /check-ok/)
-  assert.match(result.stdout, /env-hidden/)
-  assert.match(result.stdout, /env-unreadable/)
-  assert.doesNotMatch(result.stdout, /hunter2/)
+  assert.match(result.stdout, /^made$/m)
+  assert.match(result.stdout, /refused-src/)
   assert.match(result.stderr, /vajra: headless:/)
-  assert.match(result.stderr, /^ {2}hidden: \.env$/m)
-  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the preset wrote no file')
 })
 
@@ -307,34 +302,36 @@ test('the activity record identifies a review preset selected in user configurat
 
 test('--preset review is read-only, and a preset never comes from the environment', { skip }, t => {
   const fx = fixture(t)
-  const script = 'echo edited > src/note.txt && echo wrote || echo refused'
+  // Creating a new root file is what tells the two presets apart.
+  const script = 'echo new > made.txt && echo wrote || echo refused'
   const review = fx.run(['run', '--headless', '--preset', 'review', '--agent', 'none', '--', 'sh', '-c', script], { env: { VAJRA_PRESET: 'balanced' } })
   assert.equal(review.status, 0, review.stderr)
   assert.match(review.stdout, /refused/, '--preset review')
-  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
+  assert.equal(existsSync(join(fx.project, 'made.txt')), false)
 
   const byEnv = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', script], { env: { VAJRA_PRESET: 'review' } })
   assert.equal(byEnv.status, 0, byEnv.stderr)
   assert.match(byEnv.stdout, /wrote/, 'no preset at all: the balanced default applies, not the environment')
-  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
+  assert.equal(existsSync(join(fx.project, 'made.txt')), true)
 })
 
-test('no .vajra.json and no --preset: the balanced default writes inside the project, not outside it, and writes no file', { skip }, t => {
+test('no .vajra.json and no --preset: the default creates new root files only, nothing outside, and writes no file', { skip }, t => {
   const fx = fixture(t)
-  const script = 'echo edited > src/note.txt && echo wrote-src || echo refused-src; echo x > ../outside.txt 2>/dev/null && echo wrote-outside || echo refused-outside'
+  const script = 'echo x > made.txt && echo created; echo edited > src/note.txt && echo wrote-src || echo refused-src; echo x > ../outside.txt 2>/dev/null && echo wrote-outside || echo refused-outside'
   const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', script])
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /wrote-src/)
+  assert.match(result.stdout, /created/)
+  assert.match(result.stdout, /refused-src/)
   assert.match(result.stdout, /refused-outside/)
   assert.doesNotMatch(result.stdout, /wrote-outside/)
-  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'edited\n')
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
   assert.equal(existsSync(join(fx.root, 'outside.txt')), false, 'nothing was written outside the project')
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the default wrote no file')
 
-  const shell = fx.run(['--headless'], { input: 'echo from-shell > src/note.txt && echo shell-wrote\nexit\n' })
+  const shell = fx.run(['--headless'], { input: 'echo from-shell > src/note.txt || echo shell-refused\nexit\n' })
   assert.equal(shell.status, 0, shell.stderr)
-  assert.match(shell.stdout, /shell-wrote/)
-  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'from-shell\n')
+  assert.match(shell.stdout, /shell-refused/)
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
   assert.equal(existsSync(join(fx.project, '.vajra.json')), false, 'the default wrote no file')
 })
 
@@ -384,23 +381,49 @@ test("the chosen agent keeps its own API variable under the balanced default, an
   assert.doesNotMatch(claude.stderr, /passing through/)
 })
 
-test("the project's own .vajra.json always wins over --preset, and says so in one line", { skip }, t => {
+test('--policy and --preset together are a usage error, 125, and nothing starts', { skip }, t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  const result = fx.run(['run', '--headless', '--preset', 'balanced', '--agent', 'none', '--', 'sh', '-c', 'echo edited > src/note.txt && echo wrote || echo refused'])
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /refused/, 'the file policy (read-only) wins over balanced')
-  assert.match(result.stderr, /--preset balanced ignored because this project has a \.vajra\.json/)
+  for (const args of [
+    ['run', '--headless', '--policy', '.vajra.json', '--preset', 'balanced', '--agent', 'none', '--', 'touch', 'started'],
+    ['--headless', '--preset', 'review', '--policy', '.vajra.json', 'claude'],
+  ]) {
+    const result = fx.run(args)
+    assert.equal(result.status, 125, `${args.join(' ')}\n${result.stderr}`)
+    assert.match(result.stderr, /--policy and --preset cannot be used together/)
+    assert.equal(existsSync(join(fx.project, 'started')), false)
+  }
 })
 
-test("the project's own .vajra.json wins over the balanced default, with no preset named", { skip }, t => {
+test('an imported policy replaces the balanced default, and its file is the developer\'s consent', { skip }, t => {
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo edited > src/note.txt && echo wrote || echo refused'])
+  const script = 'echo edited > src/note.txt && echo wrote || echo refused; echo x > made.txt && echo created || echo no-create'
+  const result = fx.run(['run', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', script])
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /refused/, 'the file policy (read-only) wins over the default')
-  assert.doesNotMatch(result.stderr, /ignored because/)
+  assert.match(result.stdout, /refused/, 'the imported policy (read-only) applies as given')
+  assert.match(result.stdout, /no-create/, 'the balanced root-file creation is not added to an imported policy')
   assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
+  assert.match(result.stderr, /the policy you imported/)
+})
+
+test('a .vajra.json in the project is ignored unless --policy names it', { skip }, t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true } }, network: { mode: 'open' } }))
+  const script = 'echo edited > src/note.txt && echo wrote-src || echo refused-src; echo x > made.txt && echo created'
+  const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', script])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /refused-src/, 'the file grants src/, the default does not')
+  assert.match(result.stdout, /created/, 'the balanced default applies')
+  assert.equal(readFileSync(join(fx.project, 'src', 'note.txt'), 'utf-8'), 'before\n')
+})
+
+test('--policy with a missing file is refused, 125, before anything starts', { skip }, t => {
+  const fx = fixture(t)
+  const result = fx.run(['run', '--headless', '--policy', 'no-such.json', '--agent', 'none', '--', 'touch', 'started'])
+  assert.equal(result.status, 125, result.stderr)
+  assert.match(result.stderr, /--policy no-such\.json: no such file/)
+  assert.equal(existsSync(join(fx.project, 'started')), false)
 })
 
 test('--preset with an invalid value is a usage error, 125, nothing started', t => {
@@ -417,7 +440,6 @@ test('--preset with an invalid value is a usage error, 125, nothing started', t 
 
 test('--no-notice leaves the agent argv exactly as passed; without it the notice is not doubled', { skip }, t => {
   const fx = fixture(t)
-  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1 }))
   for (const name of ['claude', 'codex']) {
     fx.fake(name, '#!/bin/sh\nfor a in "$@"; do printf "ARG:%s\\n" "$a"; done\n')
   }
@@ -455,7 +477,7 @@ for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 fs.writeFileSync('out/started.txt', 'yes')
 setInterval(() => {}, 1000)
 `)
-    const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'trapagent'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [cli, 'run', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'trapagent'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
     t.after(() => { try { child.kill('SIGKILL') } catch {} })
     child.stdout.on('data', () => {})
     let stderr = ''
@@ -480,7 +502,7 @@ test('SIGKILL of Vajra still kills the confined command (--die-with-parent)', { 
   const fx = fixture(t)
   writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true, delete: true } } }))
   fx.fake('looper', '#!/bin/sh\necho started > out/started.txt\nwhile :; do sleep 1; done\n')
-  const child = spawn(process.execPath, [cli, 'run', '--headless', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'run', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env: fx.env, stdio: ['ignore', 'pipe', 'pipe'] })
   t.after(() => { try { child.kill('SIGKILL') } catch {} })
   child.stdout.on('data', () => {})
   child.stderr.on('data', () => {})

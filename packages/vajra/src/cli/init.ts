@@ -11,7 +11,7 @@ import { resolveProject } from './project-root.js'
 import { formatTable, printWrapped } from './format.js'
 import { displaySafe } from './display.js'
 
-const INIT_USAGE = 'Usage: vajra init [--yes] [--print] [--force] [--git <mode>] [--create-output-dirs]'
+const INIT_USAGE = 'Usage: vajra init [--yes] [--print] [--json] [--force] [--git <mode>] [--create-output-dirs]'
 
 const gitRisk = 'Commit mode lets Git update its index, objects, refs, logs and commit state, while config, hooks and selected metadata stay read-only. Vajra audits some risky Git state after the shell ends; it cannot prevent a new commondir redirect or executable rebase todo from being used by a developer Git command before the next start. Use this only if you accept those risks.'
 
@@ -38,21 +38,30 @@ export function parseFolderChoice(answer: string, candidates: readonly string[])
 
 export function initCommand(): Command {
   return new Command('init')
-    .description('Propose and optionally write a project policy')
+    .description('Propose a policy for this project from what it contains; print or export it, or (explicitly) write a compatibility .vajra.json')
     .allowExcessArguments(false)
-    .option('--yes', 'Write without asking (required when there is no terminal)')
+    .option('--yes', 'Write .vajra.json without asking (required when there is no terminal); a compatibility export only, since a checkout .vajra.json is not read at launch')
     .option('--print', 'Print the proposal without writing')
+    .option('--json', 'Print the proposal as JSON (a policy file body) without writing; pass that JSON to a one-run launch with --policy <path>')
     .option('--force', 'Replace an existing .vajra.json')
     .option('--git <mode>', 'Git access mode (only supported value: commit)')
     .option('--create-output-dirs', 'Create missing output folders for detected ecosystems')
-    .addHelpText('after', '\nThe proposal is checked with the same policy and view checks used at shell startup.\n')
-    .action(async (options: { yes?: boolean; print?: boolean; force?: boolean; git?: string; createOutputDirs?: boolean }) => {
+    .addHelpText('after', '\nThe proposal is checked with the same policy and view checks used at shell startup. Prefer --print or --json: writing .vajra.json here is an explicit compatibility step only — a checkout .vajra.json is not read at launch. To use a proposal for one run, save its JSON and pass --policy <path> when starting the session.\n')
+    .action(async (options: { yes?: boolean; print?: boolean; json?: boolean; force?: boolean; git?: string; createOutputDirs?: boolean }) => {
       if (options.git !== undefined && options.git !== 'commit') {
         usageError('--git accepts only commit', INIT_USAGE)
         return
       }
       if (options.print === true && options.yes === true) {
         usageError('--print cannot be combined with --yes: --print writes nothing', INIT_USAGE)
+        return
+      }
+      if (options.json === true && options.yes === true) {
+        usageError('--json cannot be combined with --yes: --json writes nothing', INIT_USAGE)
+        return
+      }
+      if (options.json === true && options.print === true) {
+        usageError('--json cannot be combined with --print: --json already prints the proposal alone', INIT_USAGE)
         return
       }
       let root: string
@@ -76,18 +85,24 @@ export function initCommand(): Command {
           try { lstatSync(join(root, name)); return true } catch { return false }
         }
         const missing = [...candidates].filter(name => !entryExists(name))
-        if (options.print) proposal.wouldCreate = missing
+        if (options.print || options.json) proposal.wouldCreate = missing
         else for (const name of missing) {
           if (entryExists(name)) continue
           mkdirSync(join(root, name))
           proposal.created.push(name)
         }
         if (proposal.created.length) {
+          // Asking for output folders to be created is asking for builds to write there.
+          const granted = [...proposal.created]
           const refreshed = detectProject(root)
           proposal.policy.paths = refreshed.policy.paths
           proposal.rows = refreshed.rows
+          for (const name of granted) {
+            proposal.policy.paths[`${name}/`] = { write: true, delete: true }
+            proposal.rows.push({ path: `${name}/`, rights: 'write: true, delete: true', why: 'Created by --create-output-dirs for build output.' })
+          }
           proposal.blockedFolders = refreshed.blockedFolders
-          proposal.readOnlyTopLevel = refreshed.readOnlyTopLevel
+          proposal.readOnlyTopLevel = refreshed.readOnlyTopLevel.filter(name => !granted.includes(name))
           proposal.risks.push(...refreshed.risks.filter(line => !proposal.risks.includes(line)))
           proposal.risks = proposal.risks.filter(line => !proposal.created.some(name => line.startsWith(`${name}/ does not exist`)))
         }
@@ -109,6 +124,13 @@ export function initCommand(): Command {
         }
       }
       checkProposal()
+
+      if (options.json === true) {
+        // The exported body is exactly what --policy <path> will validate for one run; writing it
+        // anywhere (or into .vajra.json) is left to the developer, on purpose.
+        printWrapped(`${JSON.stringify(proposal.policy, null, 2)}\n`, process.stdout)
+        return
+      }
 
       const file = join(root, POLICY_FILE)
       const printProposal = (): void => {
@@ -161,7 +183,7 @@ export function initCommand(): Command {
         if (!/^y(es)?$/i.test(answer.trim())) return
       }
       try { savePolicy(root, proposal.policy, { consent: 'fresh' }) } catch (error) { throw new Error(`proposal refused: ${error instanceof Error ? error.message : String(error)}`) }
-      printWrapped(`Wrote ${POLICY_FILE}.`, process.stdout)
+      printWrapped(`Wrote ${POLICY_FILE} (a compatibility export; a checkout .vajra.json is not read at launch — pass --policy ${POLICY_FILE} for one run to use it).`, process.stdout)
     })
 }
 

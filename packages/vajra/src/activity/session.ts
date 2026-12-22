@@ -11,7 +11,10 @@ export type SessionInit = Omit<SessionMeta, 'version' | 'id' | 'pid' | 'startedA
 let current: ActivityLog | null = null
 let baseline: SnapshotResult | null = null
 let projectRoot: string | null = null
-const netCounts = new Map<string, { event: Omit<NetEvent, 't'>; count: number }>()
+interface NetCount { event: Omit<NetEvent, 't'>; count: number; sent: number; received: number; writtenAt: number; pending?: NodeJS.Timeout }
+const netCounts = new Map<string, NetCount>()
+// Often enough to see an upload while it runs, rarely enough that a busy session does not fill its record with totals.
+const TRAFFIC_WRITE_MS = 15_000
 let finished = false
 
 export function currentActivityLog(): ActivityLog | null {
@@ -98,9 +101,39 @@ export function recordNet(decision: { host: string; port: number; outcome: 'allo
   const seen = netCounts.get(key)
   if (seen !== undefined) { seen.count++; return }
   const event = { kind: 'net' as const, host: decision.host, port: decision.port, outcome: decision.outcome, ...(decision.reason !== undefined ? { reason: decision.reason } : {}) }
-  netCounts.set(key, { event, count: 1 })
+  netCounts.set(key, { event, count: 1, sent: 0, received: 0, writtenAt: 0 })
   current.append(event)
 }
+
+/** Adds to a host's byte totals. The totals are written as a tally, which replaces the one before it. */
+export function recordTraffic(traffic: { host: string; port: number; sent: number; received: number }, now = Date.now()): void {
+  const seen = netCounts.get(`allowed:${traffic.host}:${traffic.port}`)
+  if (current === null || seen === undefined) return
+  seen.sent += traffic.sent
+  seen.received += traffic.received
+  if (seen.pending !== undefined) return
+  const wait = seen.writtenAt + TRAFFIC_WRITE_MS - now
+  if (wait <= 0) {
+    writeTraffic(seen, now)
+    return
+  }
+  // The last bytes before a quiet spell must not wait for more traffic to be written.
+  seen.pending = setTimeout(() => writeTraffic(seen, Date.now()), wait)
+  seen.pending.unref?.()
+}
+
+function writeTraffic(entry: NetCount, now: number): void {
+  entry.pending = undefined
+  if (current === null || finished) return
+  entry.writtenAt = now
+  current.append(tallyOf(entry))
+}
+
+function tallyOf({ event, count, sent, received }: NetCount): Omit<NetEvent, 't'> {
+  return { ...event, count, tally: true, ...(sent > 0 || received > 0 ? { sent, received } : {}) }
+}
+
+const needsTally = (entry: NetCount): boolean => entry.count > 1 || entry.sent > 0 || entry.received > 0
 
 export function changesSince(base: SnapshotResult, project: string): { op: 'created' | 'modified' | 'deleted'; path: string }[] {
   return changesBetween(base, snapshotForBaseline(project, base))
@@ -123,7 +156,7 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
   const agent = current.agent
   const name = current.name ?? null
   const network = current.network
-  for (const { event, count } of netCounts.values()) if (count > 1) current.append({ ...event, count, tally: true })
+  for (const entry of netCounts.values()) if (needsTally(entry)) current.append(tallyOf(entry))
   let changes: { op: 'created' | 'modified' | 'deleted'; path: string }[] = []
   if (baseline !== null && projectRoot !== null) {
     const after = snapshotForBaseline(projectRoot, baseline)
@@ -139,7 +172,7 @@ export function finishActivity(exitCode: number | null): FinishedActivity | null
   // back from it. Hosts and changes still come from memory: the record stops at a size limit, and
   // what is appended last would be the first thing a long traced session loses.
   const events: ActivityEvent[] = tracedFiles ? readEvents(dir).filter(event => event.kind === 'file') : []
-  for (const { event, count } of netCounts.values()) events.push(count > 1 ? { ...event, t: 0, count, tally: true } : { ...event, t: 0 })
+  for (const entry of netCounts.values()) events.push(needsTally(entry) ? { ...tallyOf(entry), t: 0 } : { ...entry.event, t: 0 })
   for (const change of changes) events.push({ kind: 'change', t: 0, op: change.op, path: change.path })
   if (cgroupLimitNote !== null) events.push({ kind: 'note', t: 0, text: cgroupLimitNote })
   return { summary: summarize(events), agent, name, network, exitCode, project: projectRoot }

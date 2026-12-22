@@ -1,6 +1,6 @@
 {
   "name": "@codekalakaars/vajra",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Confine a shell so an AI coding agent running inside it cannot go haywire",
   "license": "Apache-2.0",
   "repository": {
@@ -31,7 +31,9 @@
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/**/*.test.mjs\"",
+    "test": "scripts/run-suite.sh",
+    "test:changed": "scripts/run-suite.sh --changed",
+    "evals": "node evals/run-evals.mjs",
     "start": "node dist/cli/index.js"
   },
   "dependencies": {
@@ -53,6 +55,6 @@
     "linux"
   ],
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.13.0"
   }
 }

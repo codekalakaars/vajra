@@ -329,7 +329,7 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
 
   const wantedPort = await freePort()
   assert.notEqual(wantedPort, 7717)
-  const child = track(spawn(process.execPath, [cli, 'ui', '--port', String(wantedPort)], {
+  const child = track(spawn(process.execPath, [cli, 'ui', '--foreground', '--port', String(wantedPort)], {
     cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'],
   }))
   const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
@@ -418,8 +418,9 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
   assert.ok(!html.includes('innerHTML'), 'the strip script must not build HTML')
 
   child.kill('SIGTERM')
-  const end = await Promise.race([exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
+  await assert.rejects(fetch(base + '/'), 'the dashboard still answers after its process was stopped')
 })
 
 function systemFixture(overrides = {}) {
@@ -477,7 +478,7 @@ function popupRow(h, section, label) {
   return row
 }
 
-test('dashboard strip: one line with the headline figures, the rest in a Details popup', async () => {
+test('dashboard strip: a quiet Machine OK chip in the header opens the full figures in a dialog', async () => {
   // The popup is a native dialog sized for narrow screens, over the page's
   // own theme variables; pin those rules since the fake DOM ignores CSS.
   const page = renderUiPage('nonce')
@@ -488,16 +489,14 @@ test('dashboard strip: one line with the headline figures, the rest in a Details
   const { harness: h } = bootSystem()
   await h.flush()
   const summary = h.textOf('system-summary')
-  assert.match(summary, /Memory 8 GiB of 16 GiB \(50%\)/)
-  assert.match(summary, /CPU 23%/)
-  assert.match(summary, /Load 0\.82 of 8 cores/)
-  assert.match(summary, /Swap 1 GiB of 4 GiB \(25%\)/)
-  assert.match(summary, /home disk 24%/)
+  assert.equal(summary, 'Machine OK', 'the collapsed chip says Machine OK when nothing is high')
+  assert.doesNotMatch(summary, /Memory|CPU|Load|disk/, 'the figures stay out of the header chip')
   const dialog = h.byId('system-dialog')
   const toggle = h.byId('system-toggle')
   assert.equal(dialog.open, false, 'the popup starts closed')
   assert.equal(toggle.hidden, false)
-  assert.equal(h.textOf('system-toggle'), 'Details')
+  assert.equal(h.textOf('system-toggle'), 'Machine OK')
+  assert.ok(toggle.className.includes('sys-ok'))
   assert.equal(toggle.getAttribute('aria-haspopup'), 'dialog')
   assert.equal(toggle.getAttribute('aria-expanded'), 'false')
   assert.equal(toggle.getAttribute('aria-controls'), 'system-dialog')
@@ -505,14 +504,9 @@ test('dashboard strip: one line with the headline figures, the rest in a Details
 
   h.click(toggle)
   await h.flush()
-  assert.equal(dialog.open, true, 'Details opens the popup')
+  assert.equal(dialog.open, true, 'clicking the chip opens the popup')
   assert.equal(h.dialogCalls.filter(call => call.method === 'showModal').length, 1)
-  // The label never renames itself, and expanded says the popup is showing.
-  assert.equal(toggle.textContent, 'Details')
   assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-  assert.equal(h.focusedElement, h.byId('system-close'), 'focus lands in the popup')
-  assert.equal(h.textOf('system-dialog-title'), 'Machine resources')
-  assert.equal(h.textOf('system-close'), 'Close')
 
   assert.equal(popupRow(h, 'Memory', 'Used').value, '8 GiB (50%)')
   assert.equal(popupRow(h, 'Memory', 'Available').value, '8 GiB')
@@ -535,13 +529,12 @@ test('dashboard strip: one line with the headline figures, the rest in a Details
   assert.equal(popupRow(h, 'System', 'Uptime').value, '3d 4h')
   assert.match(popupRow(h, 'System', 'Last updated').value, /^\d{2}:\d{2}:\d{2}$/)
 
-  // The Close button closes it and focus returns to the Details button.
+  // The Close button closes it and focus returns to the header chip.
   h.click(h.byId('system-close'))
   await h.flush()
   assert.equal(dialog.open, false)
   assert.equal(toggle.getAttribute('aria-expanded'), 'false')
-  assert.equal(toggle.textContent, 'Details')
-  assert.equal(h.focusedElement, toggle, 'closing returns focus to Details')
+  assert.equal(h.focusedElement, toggle, 'closing returns focus to the chip')
 
   // Esc closes a modal dialog in the browser without any page handler:
   // the dialog simply closes, and the page's close handler syncs and
@@ -568,23 +561,20 @@ test('dashboard strip: one line with the headline figures, the rest in a Details
   assert.equal(h.focusedElement, toggle)
 })
 
-test('dashboard strip: the bar disk percent rounds up as df does, the popup keeps the exact percent', async () => {
+test('dashboard strip: a disk below the high mark keeps the chip OK and the popup shows its exact percent', async () => {
   const { harness: h } = bootSystem({
     system: systemFixture({
       disks: [{ label: 'home', roles: ['home'], totalBytes: 41043634 * 4096, freeBytes: 6088448 * 4096, usedBytes: (41043634 - 8191564) * 4096, reservedBytes: (8191564 - 6088448) * 4096, usedPercent: 84.4 }],
     }),
   })
   await h.flush()
-  // df shows this filesystem at 85%: any fraction of a whole percent
-  // rounds up there, so the compared-with-df bar figure does the same,
-  // while the popup shows the precise 84.4% behind it.
-  assert.match(h.textOf('system-summary'), /home disk 85%/)
+  assert.equal(h.textOf('system-summary'), 'Machine OK')
   h.click(h.byId('system-toggle'))
   await h.flush()
   assert.equal(popupRow(h, 'home disk', 'Used').value, '125.3 GiB (84.4%)')
 })
 
-test('dashboard strip: a value above 90% (or load over the cores) is marked in words, not colour alone', async () => {
+test('dashboard strip: a value above 90% (or load over the cores) turns the chip into the warning text', async () => {
   const { harness: h } = bootSystem({
     system: systemFixture({
       memory: { totalBytes: 16 * GIB, availableBytes: 0.8 * GIB, usedBytes: 15.2 * GIB, usedPercent: 95 },
@@ -593,23 +583,18 @@ test('dashboard strip: a value above 90% (or load over the cores) is marked in w
     }),
   })
   await h.flush()
-  const spans = h.byId('system-summary').children
-  const find = needle => spans.find(span => span.textContent.includes(needle))
-  const memory = find('Memory')
-  assert.match(memory.textContent, /95%\) — high/)
-  assert.equal(memory.className, 'sys-high')
-  const disk = find('home disk')
-  assert.match(disk.textContent, /97% — high/)
-  assert.equal(disk.className, 'sys-high')
-  const load = find('Load')
-  assert.match(load.textContent, /— high/)
-  assert.equal(load.className, 'sys-high')
-  const cpu = find('CPU')
-  assert.equal(cpu.className, '', 'an ordinary CPU figure is not highlighted')
-  assert.doesNotMatch(cpu.textContent, /high/)
+  const chip = h.textOf('system-summary')
+  assert.match(chip, /^Machine high: /)
+  assert.match(chip, /Memory 15\.2 GiB of 16 GiB \(95%\)/)
+  assert.match(chip, /home disk 97%/)
+  assert.match(chip, /Load 9\.50 of 8 cores/)
+  assert.doesNotMatch(chip, /CPU/, 'an ordinary CPU figure is not called high')
+  const toggle = h.byId('system-toggle')
+  assert.ok(toggle.className.includes('sys-warn'), 'the warning chip carries the warning class')
+  assert.match(toggle.getAttribute('aria-label'), /Machine high: /)
 
   // The popup says the same in words, on the row itself, not by colour.
-  h.click(h.byId('system-toggle'))
+  h.click(toggle)
   await h.flush()
   assert.equal(popupRow(h, 'Memory', 'Used').value, '15.2 GiB (95%) — high')
   assert.equal(popupRow(h, 'Memory', 'Used').valueClass, 'sys-high')
@@ -655,10 +640,10 @@ test('dashboard strip: no swap configured is said plainly and takes no room in t
   assert.ok(swapSec && swapSec.text.includes('none configured'), 'the popup says plainly that no swap is configured')
 })
 
-test('dashboard strip: losing the server marks the last values stale, and recovery replaces them', async () => {
+test('dashboard strip: losing the server marks the chip stale, and recovery clears it', async () => {
   const { harness: h, routes, setSystem } = bootSystem()
   await h.flush()
-  assert.match(h.textOf('system-summary'), /Memory 8 GiB/)
+  assert.equal(h.textOf('system-summary'), 'Machine OK')
   const systemCalls = () => h.fetchCalls.filter(call => call.url === '/api/system').length
   assert.equal(systemCalls(), 1)
 
@@ -666,18 +651,23 @@ test('dashboard strip: losing the server marks the last values stale, and recove
     ? { networkError: new Error('fetch failed') }
     : routes(url)
   await h.runIntervals()
-  assert.match(h.textOf('system-summary'), /Memory 8 GiB of 16 GiB \(50%\)/)
-  assert.match(h.textOf('system-summary'), /home disk 24% · stale/)
+  assert.equal(h.textOf('system-summary'), 'Machine OK · stale')
   assert.equal(systemCalls(), 1, 'the system poll follows the sessions backoff instead of retrying on its own')
   await h.runIntervals()
-  assert.match(h.textOf('system-summary'), /stale/, 'values stay labelled stale through the backoff ticks')
+  assert.match(h.textOf('system-summary'), /stale/, 'the chip stays labelled stale through the backoff ticks')
+  h.click(h.byId('system-toggle'))
+  await h.flush()
+  assert.match(h.textOf('system-detail'), /Stale — showing the last values received/)
+  assert.match(h.textOf('system-detail'), /8 GiB \(50%\)/, 'the last figures stay in the popup while stale')
+  h.click(h.byId('system-close'))
+  await h.flush()
 
   setSystem(systemFixture({
     memory: { totalBytes: 16 * GIB, availableBytes: 12 * GIB, usedBytes: 4 * GIB, usedPercent: 25 },
   }))
   h.routes = routes
   for (let tick = 0; tick < 12; tick += 1) await h.runIntervals()
-  assert.match(h.textOf('system-summary'), /Memory 4 GiB of 16 GiB \(25%\)/)
+  assert.equal(h.textOf('system-summary'), 'Machine OK')
   assert.doesNotMatch(h.textOf('system-summary'), /stale/)
 })
 
@@ -696,12 +686,12 @@ test('dashboard strip: a hostile disk label travels only as text', async () => {
     }),
   })
   await h.flush()
-  assert.ok(h.textOf('system-summary').includes(hostile))
+  assert.equal(h.textOf('system-summary'), 'Machine OK')
   assert.equal(h.all('img').length, 0)
-  assert.ok(h.textWrites.some(write => write.text.includes(hostile)), 'the label was written as text')
   h.click(h.byId('system-toggle'))
   await h.flush()
   assert.ok(h.textOf('system-detail').includes(hostile), 'the label is shown in the popup heading as text')
+  assert.ok(h.textWrites.some(write => write.text.includes(hostile)), 'the label was written as text')
   assert.equal(h.all('img').length, 0)
   // The hostile role is not one of the fixed names, so it contributes no
   // words of its own; only the recognised project role is described.

@@ -4,8 +4,8 @@ The tests are `node:test` files that run the real CLI and sandbox in throwaway
 projects and homes. You need Linux with bubblewrap and Landlock. Cases whose tool
 is missing are skipped with the reason.
 
-**On this page:** [Build first](#build-first) · [Full suite](#the-whole-suite) ·
-[One file](#one-file) · [HOME](#the-hermetic-home-rule) ·
+**On this page:** [Build first](#build-first) · [Which run](#which-run-to-use) ·
+[Full suite](#the-whole-suite) · [One file](#one-file) · [HOME](#the-hermetic-home-rule) ·
 [Writing tests](#writing-tests-that-survive-slow-machines) ·
 [Speed](#keeping-the-suite-fast) · [Opt-in](#opt-in-gates)
 
@@ -19,6 +19,27 @@ pnpm install
 pnpm build:all
 ```
 
+## Which run to use
+
+From `packages/vajra`:
+
+| When | Command | Runs beside others? |
+|------|---------|---------------------|
+| While you work | `./scripts/run-suite.sh --changed` | Yes, in a small slot |
+| You know the file | `./scripts/run-suite.sh test/status.test.mjs` | Yes, in a small slot |
+| Before you call it done | `./scripts/run-suite.sh` | One full run at a time |
+
+`--changed [base]` picks the test files nearest to what changed since `base`
+(default `origin/staging`), uncommitted work included: the changed tests, the tests
+that load a changed source, and those named after it. **It is a shortcut, not a
+proof.** Most tests start the CLI and can reach any source, so the full suite
+decides.
+
+A run of at most 12 named files takes one of **two small slots** on the machine and
+runs two files at once. Anything larger, or a pattern, waits for the full lock. So
+however many checkouts are testing, at most 4 + 2 × 2 = 8 test files run at once.
+A slot is freed when its run ends, even by SIGKILL.
+
 ## The whole suite
 
 ```bash
@@ -27,6 +48,7 @@ cd packages/vajra
 ```
 
 **Never run a bare full `node --test`**: parallel full runs starve each other.
+`pnpm test` and `pnpm test:all` go through the script too.
 The script:
 
 - takes a machine-wide lock, runs at low priority, with
@@ -44,8 +66,7 @@ Other packages: `pnpm --filter @codekalakaars/vajra-sandbox test`.
 ## One file
 
 ```bash
-node --test --test-timeout=300000 test/status.test.mjs
-./scripts/run-suite.sh test/status.test.mjs      # under the same lock
+./scripts/run-suite.sh test/status.test.mjs      # in a small slot
 ```
 
 If a test fails only under load, rerun it alone first.
@@ -79,12 +100,13 @@ Each rule comes from a real failure.
 |------|-----|
 | **Poll with a generous deadline; do not sleep** | A fixed sleep is too short when stalled, or makes a check pass for nothing. See `waitFor` and `until` |
 | **Fixed waits only to prove something did not happen** | Name them as such |
+| **A deadline raced against a result must not hold the process open**: `delay(ms, undefined, { ref: false })` | The file sits idle for the rest of the deadline, holding a worker. It once cost 53 s in one file |
 | Do not rely on timers for ordering | They can fire early; wait until `Date.now()` passes |
 | Give timing assertions 10× headroom | They catch pathology, not slowness. Never loosen a security check |
 | **One cleanup hook, in order, that cannot skip** | A throwing hook skips the rest: stop processes first, then remove with `removeTree` |
 | **Kill only tracked processes, never by name** | Record the start time; a name match can kill your own apps |
 | Bound every wait, with an error path | A leaked handle hangs the whole file |
-| Prefer `listen(0)` | A "free port" can be taken before use |
+| Prefer `listen(0)`; never a fixed port or a fixed path in `/tmp` | A "free port" can be taken before use, and another checkout may be running the same test |
 | Keep socket paths short | About 100 bytes at most; use short temporary `HOME` and `XDG_STATE_HOME` |
 | Do not assert on the order of parallel output | It is not deterministic |
 

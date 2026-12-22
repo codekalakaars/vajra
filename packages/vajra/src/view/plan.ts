@@ -22,6 +22,8 @@ export interface ViewPlan {
   protectedGit: string[]
   gitScanDirectories: number
   gitConfigProtected: string[]
+  /** The ones of `gitConfigProtected` that a Git hook links to, when there are any. */
+  gitHookTargets?: string[]
   gitWarnings: string[]
   linkedWorktree: LinkedWorktree | null
   gitConfigScrubbed: ScrubbedConfigMount[]
@@ -162,22 +164,31 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   const repos = scanned.repos
   // These pins are mounted after the writable binds; mounting them before would let the writable bind cover them again.
   const linkedCommit = linked !== null && gitMode === 'commit'
-  const protectedGit = linkedCommit
-    ? [...new Set([...scanned.paths, ...(linked as LinkedWorktree).protectedBinds])].sort()
-    : scanned.paths
-  if (linkedCommit) ensureLinkedCommitPieces(linked as LinkedWorktree)
-  for (const path of protectedGit) {
-    if (linkedCommit && (linked as LinkedWorktree).protectedBinds.includes(path)) continue
-    args.push('--ro-bind', path, path)
+  const nested = timingMeasure('nested-git-config-scan', () => collectNestedRepos(projectReal, hidden, scanned.roots))
+  const known = new Set(repos.map(repo => repo.worktree ?? repo.cwd))
+  const leading = writable.length + creatable.length > 0 ? nested.repos.filter(repo => !known.has(repo.cwd)) : []
+  const scannedPaths = new Set(scanned.paths)
+  for (const { gitDir, cwd } of leading) {
+    // The folder of the repository is read-only, but its Git folder, kept apart, is in a writable one.
+    if (gitDir === undefined || !writable.some(rel => gitDir.startsWith(`${join(projectReal, rel)}${sep}`)) || [...scannedPaths].some(path => gitDir.startsWith(`${path}${sep}`))) continue
+    for (const path of protectedGitPaths(gitDir, repos, cwd, projectReal, hidden)) scannedPaths.add(path)
   }
-  let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[] }
+  const gitPins = [...scannedPaths].sort()
+  const protectedGit = linkedCommit
+    ? [...new Set([...gitPins, ...(linked as LinkedWorktree).protectedBinds])].sort()
+    : gitPins
+  if (linkedCommit) ensureLinkedCommitPieces(linked as LinkedWorktree)
+  let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[], hookTargets: [] as string[] }
   try {
-    configProtection = timingMeasure('git-config-protection', () => discoverGitConfigProtection(projectReal, repos, config, writable, hidden, gitMode === 'commit'))
+    configProtection = timingMeasure('git-config-protection', () => discoverGitConfigProtection(projectReal, [...repos, ...leading], config, writable, hidden, gitMode === 'commit', creatable))
   } catch (error) {
     if (error instanceof GitConfigProtectionError) throw new ViewPolicyError(error.message)
     throw error
   }
-  for (const path of configProtection.paths) if (!protectedGit.includes(path)) args.push('--ro-bind', path, path)
+  const linkedPins: readonly string[] = linkedCommit ? (linked as LinkedWorktree).protectedBinds : []
+  const pins = [...protectedGit.filter(path => !linkedPins.includes(path)), ...configProtection.paths.filter(path => !protectedGit.includes(path))]
+  for (const path of foldersAbovePins(writable.map(rel => join(projectReal, rel)), pins)) args.push('--bind', path, path)
+  for (const path of pins) args.push('--ro-bind', path, path)
 
   if (linked && gitMode === 'commit') {
     for (const dir of [...linked.skeletonDirs, join(linked.commonDir, 'logs')]) args.push('--dir', dir)
@@ -185,6 +196,7 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
     for (const path of linked.binds) {
       if (!linked.writableBinds.includes(path)) args.push('--ro-bind', path, path)
     }
+    for (const path of foldersAbovePins(linked.writableBinds, linked.protectedBinds)) args.push('--bind', path, path)
     for (const path of linked.protectedBinds) {
       if (!linked.binds.includes(path)) args.push('--ro-bind', path, path)
     }
@@ -197,7 +209,7 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   const scrubStore = options.scrubStore ?? new ScrubbedConfigStore({ allowUnscrubbed: options.allowUnscrubbedGitConfig })
   const ownsScrubStore = options.scrubStore === undefined
   const scrubMountsBefore = scrubStore.mounts.length
-  const scrubDests = collectScrubbableConfigFiles(projectReal, protectedGit, repos, configProtection, linked, hidden, options, scanned.roots)
+  const scrubDests = collectScrubbableConfigFiles(projectReal, protectedGit, repos, configProtection, linked, hidden, options, nested.configFiles)
   try {
     for (const dest of scrubDests) scrubStore.register(dest)
   } catch (error) {
@@ -208,7 +220,22 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   const scrubbedMounts = scrubStore.mounts.slice(scrubMountsBefore)
   for (const mount of scrubbedMounts) args.push('--ro-bind', mount.source, mount.dest)
 
-  return { args, hidden: [...hidden].sort(), writable: [...writable].sort(), creatable: creatable.filter(folder => fs.exists(folder === '.' ? projectReal : join(projectReal, folder))).sort(), protectedGit, gitScanDirectories, gitConfigProtected: configProtection.paths, gitWarnings: configProtection.warnings, linkedWorktree: linked, gitConfigScrubbed: scrubbedMounts, ...(ownsScrubStore && scrubStore.directory ? { cleanup: () => scrubStore.cleanup() } : {}) }
+  return { args, hidden: [...hidden].sort(), writable: [...writable].sort(), creatable: creatable.filter(folder => fs.exists(folder === '.' ? projectReal : join(projectReal, folder))).sort(), protectedGit, gitScanDirectories, gitConfigProtected: configProtection.paths, ...(configProtection.hookTargets.length > 0 ? { gitHookTargets: configProtection.hookTargets } : {}), gitWarnings: configProtection.warnings, linkedWorktree: linked, gitConfigScrubbed: scrubbedMounts, ...(ownsScrubStore && scrubStore.directory ? { cleanup: () => scrubStore.cleanup() } : {}) }
+}
+
+// A mounted path cannot be renamed or removed, but the folder it is in can, and a new one made in its place would hold whatever the command likes. So each folder between a writable one and a pin is mounted too, still writable. The shallow ones come first, so that none covers another.
+function foldersAbovePins(writable: readonly string[], pins: readonly string[]): string[] {
+  const under = (root: string, path: string): boolean => path.startsWith(`${root}${sep}`)
+  const pinned = new Set(pins)
+  const found = new Set<string>()
+  for (const pin of pins) {
+    const above: string[] = []
+    for (let folder = dirname(pin); writable.some(root => under(root, folder)); folder = dirname(folder)) above.push(folder)
+    // Beneath another pin, everything is read-only already.
+    if (above.some(folder => pinned.has(folder)) || writable.some(root => pinned.has(root) && under(root, pin))) continue
+    for (const folder of above) found.add(folder)
+  }
+  return [...found].sort()
 }
 
 const GIT_SCAN_LIMIT = 10_000
@@ -395,11 +422,11 @@ function collectScrubbableConfigFiles(
   projectReal: string,
   protectedGit: readonly string[],
   repos: readonly GitConfigRepo[],
-  configProtection: { paths: readonly string[]; configFiles: readonly string[] },
+  configProtection: { paths: readonly string[]; configFiles: readonly string[]; hookTargets: readonly string[] },
   linked: LinkedWorktree | null,
   hidden: ReadonlySet<string>,
   options: PlanViewOptions,
-  scannedRoots: readonly string[] = [],
+  nestedConfigFiles: readonly string[],
 ): string[] {
   const dests = new Set<string>()
   const relToProject = (path: string): string => relative(projectReal, path).split(sep).join('/')
@@ -426,6 +453,7 @@ function collectScrubbableConfigFiles(
     add(join(gitDir, 'config.worktree'))
   }
   for (const path of configProtection.paths) {
+    if (configProtection.hookTargets.includes(path)) continue
     const info = tryLstat(path)
     if (info?.isFile()) add(path)
   }
@@ -444,13 +472,15 @@ function collectScrubbableConfigFiles(
     add(join(linked.commonDir, 'config'))
     add(join(linked.gitdir, 'config.worktree'))
   }
-  for (const path of timingMeasure('nested-git-config-scan', () => collectNestedRepoConfigFiles(projectReal, hidden, scannedRoots))) add(path)
+  for (const path of nestedConfigFiles) add(path)
   return [...dests].sort()
 }
 
-function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<string>, scannedRoots: readonly string[] = []): string[] {
+/** Repositories outside the writable folders, which protectGitPaths has scanned already. */
+function collectNestedRepos(projectReal: string, hidden: ReadonlySet<string>, scannedRoots: readonly string[]): { configFiles: string[]; repos: GitConfigRepo[] } {
   const alreadyScanned = (dir: string): boolean => scannedRoots.some(root => dir === root || dir.startsWith(`${root}${sep}`))
   const found: string[] = []
+  const repos: GitConfigRepo[] = []
   const addGitDir = (gitDir: string): void => {
     found.push(join(gitDir, 'config'), join(gitDir, 'config.worktree'))
     const modules = join(gitDir, 'modules')
@@ -475,9 +505,9 @@ function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<s
   try {
     rootInfo = lstatSync(projectReal)
   } catch {
-    return found
+    return { configFiles: found, repos }
   }
-  if (!rootInfo.isDirectory()) return found
+  if (!rootInfo.isDirectory()) return { configFiles: found, repos }
   const stack = [projectReal]
   const seen = new Set<string>()
   let visited = 0
@@ -509,10 +539,13 @@ function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<s
         isDirectory = info.isDirectory(); isFile = info.isFile()
       }
       if (name === '.git') {
-        if (isDirectory) addGitDir(child)
-        else if (isFile) {
+        if (isDirectory) {
+          addGitDir(child)
+          repos.push({ cwd: dir, worktree: dir, readOnly: true })
+        } else if (isFile) {
           const gitDir = pointerGitDir(child)
           if (gitDir) {
+            repos.push({ cwd: dir, gitDir, worktree: dir, readOnly: true })
             const rel = relative(projectReal, gitDir)
             if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`))) addGitDir(gitDir)
           }
@@ -525,7 +558,7 @@ function collectNestedRepoConfigFiles(projectReal: string, hidden: ReadonlySet<s
       stack.push(child)
     }
   }
-  return found
+  return { configFiles: found, repos }
 }
 
 function repoGitDir(cwd: string): string | undefined {

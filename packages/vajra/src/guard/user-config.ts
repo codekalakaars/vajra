@@ -7,6 +7,8 @@ import { parseNetworkPolicy, type NetworkPolicy } from './network-policy.js'
 import { parseEnvPolicy, type EnvMode, type EnvPolicy } from './env-policy.js'
 import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js'
 import { parseLimitsPolicy, type LimitsSettings } from './limits-policy.js'
+import { parseCommandsPolicy, type CommandLayer, type CommandsPolicy } from './command-policy.js'
+import { parseSettingValue, SettingsError } from '../settings/registry.js'
 
 export { floorLimits } from './limits-policy.js'
 export { floorOverload } from './overload-policy.js'
@@ -18,7 +20,7 @@ export { PolicyFileError }
 export const USER_CONFIG_AGENTS: readonly AgentName[] = AGENTS.map(agent => agent.name)
 
 const TOP_KEYS = new Set(['version', 'default', 'agents'])
-const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits'])
+const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits', 'tracing', 'clipboardImages', 'commands'])
 const GRANT_KEYS = new Set(['read', 'write'])
 
 const SYSTEM_DIRS = ['/usr', '/etc', '/var', '/bin', '/sbin', '/opt', '/proc', '/sys', '/dev', '/run', '/tmp']
@@ -54,6 +56,9 @@ export interface UserSettings {
   grants: UserGrants
   overload?: OverloadSettings
   limits?: LimitsSettings
+  tracing?: 'off' | 'exec' | 'full' | 'reads'
+  clipboardImages?: boolean
+  commands?: CommandsPolicy
   specified: boolean
 }
 
@@ -82,6 +87,12 @@ export interface EffectiveUserSettings {
   overloadSources?: { maxMemory?: string; maxCpu?: string; graceSeconds?: string; enabled?: string }
   limits?: LimitsSettings
   limitsSources?: { maxDisk?: string; maxProcesses?: string }
+  tracing?: 'off' | 'exec' | 'full' | 'reads'
+  tracingSource?: string
+  clipboardImages?: boolean
+  clipboardImagesSource?: string
+  // The command rules of each section that has any, the default first, so a rule can say which one it came from.
+  commands: CommandLayer[]
   defaultContributed: boolean
   agentContributed: boolean
 }
@@ -152,7 +163,7 @@ const emptySettings = (): UserSettings => ({
 function parseSettings(value: unknown, path: string, where: string, home: string): UserSettings {
   const record = plainObject(value, path, where)
   for (const key of Object.keys(record)) {
-    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits`)
+    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits, tracing, clipboardImages, commands`)
   }
   const out = emptySettings()
   out.specified = Object.keys(record).length > 0
@@ -191,6 +202,20 @@ function parseSettings(value: unknown, path: string, where: string, home: string
   if (record.limits !== undefined) {
     out.limits = parseLimitsPolicy(record.limits, path, `${where}.limits`)
   }
+  for (const key of ['tracing', 'clipboardImages'] as const) {
+    if (record[key] === undefined) continue
+    if (key === 'clipboardImages' && typeof record[key] !== 'boolean') fail(path, `${where}.clipboardImages must be true or false, not ${describeValue(record[key])}`)
+    try {
+      // The one registry decides what each setting accepts, so the file, `vajra config set` and the dashboard cannot disagree.
+      const value = parseSettingValue(key, record[key])
+      if (key === 'tracing') out.tracing = value as NonNullable<UserSettings['tracing']>
+      else out.clipboardImages = value as boolean
+    } catch (error) {
+      if (error instanceof SettingsError) fail(path, `${where}.${key}: ${error.message}, not ${describeValue(record[key])}`)
+      throw error
+    }
+  }
+  if (record.commands !== undefined) out.commands = parseCommandsPolicy(record.commands, path, `${where}.commands`)
   out.grants = parseGrants(record.grants, path, `${where}.grants`, home)
   return out
 }
@@ -250,6 +275,8 @@ function mergeSettings(base: UserSettings, over: UserSettings | undefined): User
           ...(over.limits?.maxDiskBytes !== undefined ? { maxDisk: over.limits.maxDisk, maxDiskBytes: over.limits.maxDiskBytes } : {}),
           ...(over.limits?.maxProcesses !== undefined ? { maxProcesses: over.limits.maxProcesses } : {}),
         },
+    tracing: over.tracing ?? base.tracing,
+    clipboardImages: over.clipboardImages ?? base.clipboardImages,
     specified: base.specified || over.specified,
   }
 }
@@ -351,6 +378,10 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
       ...base.grants.write.map(path => ({ path, source: 'default' })),
       ...(agent === null ? [] : (over?.grants.write ?? []).filter(p => !base.grants.write.includes(p)).map(path => ({ path, source: agentLabel as string }))),
     ],
+    commands: [
+      ...(base.commands === undefined ? [] : [{ source: 'default', ...base.commands }]),
+      ...(over?.commands === undefined ? [] : [{ source: agentLabel as string, ...over.commands }]),
+    ],
     defaultContributed: base.specified,
     agentContributed: over?.specified ?? false,
   }
@@ -398,6 +429,14 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
       maxProcesses: source(over?.limits?.maxProcesses !== undefined, base.limits?.maxProcesses !== undefined),
     }
   }
+  if (merged.tracing !== undefined) {
+    out.tracing = merged.tracing
+    out.tracingSource = source(over?.tracing !== undefined, base.tracing !== undefined)
+  }
+  if (merged.clipboardImages !== undefined) {
+    out.clipboardImages = merged.clipboardImages
+    out.clipboardImagesSource = source(over?.clipboardImages !== undefined, base.clipboardImages !== undefined)
+  }
   return out
 }
 
@@ -437,7 +476,7 @@ export function validateGrantsForSession(effective: EffectiveUserSettings, conte
   const cacheRoot = resolvedOrGiven(join(context.home, '.cache', 'vajra'))
   // Resolved, not spelled: a config path reaching its directory through a symlink must still match the real directory a stored grant names, or the comparison quietly passes over the very directory it guards.
   const configDir = resolvedOrGiven(resolve(path, '..'))
-  const activityDir = resolvedOrGiven(activityRoot(context.env))
+  const stateDir = resolvedOrGiven(resolve(activityRoot(context.env), '..'))
   const resolved = new Set(context.resolvedAgents)
   const otherState: { name: AgentName; path: string }[] = []
   const ownReadOnly = new Set<string>()
@@ -455,13 +494,13 @@ export function validateGrantsForSession(effective: EffectiveUserSettings, conte
     // Re-resolved at session time: a component swapped for a symlink since the grant was parsed must be judged by where it points now.
     const grantPath = resolvedOrGiven(grant.path)
     if (overlapsByInode(grantPath, project)) {
-      fail(path, `${where} overlaps the project ${project}; rights inside the project come only from .vajra.json`)
+      fail(path, `${where} overlaps the project ${project}; rights inside the project come from the session policy`)
     }
     if (overlapsByInode(grantPath, configDir)) {
       fail(path, `${where} covers the configuration directory; the configuration file itself is never visible inside a session`)
     }
-    if (overlapsByInode(grantPath, activityDir)) {
-      fail(path, `${where} covers the activity records under ${activityDir}; an agent must not read or rewrite its own record`)
+    if (overlapsByInode(grantPath, stateDir)) {
+      fail(path, `${where} covers Vajra's private state under ${stateDir}; a user-config grant cannot expose permission records or control sockets`)
     }
     if (overlapsByInode(grantPath, cacheRoot)) {
       fail(path, `${where} covers Vajra's per-project caches under ${cacheRoot}; another project's cache must stay unreachable`)

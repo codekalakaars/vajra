@@ -20,9 +20,13 @@ committing is something you opt into.
 | `remote add`, `push -u`, upstream setup, `submodule add`, `worktree add` | Fail | Fail |
 | `.git/config`, hooks, attributes, alternates | Read-only | Read-only |
 
-A project's `.vajra.json` cannot switch commit mode on by itself: it applies
-only for a file you [trusted](user-config.md#your-consent-to-one-file).
-Everything here was tested on Linux with Git 2.43.0, through the real
+Git changes a working file by removing the old one and writing a new one. So
+`switch`, `checkout`, `merge`, `rebase`, `restore`, `stash` and `reset --hard` also
+need `delete` on the folders whose files they change. With `write` alone they stop
+with `unable to unlink old`; `add`, `commit`, `branch` and `tag` do not need it.
+
+A checkout `.vajra.json` is never read at launch, so it cannot switch commit
+mode on. Everything here was tested on Linux with Git 2.43.0, through the real
 bubblewrap, Landlock and seccomp stack.
 
 ### Turning commit mode on
@@ -30,12 +34,14 @@ bubblewrap, Landlock and seccomp stack.
 Only the developer can, and only three ways reach it (path rules naming
 `.git` or anything inside it are refused):
 
-- the dashboard's Git mode (`vajra ui`), saved into `.vajra.json`;
-- the top-level `"git": "commit"` in `.vajra.json`, which applies only for a
-  file you trusted with `vajra trust` (or wrote yourself);
+- the dashboard's Git mode (`vajra ui`), staged and applied to the selected
+  running session's pending rules; applying it restarts that session and
+  appends a permissions revision (no checkout file is written);
+- the top-level `"git": "commit"` in a policy file passed with
+  `--policy <path>` for one session, or in your own configuration;
 - `--git commit` on a session command (`vajra run --git commit -- ...`,
   `vajra --git commit`, `vajra --git commit claude`), for that run only:
-  nothing is written or trusted, and the protections above still apply.
+  nothing is written, and the protections above still apply.
 
 When Git is read-only, Vajra says so before the session starts (the startup
 status block and, for an agent, its sandbox notice name the blocked writes),
@@ -64,6 +70,36 @@ folder that is inside the project. Each is printed.
 - If pinning would conflict with a path the policy makes writable, or goes
   through a symlink, it refuses to start.
 - In commit mode, if Git cannot read the config, it refuses to start.
+
+### Hooks that are links
+
+A hook, or a whole hooks folder, can be a symbolic link to a script in your
+project. If the script is in a folder the policy makes writable, Vajra keeps
+that script read-only for the session and prints its path. It refuses to start
+if the link:
+
+- goes through another link, or out of a folder by `..`, in a writable folder;
+- leads to something missing that the agent could create;
+- leads to a script that has a second name (a hard link), or that the policy
+  makes writable by name.
+
+Any link in a hooks folder whose name has a hyphen counts as a hook, as Git's own
+names do.
+
+**Not covered**
+
+- **What a hook calls.** If your hook runs another script, such as
+  `./scripts/check.sh`, the agent can edit that one wherever it may write.
+- **Repositories Vajra does not look for:** bare ones, and ones inside a
+  read-only folder that cannot be listed or whose name starts with a dot.
+
+### Folders above a protected path
+
+The agent cannot rename or remove a folder that has a protected path somewhere
+beneath it, so it cannot put a copy of its own in that place. Other files in such
+a folder can still be changed as the policy allows. One thing differs: a program
+that moves a file into or out of the folder by renaming it, such as `git mv`,
+fails with `Invalid cross-device link`. `mv` works, because it copies instead.
 
 ### Placeholders left in your repository
 

@@ -8,23 +8,28 @@ hand. Workflows only build and check.
 [What ships](#what-ships) · [The release check](#what-scriptsrelease-checksh-xyz-does) ·
 [Checksums](#checksums-sbom-and-reproducibility) ·
 [Rehearsal](#release-rehearsal-manual-dispatch-only) ·
-[Before the first release](#before-the-first-release-one-time-not-done-yet) ·
+[One-time setup](#one-time-setup) ·
 [Provenance](#publishing-with-provenance-maintainer-action-not-done)
 
 ## Cutting a release (manual)
 
-Replace `X.Y.Z` with the version, for example `0.0.1`.
+Replace `X.Y.Z` with the version, for example `0.0.2`.
 
 **1. Prepare the tree** (clean):
 
 - In `CHANGELOG.md`, rename `Unreleased` to `[X.Y.Z] - <date>` and add a new
-  `Unreleased`. For the first release, fix the README's "not published" text.
+  `Unreleased`.
+- Name the new version in `README.md`, `docs/support.md`, and the website:
+  `site/src/config/site-config.mjs`, `site/src/data/pages.mjs`,
+  `site/src/pages/download.astro` and `site/src/components/Hero.astro`. Update
+  any page that describes what changed.
 - These must pass:
 
   ```bash
   node packages/vajra/scripts/check-docs.mjs
   node scripts/check-workflows.mjs
-  node packages/vajra/scripts/generate-manpage.mjs   # in packages/vajra; must change nothing
+  node packages/vajra/scripts/generate-manpage.mjs   # in packages/vajra; after a bump and build, only the version changes
+  npm --prefix site run build && npm --prefix site run check
   packages/vajra/scripts/run-suite.sh                # never a bare full node --test
   ```
 
@@ -49,7 +54,10 @@ node scripts/supply-chain.mjs --dir <dir>
 
 Prefer the `ubuntu-22.04` builds for both architectures (older glibc).
 
-**4. Commit** the version bumps, changelog and README. Do not tag yet.
+**4. Commit** the version bumps, changelog, README and website. Do not tag yet.
+The website deploys when this reaches `main`, and its links to the release notes,
+checksums and SBOM work only after step 7, so finish the steps below soon after
+the merge.
 
 **5. Publish, in this order**, answering the 2FA prompt each time:
 
@@ -94,7 +102,7 @@ npm view @codekalakaars/vajra@X.Y.Z version
 
 ## What ships
 
-Five packages at one version (currently `0.0.1` in the tree):
+Five packages at one version (currently `0.0.2` in the tree):
 
 | Package | Contents |
 |---------|----------|
@@ -150,10 +158,9 @@ with a `version`, has `contents: read` only, no secrets and no `id-token`.
 `npm publish`, and that every action is pinned by commit SHA. To update one:
 `gh api repos/<owner>/<action>/commits/<tag> --jq .sha`.
 
-## Before the first release (one-time, not done yet)
+## One-time setup
 
-1. **Own the `@codekalakaars` npm scope.** Check before announcing an install
-   command; the first publish claims each name.
+1. **The `@codekalakaars` npm scope** is claimed: 0.0.1 was published under it.
 2. **Use 2FA** and `npm login`. Keep tokens off the repository and workflows.
 3. **Provenance** is not set up (below). Releases until then have none.
 

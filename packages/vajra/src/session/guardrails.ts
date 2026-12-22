@@ -52,8 +52,8 @@ function sessionCount(count: number): string {
   return `${count} session${count === 1 ? '' : 's'}`
 }
 
-const DISK_RAISE_HINT = 'to allow more, raise --max-disk <size> for one run, or limits.maxDisk in your configuration or .vajra.json (0 turns the cap off)'
-const PROCESS_RAISE_HINT = 'to allow more, raise --max-processes <n> for one run, or limits.maxProcesses in your configuration or .vajra.json'
+const DISK_RAISE_HINT = 'to allow more, raise --max-disk <size> for one run, or limits.maxDisk in your configuration or an explicit --policy file (0 turns the cap off)'
+const PROCESS_RAISE_HINT = 'to allow more, raise --max-processes <n> for one run, or limits.maxProcesses in your configuration or an explicit --policy file'
 
 function aggregateBreachMessage(assessment: AggregateDiskAssessment): string {
   return `the sessions together have written ${mib(assessment.totalGrowthBytes)} MiB, over the aggregate disk-growth limit of ${mib(assessment.capBytes ?? 0)} MiB across ${sessionCount(assessment.count)}; this session is the largest grower and is stopped; ${DISK_RAISE_HINT}`

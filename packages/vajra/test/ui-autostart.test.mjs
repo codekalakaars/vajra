@@ -9,7 +9,6 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { spawnPty, ptyAvailable } from './support/pty.mjs'
-import { trustPolicyFile } from './support/trust.mjs'
 import { removeTree } from './support/remove-tree.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
@@ -71,7 +70,6 @@ async function fixture(t) {
   const run = join(root, 'run')
   for (const dir of [project, home, bin, state, run]) mkdirSync(dir, { recursive: true })
   chmodSync(run, 0o700)
-  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, network: { mode: 'open' } }))
   // The desktop opener, replaced by one that only writes down what it was asked to open.
   const opened = join(root, 'opened')
   writeFileSync(join(bin, 'xdg-open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`)
@@ -92,7 +90,6 @@ async function fixture(t) {
     VAJRA_DASHBOARD: '1',
     VAJRA_DASHBOARD_PORT: String(await freePort()),
   }
-  trustPolicyFile(project, env)
   t.after(async () => {
     const deadline = Date.now() + 10_000
     while (related(root).length > 0 && Date.now() < deadline) {
@@ -112,7 +109,7 @@ function start(t, fx, args) {
 }
 
 async function session(t, fx, args = []) {
-  const pty = start(t, fx, ['run', ...args, '--agent', 'none', '--', 'true'])
+  const pty = start(t, fx, ['run', '--network', 'open', ...args, '--agent', 'none', '--', 'true'])
   const ended = await pty.waitExit(60_000)
   assert.equal(ended.code, 0, pty.output())
   return pty.output()
@@ -127,6 +124,31 @@ function watchOnce(record) {
     })
     req.on('error', reject)
     req.end()
+  })
+}
+
+/** What the page's Stop dashboard button posts after its in-page confirmation. */
+function stopByButton(record) {
+  return new Promise((resolve, reject) => {
+    const body = '{}'
+    const req = request({
+      host: '127.0.0.1',
+      port: record.port,
+      path: '/api/dashboard/stop',
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${record.token}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+      },
+    }, res => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { text += chunk })
+      res.on('end', () => resolve({ status: res.statusCode, text }))
+    })
+    req.on('error', reject)
+    req.end(body)
   })
 }
 
@@ -145,8 +167,11 @@ test('a session starts the dashboard, opens it once a tab is needed, and never p
   assert.equal(fx.openedUrls().length, 2)
 
   assert.equal(await watchOnce(record), 200)
-  await session(t, fx)
+  const watching = await session(t, fx)
   assert.equal(fx.openedUrls().length, 2, 'a watched dashboard is not opened again')
+  // Silence looked like a failed start: an existing tab is reported in one line, without the token.
+  assert.match(watching, /vajra: dashboard already open in a browser tab \(vajra ui --open for another\)/, watching)
+  assert.ok(!watching.includes(record.token), watching)
 })
 
 test('a busy port is warned about and another one is used', { skip }, async t => {
@@ -169,6 +194,9 @@ test('--no-browser starts the dashboard without opening it; headless starts noth
   await session(t, fx, ['--no-browser'])
   assert.ok(fx.record())
   assert.deepEqual(fx.openedUrls(), [])
+  // --no-browser is an explicit choice: it says nothing about the dashboard or a browser.
+  const silent = await session(t, fx, ['--no-browser'])
+  assert.doesNotMatch(silent, /dashboard (opened|already open|is running)/, silent)
 })
 
 test('session --open opens a tab even when one is already watching, once per command, and --no-browser still wins', { skip }, async t => {
@@ -234,7 +262,7 @@ test('vajra ui --open opens the browser in every path: foreground, background st
     const url = fx.openedUrls()[openedCount - 1]
     assert.ok(text.includes(`vajra: dashboard: ${url}`), `the served dashboard line names the opened address:\n${text}`)
     child.kill('SIGTERM')
-    const end = await Promise.race([exited, delay(10_000).then(() => null)])
+    const end = await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => null)])
     assert.ok(end !== null && end.code === 0, `ui ${args.join(' ')} did not exit cleanly on SIGTERM:\n${text}`)
     return url
   }
@@ -269,9 +297,33 @@ test('vajra ui --open opens the browser in every path: foreground, background st
   assert.notEqual(foregroundUrl, backgroundUrl)
 })
 
+test('the Stop dashboard route ends the dashboard, a watched session leaves it stopped, and a later vajra ui starts one', { skip }, async t => {
+  const fx = await fixture(t)
+  const pty = start(t, fx, ['run', '--network', 'open', '--agent', 'none', '--', 'sleep', '90'])
+  await pty.ready
+  await pty.waitFor(() => fx.record(), 'the dashboard record', 30_000)
+  const record = fx.record()
+
+  const stopped = await stopByButton(record)
+  assert.equal(stopped.status, 200, stopped.text)
+  await pty.waitFor(() => fx.record() === null, 'the dashboard record to be removed', 10_000)
+  assert.equal(pty.exited(), null, 'the running session ended with the dashboard')
+
+  // Wait past the watch interval: a dashboard stopped by the button (record removed) must not come back.
+  await delay(12_000)
+  assert.equal(fx.record(), null, 'the watching session restarted a stopped dashboard')
+
+  // The stop is not permanent: a later explicit vajra ui starts one normally.
+  const runUi = spawnSync(process.execPath, [cli, 'ui'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(runUi.status, 0, `${runUi.stdout}\n${runUi.stderr}`)
+  assert.ok(fx.record(), 'vajra ui started no dashboard after the button stop')
+  const stoppedAgain = spawnSync(process.execPath, [cli, 'ui', '--stop'], { cwd: fx.project, env: fx.env, encoding: 'utf-8', timeout: 30_000 })
+  assert.equal(stoppedAgain.status, 0, stoppedAgain.stderr)
+})
+
 test('a crashed dashboard is restarted while a session runs; a stopped one is left stopped', { skip }, async t => {
   const fx = await fixture(t)
-  const pty = start(t, fx, ['run', '--agent', 'none', '--', 'sleep', '90'])
+  const pty = start(t, fx, ['run', '--network', 'open', '--agent', 'none', '--', 'sleep', '90'])
   await pty.ready
   await pty.waitFor(() => fx.record(), 'the dashboard record', 30_000)
   const first = fx.record()

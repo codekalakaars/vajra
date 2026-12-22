@@ -138,7 +138,7 @@ test('json export is one stable object with documented keys and exact values', t
   const run = fx.vajra(['activity', 'export', session.id, '--format', 'json'])
   assert.equal(run.status, 0, run.stderr)
   const out = JSON.parse(run.stdout)
-  assert.deepEqual(Object.keys(out), ['version', 'session', 'filesChanged', 'hosts', 'commands', 'fileOperations', 'notes'])
+  assert.deepEqual(Object.keys(out), ['version', 'session', 'filesChanged', 'hosts', 'commands', 'fileOperations', 'notes', 'permissions'])
   assert.deepEqual(Object.keys(out.session), ['id', 'name', 'agent', 'command', 'project', 'startedAt', 'endedAt', 'durationMs', 'exitCode', 'running', 'policy', 'policySource', 'network', 'sources', 'liveChanges'])
   assert.equal(out.version, 1)
   assert.deepEqual(out.session, {

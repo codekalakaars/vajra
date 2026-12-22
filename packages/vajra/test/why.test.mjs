@@ -1,11 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 
-const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
+const dist = join(import.meta.dirname, '..', 'dist')
+const cli = join(dist, 'cli', 'index.js')
+const { readPermissions } = await import(pathToFileURL(join(dist, 'session', 'permissions-db.js')).href)
+const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
+const view = probeBubblewrap()
+const skipSession = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 
 function fixture({ policy = null, userConfig = null, files = {}, pathEntries = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'vajra-why-'))
@@ -33,25 +40,87 @@ function fixture({ policy = null, userConfig = null, files = {}, pathEntries = [
   }
   const why = (...args) => spawnSync(process.execPath, [cli, 'why', ...args], { cwd: project, encoding: 'utf-8', env })
   const run = (...args) => spawnSync(process.execPath, [cli, 'run', '--headless', '--no-browser', ...args], { cwd: project, encoding: 'utf-8', env })
-  return { root, home, project, why, run, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+  const children = []
+  // A real running session that imported .vajra.json with --policy: `why --session` then answers from the rules recorded for it, which is the only way a file's rules reach why.
+  const session = async () => {
+    const child = spawn(process.execPath, [cli, 'run', '--headless', '--no-browser', '--policy', '.vajra.json', '--agent', 'none', '--', 'sleep', '60'], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    children.push(child)
+    let output = ''
+    child.stdout.on('data', chunk => { output += chunk })
+    child.stderr.on('data', chunk => { output += chunk })
+    const activity = join(home, '.local', 'state', 'vajra', 'activity')
+    for (let waited = 0; waited < 20_000; waited += 100) {
+      if (existsSync(activity)) {
+        for (const name of readdirSync(activity)) {
+          try {
+            const meta = JSON.parse(readFileSync(join(activity, name, 'meta.json'), 'utf-8'))
+            if (meta.pid !== child.pid) continue
+            const revisions = readPermissions(activity, meta.id)
+            if (revisions.some(revision => typeof revision.record?.rules === 'object' && revision.record.rules !== null)) return meta.id
+          } catch {}
+        }
+      }
+      if (child.exitCode !== null) throw new Error(`the session ended before recording its rules (exit ${child.exitCode}):\n${output}`)
+      await delay(100)
+    }
+    throw new Error(`the session never recorded its rules:\n${output}`)
+  }
+  const cleanup = () => {
+    for (const child of children) { try { child.kill('SIGKILL') } catch {} }
+    rmSync(root, { recursive: true, force: true })
+  }
+  return { root, home, project, why, run, session, cleanup }
 }
 
 const projectPolicy = {
   version: 1,
   default: { read: true, write: false, delete: false },
+  network: { mode: 'restricted', allow: ['allowed.example:443'] },
   paths: {
     'src/': { write: true },
     '.env': { read: false },
   },
 }
 
-test('a path granted by .vajra.json is visible, readable and writable, with its entry named', t => {
+test('a checkout .vajra.json is not read by fresh why, and --session answers from the recorded rules', { skip: skipSession }, async t => {
   const fx = fixture({ policy: projectPolicy, files: { 'src/app.ts': 'export {}\n', '.env': 'TOKEN=1\n' } })
   t.after(fx.cleanup)
-  const result = fx.why('src/app.ts')
+  const fresh = fx.why('src/app.ts')
+  assert.equal(fresh.status, 0, fresh.stderr)
+  assert.match(fresh.stdout, /src\/app\.ts: visible, readable\n/)
+  assert.doesNotMatch(fresh.stdout, /writable/)
+  assert.match(fresh.stdout, /the balanced default policy for a fresh launch/)
+  assert.doesNotMatch(fresh.stdout, /\.vajra\.json entry|recorded session rules/)
+
+  const id = await fx.session()
+  const result = fx.why('--session', id, 'src/app.ts')
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /src\/app\.ts: visible, readable, writable/)
-  assert.match(result.stdout, /\.vajra\.json entry "src\/" gives readable, writable/)
+  assert.match(result.stdout, /recorded session rules entry "src\/" gives readable, writable/)
+  assert.match(result.stdout, /rules recorded snapshot \(revision 1\)/)
+  assert.match(result.stdout, /note: this answer uses the recorded session rules snapshot/)
+  const answer = JSON.parse(fx.why('--json', '--session', id, 'src/app.ts').stdout)
+  assert.equal(answer.writable, true)
+  assert.equal(answer.rule, 'recorded session rules entry "src/" gives readable, writable')
+  assert.equal(answer.session.rulesRecorded, true)
+  assert.equal(answer.session.revision, 1)
+})
+
+test('why --session keeps its snapshot when the checkout file changes, and reports the recorded network', { skip: skipSession }, async t => {
+  const fx = fixture({ policy: projectPolicy, files: { 'src/app.ts': 'export {}\n', '.env': 'TOKEN=1\n' } })
+  t.after(fx.cleanup)
+  const id = await fx.session()
+  // A later edit to the file on disk is not part of the running session's recorded snapshot.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { read: false } } }))
+  const still = fx.why('--session', id, 'src/app.ts')
+  assert.equal(still.status, 0, still.stderr)
+  assert.match(still.stdout, /src\/app\.ts: visible, readable, writable/)
+  const host = fx.why('--session', id, 'allowed.example:443')
+  assert.equal(host.status, 0, host.stderr)
+  assert.match(host.stdout, /the recorded session network allowlist lists allowed\.example:443/)
+  const refused = fx.why('--session', id, 'refused.example:443')
+  assert.equal(refused.status, 1, refused.stderr)
+  assert.match(refused.stdout, /not in the recorded session network allowlist \(deny by default\)/)
 })
 
 test('a path no rule grants is refused by default and exits 1', t => {
@@ -65,14 +134,14 @@ test('a path no rule grants is refused by default and exits 1', t => {
 })
 
 test('a masked secret file is hidden, named as a secret mask, and exits 1', t => {
-  const fx = fixture({ policy: projectPolicy, files: { 'src/app.ts': 'export {}\n', '.env': 'TOKEN=1\n' } })
+  const fx = fixture({ files: { '.env': 'TOKEN=1\n' } })
   t.after(fx.cleanup)
   const result = fx.why('.env')
   assert.equal(result.status, 1)
   assert.match(result.stdout, /\.env: hidden \(masked\)/)
   assert.match(result.stdout, /secret mask/)
   assert.match(result.stdout, /read: false/)
-  assert.match(result.stdout, /"\.env" looks like a secret, so \.vajra\.json hides it with read: false \(a secret mask\)\. The shell cannot see "\.env" at all — it does not exist in the shell, rather than merely being unreadable\./)
+  assert.match(result.stdout, /"\.env" looks like a secret, so the balanced default hides it with read: false \(a secret mask\)\. The balanced default is in memory only and nothing was written\. The shell cannot see "\.env" at all — it does not exist in the shell, rather than merely being unreadable\./)
   assert.doesNotMatch(result.stdout, /the path does not exist in the shell/)
   const answer = JSON.parse(fx.why('--json', '.env').stdout)
   assert.equal(answer.source, 'secret-mask')
@@ -80,43 +149,33 @@ test('a masked secret file is hidden, named as a secret mask, and exits 1', t =>
   assert.equal(answer.masked, true)
 })
 
-test('a masked secret under the balanced default is hidden, with the in-memory default in its own sentence', t => {
-  const fx = fixture({ files: { '.env': 'TOKEN=1\n' } })
-  t.after(fx.cleanup)
-  const result = fx.why('.env')
-  assert.equal(result.status, 1)
-  assert.match(result.stdout, /\.env: hidden \(masked\)/)
-  assert.match(result.stdout, /"\.env" looks like a secret, so the balanced default hides it with read: false \(a secret mask\)\. There is no \.vajra\.json here, so the balanced default is in memory only and nothing was written\. The shell cannot see "\.env" at all — it does not exist in the shell, rather than merely being unreadable\./)
-  assert.doesNotMatch(result.stdout, /nothing written\) \(read: false\)/)
-  const answer = JSON.parse(fx.why('--json', '.env').stdout)
-  assert.equal(answer.source, 'secret-mask')
-})
-
-test('an explicit read: false on a plain name is hidden in plain sentences, without the secret wording', t => {
+test('a recorded read: false on a plain name is hidden in plain sentences, without the secret wording', { skip: skipSession }, async t => {
   const fx = fixture({
     policy: { version: 1, default: { read: true, write: false, delete: false }, paths: { 'notes.txt': { read: false } } },
     files: { 'notes.txt': 'notes\n' },
   })
   t.after(fx.cleanup)
-  const result = fx.why('notes.txt')
+  const id = await fx.session()
+  const result = fx.why('--session', id, 'notes.txt')
   assert.equal(result.status, 1)
   assert.match(result.stdout, /notes\.txt: hidden \(masked\)/)
-  assert.match(result.stdout, /"notes\.txt" is hidden because \.vajra\.json sets read: false\. The shell cannot see "notes\.txt" at all — it does not exist in the shell, rather than merely being unreadable\./)
+  assert.match(result.stdout, /"notes\.txt" is hidden because the recorded session rules sets read: false\. The shell cannot see "notes\.txt" at all — it does not exist in the shell, rather than merely being unreadable\./)
   assert.doesNotMatch(result.stdout, /secret mask/)
-  const answer = JSON.parse(fx.why('--json', 'notes.txt').stdout)
+  const answer = JSON.parse(fx.why('--json', '--session', id, 'notes.txt').stdout)
   assert.equal(answer.source, 'project-policy')
 })
 
-test('a path under a hidden folder names both the path and the folder entry that hides it', t => {
+test('a path under a recorded hidden folder names both the path and the folder entry that hides it', { skip: skipSession }, async t => {
   const fx = fixture({
     policy: { version: 1, default: { read: true, write: false, delete: false }, paths: { 'vault/': { read: false } } },
     files: { 'vault/notes.txt': 'notes\n' },
   })
   t.after(fx.cleanup)
-  const result = fx.why('vault/notes.txt')
+  const id = await fx.session()
+  const result = fx.why('--session', id, 'vault/notes.txt')
   assert.equal(result.status, 1)
   assert.match(result.stdout, /vault\/notes\.txt: hidden \(masked\)/)
-  assert.match(result.stdout, /"vault\/notes\.txt" is hidden because \.vajra\.json sets read: false for "vault"\. The shell cannot see "vault\/notes\.txt" at all/)
+  assert.match(result.stdout, /"vault\/notes\.txt" is hidden because the recorded session rules sets read: false for "vault"\. The shell cannot see "vault\/notes\.txt" at all/)
 })
 
 test('a system path is visible read-only under the system default', t => {
@@ -174,10 +233,10 @@ test('--json prints stable keys for a path and for a host', t => {
   assert.equal(path.target, 'src/app.ts')
   assert.equal(path.visible, true)
   assert.equal(path.readable, true)
-  assert.equal(path.writable, true)
+  assert.equal(path.writable, false, 'the checkout file is not read by fresh why')
   assert.equal(path.hidden, false)
   assert.equal(path.allowed, true)
-  assert.match(path.rule, /\.vajra\.json entry "src\/"/)
+  assert.match(path.rule, /the balanced default policy for a fresh launch.* gives readable/)
 
   const hostResult = fx.why('--json', '--agent', 'claude', 'api.anthropic.com:443')
   assert.equal(hostResult.status, 0, hostResult.stderr)
@@ -203,12 +262,12 @@ test('--json for a refused host carries the hint and exits 1', t => {
   assert.equal(named.hint, 'to add refused.example.com:443: vajra config set claude network.allow refused.example.com:443 (adds the host to the restricted default); for this run only: --network open')
 })
 
-test('with no .vajra.json the rule is named as the in-memory default, not as a file entry', t => {
+test('with no .vajra.json the rule is named as the fresh-launch default, not as a file entry', t => {
   const fx = fixture({ files: { 'src/a.js': 'x\n', 'package.json': '{}\n' } })
   t.after(fx.cleanup)
   const result = fx.why('--json', 'src/a.js')
   const answer = JSON.parse(result.stdout)
-  assert.match(answer.rule, /^the balanced default's entry "src\/" \(no \.vajra\.json here; in memory, nothing written\)/)
+  assert.match(answer.rule, /^the balanced default policy for a fresh launch \(in memory, nothing written; a checkout \.vajra\.json is not read at launch\) gives readable/)
 })
 
 test('usage errors exit 125', t => {

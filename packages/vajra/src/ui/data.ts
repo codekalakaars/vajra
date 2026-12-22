@@ -15,6 +15,7 @@ import {
   MAX_ACTIVITY_NOTES,
   MAX_ACTIVITY_PROGRAMS,
   MAX_ACTIVITY_STRING,
+  bytesOf,
 } from '../panel/activity.js'
 import { offerableTargets } from '../panel/network.js'
 import { blockedFileAllow, loadPanelPolicy } from '../panel/rights.js'
@@ -50,6 +51,7 @@ export interface UiSessionSummary {
   headless: boolean | null
   rulesChanged: boolean | null
   overload: { level: 'warning' | 'critical'; why: string } | null
+  helperWaiting: boolean
   cgroup: {
     mode: 'auto' | 'explicit' | 'off'
     active: boolean
@@ -70,6 +72,8 @@ export interface UiHost {
   failed: number
   reason: string | null
   offerable: boolean
+  sent: number | null
+  received: number | null
 }
 
 export interface UiFileAttempt {
@@ -207,6 +211,7 @@ function summaryOf(session: StoredSession, now: number): UiSessionSummary {
     headless: typeof meta.headless === 'boolean' ? meta.headless : null,
     rulesChanged: stateOf(session) === 'running' ? policyDriftOf(meta) : null,
     overload: stateOf(session) === 'running' && meta.overload !== undefined && (meta.overload.level === 'warning' || meta.overload.level === 'critical') ? { level: meta.overload.level, why: boundedString(String(meta.overload.why ?? '')) } : null,
+    helperWaiting: stateOf(session) === 'running' && meta.helperWaiting === true,
     cgroup: cgroupOf(session),
     deniedFileAttempts: null,
   }
@@ -263,6 +268,8 @@ export function getUiSession(selector: string): UiSessionDetail {
       failed: count(host.failed),
       reason: typeof host.reason === 'string' && host.reason !== '' ? boundedString(host.reason) : null,
       offerable: offerable.has(`${typeof host.host === 'string' ? host.host : ''}:${port}`) && target === `${name}:${port}`,
+      sent: bytesOf(host.sent),
+      received: bytesOf(host.received),
     }
   })
 

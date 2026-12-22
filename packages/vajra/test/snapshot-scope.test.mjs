@@ -183,12 +183,12 @@ test('a real session records creations under a root create right, through the sc
   writeFileSync(join(project, 'src', 'a.js'), 'one\n')
   writeFileSync(join(project, 'package.json'), '{"name":"x"}\n')
   const env = { ...process.env, HOME: home, XDG_STATE_HOME: state, XDG_RUNTIME_DIR: '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', DISPLAY: '', WAYLAND_DISPLAY: '' }
-  const run = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo made > rootnew.txt; mkdir newpkg; echo made > newpkg/f.txt; echo new > src/new.js'], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
+  const run = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo made > rootnew.txt; mkdir newpkg; echo made > newpkg/f.txt'], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
   assert.equal(run.status, 0, run.stderr)
 
   const show = spawnSync(process.execPath, [cli, 'activity', 'show', 'last'], { cwd: project, env, encoding: 'utf-8', timeout: 60_000 })
   assert.equal(show.status, 0, show.stderr)
-  for (const path of ['rootnew.txt', 'newpkg/f.txt', 'src/new.js']) {
+  for (const path of ['rootnew.txt', 'newpkg/f.txt']) {
     assert.ok(show.stdout.includes(path), `the record names ${path}:\n${show.stdout}`)
   }
   const activityDir = join(state, 'vajra', 'activity')

@@ -31,7 +31,7 @@ function fixture(t) {
     rmSync(root, { recursive: true, force: true })
   })
   const start = (args, script) => {
-    const child = spawn(process.execPath, [cli, 'run', ...args, '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [cli, 'run', ...args, '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', script], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stderr = ''
     child.stderr.on('data', chunk => { stderr += chunk })
     children.push(child)
@@ -84,12 +84,13 @@ test('a SIGUSR2 sent from inside the shell does not restart the session', { skip
   assert.doesNotMatch(procs, new RegExp(`^${session.child.pid}$`, 'm'), 'the host vajra pid is not visible inside')
 })
 
-test('restart by session id works from another folder, and picks up what is on disk', { skip }, async t => {
+test('restart by session id keeps the imported snapshot when the file changes on disk', { skip }, async t => {
   const fx = fixture(t)
   const session = fx.start([], 'echo x >> src/runs; sleep 60')
   await fx.waitFor(() => fx.runs() === 1, 'the first start')
   const id = fx.sessionId()
   assert.ok(id, 'the session is listed')
+  writeFileSync(join(fx.project, '.vajra.json'), '{ broken')
   const result = fx.vajra(['restart', id], tmpdir())
   assert.equal(result.status, 0, result.stderr)
   await fx.waitFor(() => fx.runs() === 2, 'the restarted command')

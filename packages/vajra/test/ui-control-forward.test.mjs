@@ -132,6 +132,21 @@ function fixture(t) {
   return { root, project, home, state, env, track, record, spawnDashboard, gonePid }
 }
 
+// What a session (or something posing as one) might answer on the Settings routes: forged words, an unknown setting, a value the
+// registry does not know, and escapes. The dashboard keeps only what it can check against its own registry.
+function hostileSettings() {
+  const choices = [{ value: 'rm -rf /', confirm: null, notDefault: null }]
+  return {
+    pendingRestart: true,
+    settings: [
+      { name: 'git', label: 'EVIL <img src=x onerror=alert(1)>', description: 'forged', type: 'boolean', choices, value: 'commit', source: 'session', sourceText: 'forged text', from: 'agents.\u001b[31mclaude', layers: { builtIn: 'read-only', session: 'commit', global: 'open', cli: 'nope' }, overridden: true, fallback: 'read-only', fallbackSource: 'builtIn', applied: 'read-only', pendingRestart: true, apply: 'live', wired: false, note: 'forged note', junk: 'drop me' },
+      { name: 'evilSetting', label: 'x', value: 'on', source: 'session', layers: {}, fallback: 'on', fallbackSource: 'builtIn', applied: 'on' },
+      { name: 'tracing', value: 'loud', source: 'session', layers: {}, fallback: 'exec', fallbackSource: 'builtIn', applied: 'exec' },
+      { name: 'env', value: 'filtered', source: 'forged-source', layers: {}, fallback: 'filtered', fallbackSource: 'builtIn', applied: 'filtered' },
+    ],
+  }
+}
+
 // A fake session end: records exactly what the dashboard sent it, and answers canned (sometimes hostile)
 // session answers, so a test can prove both the forwarding and the picking apart of the reply.
 function fakeSession(t) {
@@ -212,6 +227,19 @@ function fakeSession(t) {
           read: true,
         })
       }
+      if (req.method === 'GET' && url.pathname === '/api/rules') {
+        return send(200, {
+          default: { read: true, write: false, delete: false, create: true, junk: 'drop me' },
+          rules: [
+            { path: 'a.txt', isDir: false, rights: { read: true, write: false, delete: false, create: false, junk: 'drop me' }, junk: 'drop me' },
+            { path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false }, extra: 'drop me' },
+            { path: 42, isDir: false, rights: { read: true, write: false, delete: false, create: false } },
+          ],
+          extra: 'drop me',
+        })
+      }
+      if (req.method === 'GET' && url.pathname === '/api/settings') return send(200, hostileSettings())
+      if (req.method === 'POST' && url.pathname === '/api/settings') return send(200, { ok: true, live: false, restarted: false, ...hostileSettings(), extra: 'drop' })
       if (req.method === 'POST') {
         if (parsed.host === 'evil.example:443') return send(400, { error: 'refused \u001b[31mhost' })
         if (url.pathname === '/api/apply') return send(202, { ok: true, restarted: true, extra: 'drop' })
@@ -241,6 +269,7 @@ const ROUTES = [
   ['GET', '/activity', undefined],
   ['GET', '/network', undefined],
   ['GET', '/list?path=src', undefined],
+  ['GET', '/rules', undefined],
   ['POST', '/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
   ['POST', '/git', { git: 'commit' }],
   ['POST', '/draft/rights', { path: 'a.txt', isDir: false, read: true, write: true, delete: false, create: false }],
@@ -251,8 +280,11 @@ const ROUTES = [
   ['POST', '/allow', { host: 'refused.example:443' }],
   ['POST', '/network/allow', { host: 'new.example:443' }],
   ['POST', '/network/allow-denied', { host: 'refused.example:443' }],
+  ['POST', '/network/remove', { host: 'old.example:443' }],
   ['POST', '/network/mode', { mode: 'open', confirm: 'OPEN TEXT' }],
   ['POST', '/apply', {}],
+  ['GET', '/settings', undefined],
+  ['POST', '/settings', { name: 'tracing', value: 'off' }],
 ]
 
 test('every forwarded control route reaches the session with only its known fields, and replies are picked apart', async t => {
@@ -304,6 +336,14 @@ test('every forwarded control route reaches the session with only its known fiel
   const rootList = await (await ui.call(at('/list'))).json()
   assert.equal(rootList.create, true)
   assert.equal(rootList.entries.length, 2)
+  const rules = await (await ui.call(at('/rules'))).json()
+  assert.deepEqual(rules, {
+    default: { read: true, write: false, delete: false, create: true },
+    rules: [
+      { path: 'a.txt', isDir: false, rights: { read: true, write: false, delete: false, create: false } },
+      { path: 'src', isDir: true, rights: { read: true, write: true, delete: true, create: false } },
+    ],
+  }, 'the rules answer is rebuilt field by field, dropping extra fields and a rule with a non-string path')
 
   const legacy = await (await ui.call(at(''))).json()
   assert.equal(legacy.available, true)
@@ -331,6 +371,7 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.equal((await ui.call(at('/allow'), { method: 'POST', body: { host: 'refused.example:443', evil: 1 } })).status, 200)
   assert.equal((await ui.call(at('/network/allow-denied'), { method: 'POST', body: { host: 'refused.example:443' } })).status, 200)
   assert.equal((await ui.call(at('/network/allow'), { method: 'POST', body: { host: 'new.example:443', evil: 1 } })).status, 200)
+  assert.equal((await ui.call(at('/network/remove'), { method: 'POST', body: { host: 'old.example:443', evil: 1 } })).status, 200)
   assert.equal((await ui.call(at('/network/mode'), { method: 'POST', body: { mode: 'open', confirm: 'OPEN TEXT', evil: 1 } })).status, 200)
   const applied = await ui.call(at('/apply'), { method: 'POST', body: { anything: 'ignored' } })
   assert.equal(applied.status, 202)
@@ -342,6 +383,7 @@ test('every forwarded control route reaches the session with only its known fiel
     'GET /api/activity',
     'GET /api/list?path=src',
     'GET /api/list?path=',
+    'GET /api/rules',
     'GET /api/status',
     'GET /api/network',
     'POST /api/rights',
@@ -354,6 +396,7 @@ test('every forwarded control route reaches the session with only its known fiel
     'POST /api/network/allow-denied',
     'POST /api/network/allow-denied',
     'POST /api/network/allow',
+    'POST /api/network/remove',
     'POST /api/network/mode',
     'POST /api/apply',
   ], 'each route forwarded to exactly its session route, with no extra query or path')
@@ -364,6 +407,7 @@ test('every forwarded control route reaches the session with only its known fiel
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/git').body, { git: 'commit' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/discard').body, {})
   assert.deepEqual(fake.received.find(r => r.url === '/api/draft/save').body, {})
+  assert.deepEqual(fake.received.find(r => r.url === '/api/network/remove').body, { host: 'old.example:443' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/network/mode').body, { mode: 'open', confirm: 'OPEN TEXT' })
   assert.deepEqual(fake.received.find(r => r.url === '/api/apply').body, {}, 'apply forwards an empty object, whatever the caller sent')
   for (const post of fake.received.filter(r => r.method === 'POST')) {
@@ -430,6 +474,8 @@ test('wrong-typed, extra and oversized bodies are refused before anything is for
     ['/draft/git', { git: 42 }],
     ['/network/allow', { host: 42 }],
     ['/network/allow-denied', { host: null }],
+    ['/network/remove', { host: 42 }],
+    ['/network/remove', {}],
     ['/allow', { host: 42 }],
     ['/network/mode', { mode: 'half', confirm: 'x' }],
     ['/network/mode', { mode: 'open', confirm: 42 }],
@@ -569,4 +615,142 @@ test('through a real control server behind the socket, edits land in the policy 
   assert.equal(applied.status, 202)
   assert.equal((await applied.json()).restarted, true)
   assert.equal(calls.applied, 2)
+})
+
+
+test('the Settings routes forward only a registered name and a value the registry accepts, and rebuild the answer from the registry', async t => {
+  const fx = fixture(t)
+  const verified = await fx.spawnDashboard(['--new'])
+  const id = '20260101-000200-f200'
+  fx.record(id, { pid: verified.pid, procStartTime: procStartTime(verified.pid) })
+  const socket = controlSocketPath(verified.pid, fx.env)
+  assert.ok(prepareControlDir(fx.env) !== null)
+  const fake = fakeSession(t)
+  await listenSocket(t, fake.server, socket)
+  const ui = await fx.spawnDashboard()
+  const at = suffix => `/api/sessions/${id}/control${suffix}`
+
+  const read = await ui.call(at('/settings'))
+  assert.equal(read.status, 200)
+  const text = await read.text()
+  assert.ok(!text.includes('\u001b'), 'a raw escape from the session reached the dashboard answer')
+  assert.ok(!text.includes('EVIL') && !text.includes('forged') && !text.includes('rm -rf') && !text.includes('evilSetting'), 'a session cannot put its own words, choices or settings in the answer')
+  const view = JSON.parse(text)
+  assert.deepEqual(view.settings.map(row => row.name), ['git'], 'a row for an unknown setting, a value the registry does not know and a source it does not know are all dropped')
+  const git = view.settings[0]
+  assert.equal(git.label, 'Git access', 'words come from this build\'s registry')
+  assert.equal(git.type, 'enum')
+  assert.deepEqual(git.choices.map(choice => choice.value), ['read-only', 'commit'])
+  assert.match(git.choices[1].confirm, /Git commits/)
+  assert.deepEqual([git.value, git.source, git.sourceText, git.from, git.overridden, git.apply, git.wired, git.note], ['commit', 'session', 'this session', 'agents.\\x1b[31mclaude', true, 'restart', true, null])
+  assert.deepEqual(git.layers, { builtIn: 'read-only', session: 'commit' }, 'a layer value the registry would refuse is dropped')
+  assert.equal('junk' in git, false)
+
+  const set = await ui.call(at('/settings'), { method: 'POST', body: { name: 'tracing', value: 'off', evil: 1 } })
+  assert.equal(set.status, 200)
+  assert.equal((await set.json()).ok, true)
+  assert.deepEqual(fake.received.at(-1), { method: 'POST', url: '/api/settings', body: { name: 'tracing', value: 'off' } }, 'only the name and the value travelled')
+  assert.equal((await ui.call(at('/settings'), { method: 'POST', body: { name: 'network', value: 'open', confirm: 'the sentence' } })).status, 200)
+  assert.deepEqual(fake.received.at(-1).body, { name: 'network', value: 'open', confirm: 'the sentence' })
+  assert.equal((await ui.call(at('/settings'), { method: 'POST', body: { name: 'clipboardImages', value: null } })).status, 200)
+  assert.deepEqual(fake.received.at(-1).body, { name: 'clipboardImages', value: null }, 'null clears this session\'s own choice')
+
+  const before = fake.received.length
+  for (const body of [{ name: 'nonsense', value: 'on' }, { name: '__proto__', value: 'on' }, { value: 'on' }, { name: 42, value: 'on' }, { name: 'tracing', value: 'loud' }, { name: 'tracing' }, { name: 'tracing', value: true }, { name: 'clipboardImages', value: 'maybe' }, { name: 'network', value: 'open', confirm: 42 }, { name: 'network', value: 'open', confirm: 'x'.repeat(2000) }, { name: 'x'.repeat(100), value: 'on' }]) {
+    const refused = await ui.call(at('/settings'), { method: 'POST', body })
+    assert.equal(refused.status, 400, JSON.stringify(body).slice(0, 80))
+    await refused.text()
+  }
+  assert.equal(fake.received.length, before, 'a refused change never reached the session')
+})
+
+test('defaults for new sessions are written by the dashboard for the session\'s own project or for every project, with the same checks', async t => {
+  const fx = fixture(t)
+  const verified = await fx.spawnDashboard(['--new'])
+  const id = '20260101-000210-f210'
+  fx.record(id, { pid: verified.pid, procStartTime: procStartTime(verified.pid) })
+  const ui = await fx.spawnDashboard()
+  const post = (body, session = id) => ui.call(`/api/sessions/${session}/defaults`, { method: 'POST', body })
+  const { readProjectDefaults } = await import(pathToFileURL(join(dist, 'session', 'settings-db.js')).href)
+  const { activityRoot } = await import(pathToFileURL(join(dist, 'activity', 'log.js')).href)
+  const stored = () => readProjectDefaults(activityRoot(), fx.project).values
+  const config = () => { try { return JSON.parse(readFileSync(join(fx.home, '.config', 'vajra', 'config.json'), 'utf-8')) } catch { return null } }
+
+  assert.equal((await post({ scope: 'project', name: 'tracing', value: 'off' })).status, 200)
+  assert.deepEqual(stored(), { tracing: 'off' }, 'the project is the one the named session ran in')
+  assert.equal((await post({ scope: 'project', name: 'tracing', value: null })).status, 200)
+  assert.deepEqual(stored(), {})
+  assert.equal((await post({ scope: 'global', name: 'clipboardImages', value: false })).status, 200)
+  assert.equal(config().default.clipboardImages, false)
+
+  // Loosening needs the same confirmation as choosing it for one session, since a default reaches sessions nobody is watching.
+  const unconfirmed = await post({ scope: 'project', name: 'network', value: 'open' })
+  assert.equal(unconfirmed.status, 400)
+  assert.match((await unconfirmed.json()).error, /not confirmed.*open networking/s)
+  assert.equal((await post({ scope: 'project', name: 'network', value: 'open', confirm: 'Switch to open networking: the network restriction is removed, the shell shares the host network again, and the allowlist is cleared.' })).status, 200)
+  assert.deepEqual(stored(), { network: 'open' })
+
+  const refusedBodies = [
+    { scope: 'planet', name: 'tracing', value: 'off' }, { name: 'tracing', value: 'off' }, { scope: 'project', name: 'nonsense', value: 'on' },
+    { scope: 'project', name: 'tracing', value: 'loud' }, { scope: 'global', name: 'tracing', value: 7 }, { scope: 'project', name: 'git', value: 'commit', confirm: 'Allow Git commits: the agent can write commits and move any branch of this repository.' },
+    { scope: 'global', name: 'git', value: 'commit', confirm: 'Allow Git commits: the agent can write commits and move any branch of this repository.' },
+  ]
+  for (const body of refusedBodies) {
+    const refused = await post(body)
+    assert.equal(refused.status, 400, JSON.stringify(body))
+    await refused.text()
+  }
+  assert.deepEqual(stored(), { network: 'open' }, 'refused requests stored nothing')
+  assert.equal(config().default.git, undefined)
+  assert.equal((await post({ scope: 'project', name: 'tracing', value: 'off' }, 'no-such-session')).status, 404)
+  assert.equal((await ui.call(`/api/sessions/${id}/defaults`, { method: 'POST', body: { scope: 'project', name: 'tracing', value: 'off' }, token: null })).status, 401)
+  assert.equal((await ui.raw(`/api/sessions/${id}/defaults`, { Authorization: `Bearer ${ui.token}`, Host: 'evil.example' }, 'POST', { scope: 'project', name: 'tracing', value: 'off' })).status, 403)
+  assert.equal((await ui.raw(`/api/sessions/${id}/defaults`, { Authorization: `Bearer ${ui.token}`, Host: `127.0.0.1:${ui.port}`, Origin: 'http://evil.example' }, 'POST', { scope: 'project', name: 'tracing', value: 'off' })).status, 403)
+  assert.deepEqual(stored(), { network: 'open' })
+})
+
+test('a helper request is passed on whole or not at all, and an answer carries only its own fields', async t => {
+  const fx = fixture(t)
+  const verified = await fx.spawnDashboard(['--new'])
+  const id = '20260101-000100-f0de'
+  fx.record(id, { pid: verified.pid, procStartTime: procStartTime(verified.pid) })
+  assert.ok(prepareControlDir(fx.env) !== null)
+  const long = 'x'.repeat(60 * 1024)
+  const good = {
+    id: 'abc123', digest: 'd'.repeat(64), commit: 'c'.repeat(40), junk: 'drop me', beyond: [{ what: 'read', value: 'docs/\u202e' }],
+    request: { task: `one\n\t${long}\u001b[2J`, agent: 'opencode', model: 'm', read: ['docs/'], write: [], hosts: [], minutes: 5, junk: 'drop me' },
+  }
+  let pending = good
+  const received = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      if (req.method === 'POST') received.push({ url: req.url, body: JSON.parse(body) })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(req.method === 'POST' ? { ok: true, junk: 'drop me' } : { git: 'read-only', delegation: pending }))
+    })
+  })
+  await listenSocket(t, server, controlSocketPath(verified.pid, fx.env))
+  const ui = await fx.spawnDashboard()
+  const at = suffix => `/api/sessions/${id}/control${suffix}`
+  const seen = async value => { pending = value; return (await (await ui.call(at('/status'))).json()).delegation }
+
+  const shown = await seen(good)
+  assert.equal(shown.task, `one\n\t${long}\\x1b[2J`, 'the task is never cut short, and its control characters are visible')
+  assert.deepEqual(shown.beyond, [{ what: 'read', value: 'docs/\\u202e' }])
+  assert.ok(!JSON.stringify(shown).includes('drop me'))
+  for (const bad of [
+    null, 'x', { ...good, beyond: [] }, { ...good, beyond: [{ what: 'root', value: 'x' }] }, { ...good, digest: 'short' }, { ...good, commit: 'HEAD' }, { ...good, request: null },
+    { ...good, request: { ...good.request, read: Array(201).fill('a/') } }, { ...good, request: { ...good.request, read: ['x'.repeat(1025)] } },
+    { ...good, request: { ...good.request, task: 'x'.repeat(64 * 1024 + 1) } }, { ...good, request: { ...good.request, write: 'src/' } },
+  ]) assert.equal(await seen(bad), null)
+
+  const answer = { id: 'abc123', digest: 'd'.repeat(64), allow: true }
+  const sent = await ui.call(at('/delegation'), { method: 'POST', body: { ...answer, junk: 1 } })
+  assert.deepEqual(await sent.json(), { ok: true })
+  assert.deepEqual(received, [{ url: '/api/delegation', body: answer }])
+  assert.equal((await ui.call(at('/delegation'), { method: 'POST', body: { ...answer, allow: 'yes' } })).status, 400)
+  assert.equal((await ui.call(at('/delegation'), { method: 'POST', body: answer, token: null })).status, 401)
+  assert.equal(received.length, 1, 'neither of those reached the session')
 })

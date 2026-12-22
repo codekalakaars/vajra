@@ -24,7 +24,7 @@ export const OTHER_PROGRAM_FLAGS = new Set([
 ])
 
 export const KNOWN_COMMANDS = new Set([
-  'doctor', 'why', 'init', 'config', 'activity', 'bugreport', 'status', 'stop',
+  'doctor', 'why', 'init', 'config', 'settings', 'activity', 'bugreport', 'status', 'stop',
   'restart', 'undo', 'trust', 'ui', 'completion', 'manpage', 'run',
   'help', 'claude', 'opencode', 'codex',
 ])
@@ -35,6 +35,7 @@ const VALUE_FLAGS = new Set([
   '--overload-grace', '--cgroup-dir', '--port',
   '--format', '--output', '--keep', '--max-size',
   '--older-than', '--steps', '--git', '--session',
+  '--policy', '--allow-edit', '--allow-write', '--allow-delete', '--deny-read', '--permissions-from',
 ])
 
 const utf8 = 'utf-8'

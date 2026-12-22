@@ -5,7 +5,6 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -297,6 +296,8 @@ function fixture(t, case_) {
   write(project, '.vajra.json', JSON.stringify({
     version: 1,
     default: { create: true },
+    // These cases check network presets, not env filtering. Tools such as cabal read host variables (for example CABAL_DIR), and an imported policy that omits env is now filtered, so passthrough is stated as it was before.
+    env: { mode: 'passthrough' },
     paths,
     network: { mode: 'restricted', presets: [case_.preset] },
   }))
@@ -339,7 +340,6 @@ for (const case_ of cases) {
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const { home, project, tmp } = fixture(t, case_)
       const pathPrefix = case_.prepareHome ? case_.prepareHome(home, exe) : null
-      trustPolicyFile(project, vajraEnv(home, tmp, pathPrefix))
       const install = typeof case_.command === 'function' ? case_.command(exe) : case_.command
       const script = [
         install,
@@ -349,7 +349,7 @@ for (const case_ of cases) {
       ].join('\n')
       let result
       try {
-        result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', script], {
+        result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', script], {
           cwd: project,
           env: vajraEnv(home, tmp, pathPrefix),
           encoding: 'utf-8',

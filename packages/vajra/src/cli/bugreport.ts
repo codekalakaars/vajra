@@ -18,6 +18,7 @@ import { formatSize } from '../activity/retention.js'
 import { userConfigPath } from '../guard/user-config.js'
 import { resolveProject, canonicalHome } from './project-root.js'
 import { loadLaunchPolicy, type LaunchPolicyResolution } from './session-launch.js'
+import { readPolicyBytes } from '../guard/policy-trust.js'
 import { briefSafe, displaySafe } from './display.js'
 import { printWrapped } from './format.js'
 
@@ -108,9 +109,9 @@ function readPolicyRaw(projectRoot: string | null): Record<string, unknown> | nu
   if (projectRoot === null) return null
   const file = join(projectRoot, '.vajra.json')
   try {
-    const info = lstatSync(file)
-    if (info.isSymbolicLink() || !info.isFile() || info.size > 1024 * 1024) return null
-    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as unknown
+    const bytes = readPolicyBytes(file)
+    if (bytes === null) return null
+    const parsed = JSON.parse(bytes.toString('utf-8')) as unknown
     return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null
   } catch {
     return null
@@ -412,7 +413,7 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
   }
 
   lines.push('## Policy and limits', '')
-  lines.push('The effective policy for the current project (its source and modes only — no policy values are included), then the effective session limits and where each came from.', '')
+  lines.push('What a fresh launch from the current directory would use with no --policy file and no per-run grants (its source and modes only — no policy values are included; a checkout `.vajra.json` here is not read at launch), then the effective session limits and where each came from. A named session\'s own recorded rules are in its summary below.', '')
   let projectRoot: string | null = null
   let projectNote: string | null = null
   try {
@@ -443,22 +444,20 @@ export async function buildBugreport(options: BugreportBuildOptions = {}): Promi
     }
     if (resolution === null) {
       lines.push(hasPolicyFile
-        ? `- Effective policy source: a \`.vajra.json\` is present in the project but could not be loaded, so its effective policy and limits could not be gathered (${resolutionNote ?? 'unknown reason'})`
-        : `- Effective policy source: no \`.vajra.json\` is present, and the in-memory preset could not be determined (${resolutionNote ?? 'unknown reason'})`)
+        ? `- Fresh-launch policy source: could not be determined (${resolutionNote ?? 'unknown reason'}). A checkout \`.vajra.json\` is present here but is not read at launch, so it is not the source either way`
+        : `- Fresh-launch policy source: no \`.vajra.json\` is present, and the in-memory preset could not be determined (${resolutionNote ?? 'unknown reason'})`)
       lines.push('- Effective limits: could not be gathered with the policy. The doctor rows above still report the standing overload guard and limits.')
     } else {
       const presetLine = resolution.user?.preset !== undefined && resolution.user.presetSource !== undefined
         ? ` (preset from your configuration: ${resolution.user.presetSource})`
         : ''
-      lines.push(hasPolicyFile
-        ? '- Effective policy source: `.vajra.json` (the project file)'
-        : `- Effective policy source: the ${resolution.effectivePreset} preset in memory (no \`.vajra.json\` here; nothing was written)${presetLine}`)
+      lines.push(`- Fresh-launch policy source: the ${resolution.effectivePreset} preset and your configuration in memory (nothing was written; a checkout \`.vajra.json\` here is not read at launch — a policy file applies only when passed with --policy <path> for one run)${presetLine}`)
       if (hasPolicyFile) {
         const raw = readPolicyRaw(projectRoot)
         const keys = raw === null ? [] : Object.keys(raw).filter(key => key !== 'version')
         lines.push(keys.length > 0
-          ? `- Keys written in \`.vajra.json\`: ${keys.map(key => doctorOneLine(key, 64)).join(', ')} (values are not included)`
-          : '- Keys written in `.vajra.json`: none beyond `version` (values are not included)')
+          ? `- Keys written in the checkout \`.vajra.json\` (not read at launch): ${keys.map(key => doctorOneLine(key, 64)).join(', ')} (values are not included)`
+          : '- Keys written in the checkout `.vajra.json` (not read at launch): none beyond `version` (values are not included)')
       }
       lines.push(`- Network mode (effective): ${resolution.policy.network.mode}`)
       lines.push(`- Git mode (effective): ${resolution.policy.git}`)
@@ -546,7 +545,7 @@ async function runBugreport(options: { session?: string; output?: string; json?:
 
 export function bugreportCommand(): Command {
   return new Command('bugreport')
-    .description('Write a privacy-scrubbed Markdown bug report (versions, doctor rows, effective policy and limits, and one sanitised session summary) to a private file to attach to a GitHub issue')
+    .description('Write a privacy-scrubbed Markdown bug report (versions, doctor rows, fresh-launch policy source and limits, and one sanitised session summary with its recorded revisions) to a private file to attach to a GitHub issue')
     .allowExcessArguments(false)
     .option('--session <session>', 'Include this session (a session id, a session name, a unique prefix of either, or "last") instead of the last recorded session when one exists')
     .option('--output <file>', 'Write the report to this file (mode 0600; refuses to overwrite an existing file or follow a link) instead of a vajra-bugreport-<timestamp>.md file in the current directory')

@@ -44,10 +44,22 @@
       <li class="faq-item">
         <h3>Do I need a <code>.vajra.json</code>?</h3>
         <p>
-          No. Without one, a balanced policy applies in memory: the project
-          is read-only, and new files can be created in its root.
-          <code>vajra init</code> saves a policy, and the dashboard can save
-          one for a running session.
+          No, and a checkout one is never read at launch. A balanced policy
+          applies in memory: the project is read-only and new files can be
+          created in its root (unless a hidden secret sits there).
+          <code>vajra init --print</code> or <code>--json</code> proposes a
+          policy to pass for one run with <code>--policy &lt;path&gt;</code>,
+          and the dashboard changes only the selected running session.
+          Writing a <code>.vajra.json</code> is an explicit compatibility export.
+        </p>
+      </li>
+      <li class="faq-item">
+        <h3>Can the agent publish a package by mistake?</h3>
+        <p>
+          Commands such as <code>npm publish</code> and
+          <code>terraform apply</code> are refused until you allow them, and
+          the agent is told why. This stops mistakes, not a determined agent;
+          see <a href="/docs/commands#command-rules">command rules</a>.
         </p>
       </li>
       <li class="faq-item">
@@ -72,18 +84,21 @@
       <li class="faq-item">
         <h3>Can a cloned <code>.vajra.json</code> loosen my protections?</h3>
         <p>
-          No. A project file that is looser than your configuration is
-          refused until you trust that exact file with
-          <code>vajra trust</code>. One changed byte and it asks again.
+          No. It is never read at launch, and neither is an enclosing one, so
+          it cannot change any rule; <code>vajra trust</code> is only a legacy
+          file record and authorises nothing. Review a file yourself and pass
+          it explicitly with <code>--policy &lt;path&gt;</code> for one
+          session if you accept its terms.
         </p>
       </li>
       <li class="faq-item">
         <h3>Can rights change without restarting the session?</h3>
         <p>
-          Only network additions: Allow takes effect on the next attempt
-          with no restart. Removals and mode switches are written to
-          <code>.vajra.json</code> but apply when the session restarts,
-          which resumes the agent with its continue option.
+          Allowed hosts can: allowing or removing one works at once, and
+          removing also closes its open connections. Switching network mode,
+          and file-right or Git changes, apply when the shell restarts, which
+          resumes the agent. Every change is recorded as a permissions
+          revision; no checkout file is written.
         </p>
       </li>
     </ul>

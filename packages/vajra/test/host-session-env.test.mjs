@@ -5,7 +5,6 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -20,10 +19,9 @@ test('the host session pointers do not reach the confined command, other variabl
   const home = join(root, 'home')
   for (const dir of [project, home]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(project, 'a.txt'), 'x\n')
-  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1 }))
-  trustPolicyFile(project, { HOME: home })
-  const result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--agent', 'none', '--', 'sh', '-c',
-    'printf "xdg=[%s] bus=[%s] ssh=[%s] keep=[%s]" "${XDG_RUNTIME_DIR-unset}" "${DBUS_SESSION_BUS_ADDRESS-unset}" "${SSH_AUTH_SOCK-unset}" "$VAJRA_HOSTENV_KEEP"'], {
+  writeFileSync(join(project, '.vajra.json'), JSON.stringify({ version: 1, env: { mode: 'filtered', allow: ['HOSTENV_KEEP'] } }))
+  const result = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c',
+    'printf "xdg=[%s] bus=[%s] ssh=[%s] keep=[%s]" "${XDG_RUNTIME_DIR-unset}" "${DBUS_SESSION_BUS_ADDRESS-unset}" "${SSH_AUTH_SOCK-unset}" "$HOSTENV_KEEP"'], {
     cwd: project,
     env: {
       ...process.env,
@@ -31,7 +29,7 @@ test('the host session pointers do not reach the confined command, other variabl
       XDG_RUNTIME_DIR: '/run/user/424242',
       DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/424242/bus',
       SSH_AUTH_SOCK: '/tmp/ssh-sentinel/agent.1',
-      VAJRA_HOSTENV_KEEP: 'kept',
+      HOSTENV_KEEP: 'kept',
       GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_CONFIG_SYSTEM: '/dev/null',
     },

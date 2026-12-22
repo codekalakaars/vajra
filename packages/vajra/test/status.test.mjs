@@ -129,7 +129,7 @@ test('status lists a running session and stop ends it (outer process gone)', { s
   const stopped = fx.run(['stop', view.id])
   assert.equal(stopped.status, 0, `${stopped.stdout}\n${stopped.stderr}`)
   assert.match(stopped.stdout, /Stopped/)
-  const end = await Promise.race([exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'the vajra run process did not exit after stop')
   assert.ok(await waitFor(() => processGone(child.pid)), 'the outer process is still there after stop')
 
@@ -229,7 +229,7 @@ s.on('error', () => process.exit(0))
   writeFileSync(looper, '#!/bin/sh\nnode ask.cjs\necho pwn > a.txt 2>/dev/null || true\ntouch src/attempted\nwhile :; do sleep 1; done\n')
   chmodSync(looper, 0o755)
   const env = { ...fx.env, PATH: `${bin}:${fx.env.PATH ?? ''}` }
-  const child = fx.track(spawn(process.execPath, [cli, 'run', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
+  const child = fx.track(spawn(process.execPath, [cli, 'run', '--policy', '.vajra.json', '--agent', 'none', '--', 'looper'], { cwd: fx.project, env, stdio: ['ignore', 'pipe', 'pipe'] }))
   let stderr = ''
   child.stderr.on('data', chunk => { stderr += chunk })
   assert.ok(await waitFor(() => existsSync(join(fx.project, 'src', 'attempted'))), 'the looper never made its attempts')

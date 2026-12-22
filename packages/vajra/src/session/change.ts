@@ -1,5 +1,5 @@
 // Rights, env and git access are fixed at start (Landlock cannot change for a running process and mounts are laid down once), so changes to them need a restart.
-// Network alone can change live: the proxy runs on the host and the shell cannot reach it, so an allowlist that only grows can be handed to the running proxy and takes effect on the next connection.
+// Network alone can change live: the proxy runs on the host and the shell cannot reach it, so a changed allowlist can be handed to the running proxy. An added host works on the next connection, and removing one also closes its open connections.
 
 export type ChangeKind = 'none' | 'live' | 'restart'
 
@@ -7,6 +7,7 @@ export interface ChangeReport {
   kind: ChangeKind
   reasons: string[]
   added: string[]
+  removed?: string[]
 }
 
 export interface ChangeInput {
@@ -69,11 +70,11 @@ export function classifyChange(input: ChangeInput): ChangeReport {
   const modeChanged = input.appliedNetwork.mode !== input.pendingNetwork.mode
   if (modeChanged) reasons.push(`the network mode changed (${input.appliedNetwork.mode} to ${input.pendingNetwork.mode})`)
   else if (input.appliedNetwork.mode === 'restricted') {
-    if (removed.length > 0) reasons.push(`a host was removed (${show(removed)}); an open connection to it would stay until the restart`)
+    if (removed.length > 0 && !input.liveAllowed) reasons.push(`a host was removed (${show(removed)}), and this session cannot take it live`)
     if (added.length > 0 && !input.liveAllowed) reasons.push(`a host was added (${show(added)}), and this session cannot take it live`)
   }
 
   if (reasons.length > 0) return { kind: 'restart', reasons, added }
   if (canonical(applied) === canonical(pending)) return { kind: 'none', reasons: [], added: [] }
-  return { kind: 'live', reasons: [], added }
+  return { kind: 'live', reasons: [], added, ...(removed.length > 0 ? { removed } : {}) }
 }

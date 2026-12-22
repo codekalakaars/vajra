@@ -95,11 +95,11 @@ async function waitFor(predicate, what, timeoutMs = 30_000) {
 async function awaitExit(run, what, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const done = await Promise.race([run.exited, delay(250).then(() => null)])
+    const done = await Promise.race([run.exited, delay(250, undefined, { ref: false }).then(() => null)])
     if (done !== null) return done
   }
   try { run.child.kill('SIGTERM') } catch {}
-  const done = await Promise.race([run.exited, delay(5000).then(() => null)])
+  const done = await Promise.race([run.exited, delay(5000, undefined, { ref: false }).then(() => null)])
   if (done !== null) return done
   try { run.child.kill('SIGKILL') } catch {}
   assert.fail(`run-suite.sh did not exit within ${timeoutMs}ms (${what}); output so far:\n${run.output()}`)
@@ -148,4 +148,23 @@ test('suite watchdog: SIGTERM to the script cleans up the run group and exits 14
   assert.match(run.output(), /interrupted by signal 15/)
   const pids = JSON.parse(readFileSync(f.pidsFile, 'utf-8'))
   await waitFor(() => !pidAlive(pids.runner) && !pidAlive(pids.grandchild), 'the interrupted run group to be gone')
+})
+
+test('suite: a detached vajra process left by a test is named at the end, although it left the run group', async (t) => {
+  const fx = fixture(t)
+  const cli = join(realpathSync(packageDir), 'dist', 'cli', 'index.js')
+  const runner = join(fx.root, 'fake-detach.cjs')
+  writeFileSync(runner, `
+const { spawn } = require('node:child_process')
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)', ${JSON.stringify(cli)}, 'ui', '--foreground'], { stdio: 'ignore', detached: true })
+child.unref()
+require('node:fs').writeFileSync(process.env.FAKE_PIDS_FILE + '.detached', String(child.pid))
+`)
+  const run = fx.runSuite(runner)
+  assert.equal((await awaitExit(run, 'the fake runner')).code, 0, run.output())
+  // Read now: the fixture's folder is gone by the time the hooks added here run.
+  const pid = Number(readFileSync(fx.pidsFile + '.detached', 'utf-8'))
+  t.after(() => { try { process.kill(pid, 'SIGKILL') } catch {} })
+  assert.match(run.output(), /still running after this run/)
+  assert.match(run.output(), new RegExp(`^ +${pid} .*ui --foreground`, 'm'))
 })

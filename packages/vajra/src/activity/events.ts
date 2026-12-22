@@ -42,6 +42,9 @@ export interface NetEvent {
   reason?: string
   count?: number
   tally?: boolean
+  // Totals for the session so far, on a tally only. Absent in records made before they were counted.
+  sent?: number
+  received?: number
 }
 
 export interface ChangeEvent {
@@ -79,6 +82,8 @@ export interface SessionMeta {
   allowlistSize?: number | null
   procStartTime?: string
   policyHash?: string
+  // A helper request is waiting for the developer's answer in the dashboard.
+  helperWaiting?: true
   overload?: { level: 'warning' | 'critical'; why: string;   actsAt?: number }
   cgroup?: {
     mode: 'auto' | 'explicit' | 'off'

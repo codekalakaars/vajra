@@ -61,8 +61,10 @@
         <p class="limit-text">
           Paths are read-only, not unreadable, unless the policy hides them
           with <code>"read": false</code>. A policy that omits the
-          <code>env</code> key also passes your exported environment
-          through unchanged, with a warning naming secret-looking variables.
+          <code>env</code> key &mdash; including <code>--preset review</code>
+          without a configured <code>env</code> &mdash; also passes your
+          exported environment through unchanged, with a warning naming
+          secret-looking variables.
         </p>
       </li>
       <li class="limit">

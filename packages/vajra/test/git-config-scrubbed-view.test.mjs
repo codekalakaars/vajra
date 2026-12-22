@@ -339,14 +339,14 @@ test('a config the scrubber cannot parse refuses with exit 125; the opt-out flag
   const env = { ...gitEnv(home), TMPDIR: join(home, '..', 'tmp') }
   mkdirSync(env.TMPDIR, { recursive: true })
 
-  const refused = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', 'echo started'], { cwd: root, encoding: 'utf-8', env })
+  const refused = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', 'echo started'], { cwd: root, encoding: 'utf-8', env })
   assert.equal(refused.status, 125, refused.stderr)
   assert.match(refused.stderr, /cannot scrub the git config file/)
   assert.match(refused.stderr, /\.git\/config/)
   assert.match(refused.stderr, /--allow-unscrubbed-git-config/)
   assertNoSentinels(refused.stderr, 'refusal stderr')
 
-  const allowed = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--allow-unscrubbed-git-config', '--agent', 'none', '--', 'sh', '-c', 'echo started'], { cwd: root, encoding: 'utf-8', env })
+  const allowed = spawnSync(process.execPath, [cli, 'run', '--no-browser', '--policy', '.vajra.json', '--allow-unscrubbed-git-config', '--agent', 'none', '--', 'sh', '-c', 'echo started'], { cwd: root, encoding: 'utf-8', env })
   assert.equal(allowed.status, 0, allowed.stderr)
   assert.match(allowed.stdout, /started/)
   assert.match(allowed.stderr, /warning: --allow-unscrubbed-git-config/)

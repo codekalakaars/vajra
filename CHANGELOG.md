@@ -2,12 +2,211 @@
 
 All notable changes to Vajra are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
-aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-once the first release is published.
+aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-22
+
+The second release, still an experimental one. If you used 0.0.1, four things
+behave differently:
+
+- A checkout's `.vajra.json` is no longer read when a session starts. Review it
+  and pass it with `--policy .vajra.json`, or use the session's own settings.
+- Node 22.13 or later is required.
+- A folder with only `write` keeps its files from being deleted, renamed or
+  replaced, also when another folder has `delete` or Git commit mode is on. Use
+  `--allow-edit <path>` for folders an agent should edit. In commit mode, Git
+  commands that replace working files need `delete` on those folders.
+- Commands that publish or change infrastructure, such as `npm publish` and
+  `terraform apply`, are refused unless you allow them.
+
+### Security
+
+- **Scripts that a Git hook links to are kept read-only.** A hook that is a
+  symbolic link to a script in a writable folder could be changed through that
+  script, and your next Git command ran the result outside the sandbox. Vajra now
+  keeps the script read-only and says so, or refuses to start where it cannot.
+- **Folders above a protected Git path stay in place.** With `delete` on a
+  folder, a command could rename a folder that held a read-only hooks folder,
+  included config file or repository, and make a new one at the same place.
+- **Codex's background service files stay out of a session.** Two folders in the
+  Codex home, `app-server-control` and `app-server-daemon`, are now empty inside.
+  Logins, settings and history still save as before.
+- **`write` without `delete` now holds beside other folders.** Giving any folder
+  `delete`, or turning Git commit mode on, also let the command delete, rename and
+  replace files in folders that only had `write`. In commit mode, Git commands that
+  replace working files (`switch`, `merge`, `rebase`, `restore`) therefore need
+  `delete` on those folders now.
+
+### Added
+
+- **Helpers (experimental).** `vajra --delegate <file> claude` lets Claude hand a
+  task to OpenCode in a sandbox of its own, within limits you write in the file.
+  A request beyond them waits for your answer in the dashboard. The helper works
+  on a copy of the last commit, and you apply its patch yourself. What a helper
+  reads, its own login included, can come back to Claude.
+- **`--allow-edit <path>`.** Lets a session work in a folder with any edit tool:
+  it gives write and delete together. With `--allow-write` alone, agents that
+  save by replacing a file fail and leave a temporary file behind; a session now
+  warns about such folders, and the agent is told to write in place there.
+- **Command rules.** Commands that publish a package or change infrastructure
+  (`npm publish`, `terraform apply` and similar) are now refused in a session,
+  with the rule and how to allow it; the agent is told it can run everything else
+  without asking. Add or allow rules with `--block-command`, `--allow-command`,
+  `vajra config set default commands.block` or a policy file, and ask with
+  `vajra why --command`. A blocked program is also refused by its full path.
+  A rule with words stops mistakes, not a determined agent: see
+  [docs/command-rules.md](docs/command-rules.md).
+- **How much data went to each host.** The activity record now counts the bytes
+  sent to and received from every host reached through the proxy, while the
+  connection is still open. `vajra activity show`, `tail` and `export` and the
+  dashboard's **All traffic** list show them. This makes a large upload visible;
+  it does not block one.
+- **Remove a host while the session runs.** The dashboard's Network tab has
+  **Remove** beside each allowed host. It asks first, then the proxy refuses the
+  host at once and closes its open connections, with no restart, and the change
+  is recorded as a permissions revision. Taking one host out of a preset keeps
+  the preset's other hosts. Before this, a removal waited for a restart.
+- **Find a file or folder in the Files tab.** A search box above the permission
+  tree finds a name anywhere in the project and narrows the tree to the matches,
+  with the folders above them opened, so access can be changed in place without
+  opening folders by hand. The session walks the project itself (read-only
+  `GET /api/find` on its control socket, forwarded as `/control/find`), never
+  through a symbolic link or into `.git`, `node_modules` or `target`, capped at
+  200 matches. The filter under the tree is now labelled **Filter changes**.
+- **Collapsible dashboard sidebar.** The session list has its own module
+  (`ui/sidebar.ts`) and a collapse toggle, also on the `[` shortcut: collapsed
+  it becomes a slim rail with just the toggle and a running-count dot, while
+  narrow screens fold it into a one-line `Sessions (N) ▸` bar and fold it
+  again when a session is selected. The choice is remembered per dashboard
+  port in `localStorage` as `collapsed` or `expanded` only, with no credential.
+- **Quieter dashboard shell.** The header shows one quiet running pill and a
+  small **Stop dashboard** button; machine figures collapse into a
+  **Machine OK** / warning chip that opens the details. The sidebar switch is
+  a compact segmented control with plain counts, rows show project and human
+  start time (exit 130/143 reads **stopped** in muted text), Remove moved to
+  the selected session's **More** menu (with the exports), and the first-run
+  pane explains Vajra, how to start and what each tab does. Blocked file
+  attempts read as a clear alert row to the Files tab.
+- **Stop dashboard from the page.** The dashboard header has a secondary
+  **Stop dashboard** button with an in-page confirmation. It stops the
+  dashboard server and removes its record exactly as `vajra ui --stop` does:
+  running sessions keep running, a watching session does not restart it, and
+  a later `vajra ui` or new session starts a dashboard again.
+- **Dashboard Sessions view.** The dashboard's first list is now **Sessions**
+  and includes plain `vajra` shells under their session names; **Commands**
+  holds only one-off `vajra run -- <command>` runs.
+- **Pasting an image into a session.** Copy an image (a screenshot, or from a
+  browser) and Ctrl+V in Claude Code works inside Vajra: the shell's `xclip`
+  and `wl-paste` are answered by a small private broker in the outer process,
+  which reads your clipboard for a PNG or JPEG only (it lists the types first
+  and never asks for text) and checks the bytes before handing them over. For
+  Codex, OpenCode and other agents, `vajra-paste` saves a copy in a read-only
+  per-session folder and prints its path, and the notice tells the agent to
+  use it. On by default; `--no-clipboard-images` turns it off for a run. Each
+  image given is noted in `vajra activity show`, the setting is in
+  `vajra session permissions`, and the folder is removed when the session ends.
+  The broker serves an image only while you are at the keyboard (the terminal
+  had input within about ten seconds), and lasts for the whole run, so images
+  saved before a restart can still be read after it.
+  Needs `xclip` (X11) or `wl-clipboard` (Wayland) on the host.
+- **Per-session permissions.** Use `--allow-write`, `--allow-delete` and
+  `--deny-read` to set rights for one session. `--permissions-from <session>`
+  reuses those explicit grants in the same project. Vajra records permission
+  revisions in the private state database `vajra.db`. Inspect them with
+  `vajra session permissions [session] [--json]` or through `vajra activity
+  show` and `vajra activity export`. Vajra refuses to start a session whose
+  permissions cannot be recorded or enforced.
+
+- **Session settings and defaults.** The dashboard has a **Settings** tab for
+  the selected session: network mode, Git access, environment, recording,
+  overload protection and clipboard images, each with its value, the layer that decided it and whether a
+  change needs a restart. A new session starts from built-in, then your
+  configuration (global default), then a project default, then the flags typed
+  for the run; a choice made for one session in the Settings tab beats them all
+  and can be cleared to fall back. Project defaults are kept in `vajra.db`, not
+  the checkout; set them with the tab or `vajra settings set|clear|list|history`,
+  and global ones with the tab, `vajra settings set --global` or `vajra config
+  set` (`config.json` gained `tracing` and `clipboardImages`). Loosening values
+  need a confirmation, Git commit mode cannot be a default, and each permissions
+  revision now records every setting and its source. See
+  [docs/settings.md](docs/settings.md).
+
+- **Clipboard images and overload protection change in a running session with no
+  restart.** In the dashboard's Settings tab, turning images off stops the next
+  paste at once (and on again works while the session still has its broker; a
+  session that started with images off needs a restart to get one), and
+  overload protection starts or stops its guard immediately, unless a memory or
+  CPU limit was given to the kernel as the session started, which waits for the
+  restart. Each live change is a permissions revision. `--no-clipboard-images` no
+  longer vetoes a later choice in the tab. See
+  [docs/settings.md](docs/settings.md#live-or-restart).
+
 ### Changed
+
+- **Dashboard tabs reorganized around plain-language Overview and Activity.**
+  The selected session now opens on **Overview** (the default), then **Files**,
+  **Network**, **Activity** and **Settings**. Overview shows three plain
+  cards — **What the agent can do** (the same rules answer as the Files tab
+  summary, network mode and allowed-host count, and Git access, each opening
+  its tab), **Blocked** (denied file attempts and refused hosts, with buttons
+  to the right tab, or "Nothing blocked") and **What happened** (files
+  changed, commands run and hosts reached, with **See Activity**). Times read
+  like "today 20:41 (12 min ago)", and technical fields and notes move into a
+  collapsed **Technical notes** details element. **Activity** merges the old
+  Timeline and Commands tabs behind a **Timeline** / **By program** switch:
+  labelled toggle chips with visible on/off states replace the old kind
+  words, notes and the shell's own startup line start hidden, timeline rows
+  use clock times with relative titles and day/minute grouping, and By program
+  drops process ids while showing each program's count, last-run time and
+  expandable exact command lines. The old `timeline` and `commands` tab keys
+  still map to Activity.
+
+- **Dashboard Network, Files and Settings tabs: plainer wording and less duplication.**
+  Network opens with one status line and a host list grouped by preset
+  (explicit hosts marked **added by you**), shows **Waiting for restart** only
+  when applied and pending rules differ, merges denials and traffic into
+  **Blocked hosts** plus a collapsed **All traffic** list, and links to Settings
+  for the network mode. Files shows **Git: read only · change in Settings**
+  instead of a second Git select, and renames its sections **Changed files** and
+  **Blocked attempts**, with project-relative paths, the system zone under a
+  collapsed **System files** row, and the `vajra why` fix command in a copyable
+  chip. Settings rows use a label/control/description/from-tag layout with
+  details under **More**, a compact scope switch, and friendly recording labels
+  (**Off**, **Commands**, **Commands + file changes**, **Everything incl.
+  reads**) while sending the same values.
+
+- **The dashboard's Files tab now edits permissions by plain access level.**
+  Each path offers one select (folders: Hidden, Read only, Add new files, Edit,
+  Edit and delete; files stop at Edit; the project root: Read only or Add new
+  files), replacing the four right checkboxes. A **What the agent can do here**
+  summary above the tree groups explicit rules by level, overlays staged
+  changes, ends with the project default and links each path to its row; a
+  bar counts unsaved changes with **Review and restart** and **Discard**. A
+  path with its own rule offers **Reset** to stage its inherited rights, rows
+  with denied attempts show a **N denied** badge that jumps to the denial list,
+  locked and create-locked rows explain themselves in visible text, and the
+  review panel shows each staged path as `path — old level → new level`. A
+  read-only `/api/rules` control route supplies the project-wide rule summary.
+  Only levels the policy accepts are offered (children keep their folder's
+  Edit/Edit and delete, Hidden is blocked under a folder that allows adding
+  files, and root Add new files is withheld while a top-level name is hidden);
+  a staged folder constrains its children at once, the review lists descendant
+  conflicts with a Reset per path and disables saving while any remain, a
+  failed save appears beside the Save button, and an untraced session explains
+  that denied-attempt badges need `--trace` or `--trace-reads`.
+
+- **A checkout no longer supplies the launch policy.** Sessions start in the
+  current directory by default and use session settings. Dashboard changes
+  apply to the selected session and its restarts. To use an existing policy for
+  a run, review it and pass `--policy .vajra.json` explicitly.
+
+- `vajra config set default git read-only` now works (it only accepted `unset`);
+  `commit` is still refused, as are commit-mode defaults everywhere.
+
+- **Node 22.13 or later is required** (it was 22.0), for the built-in
+  `node:sqlite` that holds the permission records.
 
 - **Installing from a checkout now installs `vajra-local`, not `vajra`.**
   `pnpm install:global` still builds everything and writes its launcher to
@@ -22,6 +221,27 @@ once the first release is published.
   (for example an npm symlink) is never removed or overwritten.
   `pnpm uninstall:global` removes the `vajra-local` launcher and any such
   leftover, and nothing else.
+
+### Fixed
+
+- **A session no longer prints over earlier terminal output.** In some terminals
+  (seen in tmux), once a full-screen program had run in a `vajra` shell, every
+  later prompt was written over the output above it. The lines Vajra prints when
+  an agent restarts or ends had the same fault.
+- **The dashboard says what Edit on a folder does not allow.** Many edit tools save
+  by replacing the file, which needs **Edit and delete**.
+- **No false `GIT SECURITY FAILURE` when commit mode is first turned on.** The empty
+  placeholder files Vajra makes for it were reported as changed. Anything with
+  content, and any change during a session, is still reported.
+  The same goes for using it in a main checkout and a linked worktree by turns.
+- **A Git hook that becomes executable is now reported** by the Git audit, not only one
+  whose content changed.
+- **Abandoned connections no longer use up the shell's network.** The egress proxy and the relay in the shell each serve 64 connections at once. A program that connected and left without a full request, or that was refused and never closed its side, kept its place for the rest of the session, so a port check in a loop could cut the shell off. Both now give the place back.
+- **An allowed host no longer opens other sites on the same address.** The egress proxy now reads the server name in the first TLS message and refuses the connection unless it is the host that was allowed. Before, a site that shared a CDN with an allowed host could be reached through it. A connection to a named host must now be TLS; ports named with `--allow-loopback` still carry anything. `docs/network-policy.md` lists what this cannot see.
+- **Faster connections when an address does not answer.** The egress proxy tried a host's addresses one at a time and waited 10 seconds for each. It now starts the next after a quarter of a second, alternates IPv6 and IPv4, and keeps the first that answers. Every address is still checked before any is tried.
+- **Forwarded ports serve 64 connections, not 32.** `--publish` and `--allow-loopback` counted both ends of each connection towards their limit.
+- **Files tab: denied attempts for paths without a row and row hints.** A denial whose exact path is not in the rendered permission tree now counts on the nearest rendered ancestor (or the project root) as a **N denied inside** badge, while a rendered path keeps its own **N denied** badge and is not double-counted on its parent; row hints share the access line with the select and Reset, use shorter visible wording, and keep the full sentence in their title.
+- Starting a session when the dashboard is already open in a browser tab now says so in one line instead of printing nothing, and `vajra status` names `vajra ui --open` to open the running dashboard signed in.
 
 ## [0.0.1] - 2026-12-13
 
@@ -151,11 +371,11 @@ The first release, and an experimental one. Install it with
   after verifying the session's process. For the selected session, rights,
   git and network edits are made in the dashboard itself through that socket;
   environment settings are never editable live. The
-  detail view has five tabs — **Timeline** (merging commands, hosts, file
-  changes and notes by time), **Overview**, **Network**, **Files** and
-  **Commands** (grouping traced commands by program) — with **Notes** as a
-  section inside Overview and the rest of its facts under **More details**;
-  alerts jump to the tab that explains them. The session list is grouped
+  detail view has five tabs — **Overview** (the default), **Files**,
+  **Network**, **Activity** (a Timeline merging commands, hosts, file changes
+  and notes by time, or a By program view grouping traced commands) and
+  **Settings** — with notes under a collapsed **Technical notes** section on
+  Overview; alerts jump to the tab that explains them. The session list is grouped
   Running then Earlier and can be searched and filtered by status (with
   failed meaning an ended session with a non-zero exit), with no sort
   control; each detail tab filters its own rows client-side, the Network

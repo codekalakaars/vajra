@@ -59,10 +59,7 @@ test('a rights change together with a network addition restarts, and the additio
   assert.deepEqual(result.added, ['more.example:443'])
 })
 
-test('a removed host, or a mode change, needs a restart', () => {
-  const removed = classifyChange(input({ pendingText: text({}, { mode: 'restricted', allow: [] }), pendingNetwork: net() }))
-  assert.equal(removed.kind, 'restart')
-  assert.match(removed.reasons.join(' '), /api\.example:443/)
+test('a mode change needs a restart', () => {
   const open = classifyChange(input({ pendingText: text({}, { mode: 'open' }), pendingNetwork: { mode: 'open', effective: [] } }))
   assert.equal(open.kind, 'restart')
   assert.match(open.reasons.join(' '), /network mode/)
@@ -93,4 +90,17 @@ test('an unreadable policy file is a restart reason, never a throw', () => {
 test('key order and whitespace in the file are not a difference', () => {
   const reordered = JSON.stringify({ paths: base.paths, env: base.env, default: base.default, version: 1 }, null, 2)
   assert.equal(classifyChange(input({ pendingText: reordered })).kind, 'none')
+})
+
+test('a removed host is applied live, naming what was removed, unless the session cannot take it live', () => {
+  const over = {
+    pendingText: text({}, { mode: 'restricted', allow: ['more.example:443'] }),
+    pendingNetwork: net('more.example:443'),
+  }
+  const live = classifyChange(input(over))
+  assert.equal(live.kind, 'live')
+  assert.deepEqual([live.added, live.removed], [['more.example:443'], ['api.example:443']])
+  const learning = classifyChange(input({ ...over, liveAllowed: false }))
+  assert.equal(learning.kind, 'restart')
+  assert.match(learning.reasons.join(' '), /a host was removed \(api\.example:443\)/)
 })

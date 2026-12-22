@@ -6,7 +6,7 @@ Read [AGENTS.md](AGENTS.md) for the map of the code, [README.md](README.md) for 
 
 The full setup walk-through, with install commands per distribution, is [docs/development.md](docs/development.md).
 
-- Node.js 22+ and pnpm
+- Node.js 22.13+ and pnpm
 - A stable Rust toolchain ([rustup](https://rustup.rs/)): the sandbox is a Rust addon
 - Linux, kernel 6.2+ (Landlock ABI 3; older kernels are refused, see [docs/support.md](docs/support.md))
 
@@ -26,7 +26,7 @@ pnpm lint               # cargo clippy, warnings are errors
 
 Tests import from `dist/`: build first. `pnpm build:all` regenerates `packages/native/index.js` and `index.d.ts`; both are committed, do not edit them by hand.
 
-Run the full `vajra` package suite through `packages/vajra/scripts/run-suite.sh` (from `packages/vajra`: `./scripts/run-suite.sh`), never with a bare full `node --test`: it takes a machine-wide lock so full runs queue instead of piling up on a shared machine, and never rebuild while a suite is running. For day-to-day work a targeted test file is fine (see [docs/testing.md](docs/testing.md)). If you changed the command tree, regenerate the man page from `packages/vajra` with `node scripts/generate-manpage.mjs` (a test fails if `man/vajra.1` drifts), and keep `node scripts/check-docs.mjs` (from `packages/vajra`) clean when docs or `--help` text changed.
+Run the full `vajra` package suite through `packages/vajra/scripts/run-suite.sh` (from `packages/vajra`: `./scripts/run-suite.sh`), never with a bare full `node --test`: it takes a machine-wide lock so full runs queue instead of piling up on a shared machine, and never rebuild while a suite is running. For day-to-day work use `./scripts/run-suite.sh --changed` or name the test files (see [docs/testing.md](docs/testing.md)). If you changed the command tree, regenerate the man page from `packages/vajra` with `node scripts/generate-manpage.mjs` (a test fails if `man/vajra.1` drifts), and keep `node scripts/check-docs.mjs` (from `packages/vajra`) clean when docs or `--help` text changed.
 
 Some tests launch the real bubblewrap, Landlock and network stack. They skip when bubblewrap cannot build the view on the machine, so a green run on such a machine does not exercise confinement.
 

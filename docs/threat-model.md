@@ -8,7 +8,7 @@ Vajra confines a coding agent that runs arbitrary code as the developer's user i
 - Other projects and their Git metadata.
 - The host: its processes, devices, loopback services and Unix sockets.
 - Data that can leave over the network.
-- The policy file `.vajra.json`, the dashboard token (which can change each running session's rules in the dashboard itself), and the integrity of the project and its Git history.
+- The session permission records, the dashboard token (which can change each running session's rules in the dashboard itself), and the integrity of the project and its Git history.
 
 ## Attacker
 
@@ -38,10 +38,16 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Read `~/.ssh`, `~/.aws` or other home files | The view and Landlock | `test/view-invisible.test.mjs`<br>`test/guard.test.mjs` |
 | Run Vajra in your home, `/` or a system folder | Refused at start | `test/headless.test.mjs` |
 | Use a file the launcher left open | Descriptors are closed | `test/fd-inheritance.test.mjs` |
+| Use the shared host `/tmp` (read another user's or session's files, plant a file there, run a dropped binary) | The view mounts a private tmpfs at `/tmp`; only the session's own `TMPDIR` folder is writable, and Landlock does not allow running anything in it | `test/private-tmp.test.mjs`<br>`test/guard.test.mjs` |
 | Read or write another project | The view and Landlock | `test/view-invisible.test.mjs`<br>`test/guard.test.mjs` |
-| Read another agent's login | Per-agent profile | `test/run-command.test.mjs` |
+| Read another agent's login | Per-agent profile. **With `--delegate`, a helper can hand its own login back**: see [Helpers](#helpers-and-their-logins) | `test/run-command.test.mjs`<br>`test/delegate-run.test.mjs` |
 | Run commands outside the sandbox through OpenCode's background server | Private server always; its state folder not mounted (a Vajra-owned copy instead) and its registration files hidden in the config view; `--server` refused | `test/opencode-service.test.mjs` |
-| Write, rename or delete without the right | Landlock and the view | `test/write-matrix.test.mjs`<br>`test/guard-project-policy.test.mjs`<br>`test/refer.test.mjs` |
+| Reach the files of Codex's background service, which runs outside the sandbox | Its two folders covered with empty temporary ones; the session refused if they cannot be | `test/codex-service.test.mjs` |
+| Read the record of what a session was allowed (`vajra.db`) | The state directory is not in the view; the file is created mode 0600 | `test/session-permissions.test.mjs` |
+| Carry a one-session grant into the next session | A grant is recorded with its session and is not written to `.vajra.json`; only `--permissions-from` in the same project reuses it | `test/session-permissions.test.mjs` |
+| Run a program you blocked, by its name or the full path of a copy on `PATH` | A refusal first on `PATH`, and mounted read-only over the installed file | `test/command-rules-session.test.mjs` |
+| Run a blocked program from another copy, or a blocked subcommand (`npm publish`) by full path or with other code | **Not stopped** by command rules, which are for mistakes; the network, Git access and visible credentials decide | `test/command-rules-session.test.mjs` |
+| Write, rename or delete without the right | Landlock and the view | `test/write-matrix.test.mjs`<br>`test/guard-project-policy.test.mjs`<br>`test/folder-rights.test.mjs`<br>`test/refer.test.mjs` |
 | Change or delete `.vajra.json` | The view and Landlock | `test/guard-project-policy.test.mjs`<br>`test/refer.test.mjs` |
 | Open a path hidden with `read: false` | The view removes it | `test/view-plan.test.mjs`<br>`test/view-launch.test.mjs`<br>`test/view-invisible.test.mjs` |
 | Remove or replace an existing name in a `create` folder | Read-only mounts | `test/write-forms.test.mjs`<br>`test/refer.test.mjs` |
@@ -84,6 +90,14 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 *Tests:* `packages/vajra/test/run-command.test.mjs` (only the chosen agent's state is in the view; the others are `ENOENT`)
 
+**Reach the files of Codex's background service, which runs outside the sandbox**
+
+- `app-server-control` and `app-server-daemon` in the Codex home are covered with empty temporary folders. Files the host adds there during a session stay out of view.
+- A missing one is created empty on the host. If either is a link or a file, or cannot be covered, the session does not start.
+- Not tested: the host deleting or replacing one of these folders during a session.
+
+*Tests:* `packages/vajra/test/codex-service.test.mjs` (existing, missing and later-filled folders empty in a real sandbox, with `CODEX_HOME` too; other saves reach the host; a link or a file refused)
+
 **Attach to OpenCode's background server outside the sandbox, so its commands run on the host**
 
 - OpenCode 2.5.1's client by default discovers a background server started outside: the state folder's `service.json` holds its address, pid and password, the config folder's `service.json` its port and password (with `service-<channel>.json` spellings and a `service.json.pty-handoff` ticket beside the registration, measured against the real binary in a throwaway home). Commands run by its tools then execute in that outside process. So every OpenCode Vajra launches — directly, through `vajra run`, typed in the shell, through the launcher relay, and on a restart — gets an explicit `--standalone` (its own private server inside the sandbox) on the subcommands that accept that flag (the TUI and `run`, `mini`, `session`, `api`, `models`, `reload`, `machine`, `auth`, `stats`, checked against the real binary's help); `service`, `serve` and the other subcommands that reject the flag are left alone.
@@ -95,11 +109,19 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 *Tests:* `packages/vajra/test/opencode-service.test.mjs` (the flag plan per subcommand and the `--server` refusal in every spelling; the credential variables removed in both env modes; the seeding exclusions, stated directly and against a seeded folder with a symbolic link and lock material, which are never followed or copied, and a second seeding that changes nothing; in a real sandbox the config and registration files and the handoff ticket are `ENOENT` while the settings file and the seeded state files read, the config stays read-only, a safe-save rename over an existing state file works, an in-place write and a new file persist in Vajra's copy across two sessions, and the host state folder is left unchanged; the same with `XDG_STATE_HOME` outside the home; a registration and a settings file written on the host mid-session never appear (the settings file reads at the next launch), and a file made inside persists in the copy; a direct launch records `--standalone` ahead of the user's own options and never doubles it; the launcher and its Python relay do the same in the shell and refuse `--server`; the guard without the view refuses when a registration is present), `packages/vajra/test/run-command.test.mjs` (a restart comes back with `--standalone` behind the kept options), `packages/vajra/test/session-resume.test.mjs`
 
+**Run a command the developer blocked**
+
+- A rule that names only a program ([command rules](command-rules.md)) puts a refusal first on `PATH` and binds the same file read-only over each runnable copy `PATH` leads to when the session starts, links resolved, so the full path is refused too; the shell cannot unmount, replace or remove it. A file shared with a program that is not blocked is left alone and named at the start.
+- Not stopped: a copy elsewhere, in the project or under a hard link; a command built into the shell, which is why a rule naming one is refused; and, for a rule with words, anything but starting the program by name. A deny list of command text can always be written around, so these rules are not counted as a layer. The effect is limited by the network policy, Git access and the credentials in the view.
+- The rules come from the configuration, a policy named with `--policy` and flags; a checkout's own file is not read.
+
+*Tests:* `packages/vajra/test/command-rules-session.test.mjs` (in real sessions: refused by name, full path and through a link, the mask surviving removal attempts and the host file unchanged; a full path under a rule with words does run; flags over configuration, the checkout file without effect; the rules holding with `--no-notice`), `packages/vajra/test/command-rules.test.mjs` (parsing, matching, the script against the judge on generated words)
+
 **Write, rename or delete a project path without the right**
 
 - Landlock, with the view
 
-*Tests:* `packages/vajra/test/write-matrix.test.mjs`, `packages/vajra/test/guard-project-policy.test.mjs`, `packages/vajra/test/refer.test.mjs`
+*Tests:* `packages/vajra/test/write-matrix.test.mjs`, `packages/vajra/test/guard-project-policy.test.mjs`, `packages/vajra/test/refer.test.mjs`, `packages/vajra/test/folder-rights.test.mjs` (`write` without `delete` holds beside a folder that has `delete`, and in commit mode)
 
 **Write, move or delete the policy file**
 
@@ -156,6 +178,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Connect to a host abstract socket | Landlock ABI 6, or restricted mode. **Open gap** below Linux 6.12 in open mode | `test/abstract-socket.test.mjs` |
 | Reach host loopback or LAN | Private network namespace | `test/network-isolation.test.mjs` |
 | Reach a host not on the list | Egress proxy | `test/network-isolation.test.mjs`<br>`test/network-proxy.test.mjs` |
+| Reach another site through an allowed host's shared address | The TLS server name must be the CONNECT host. **Partly**: not a name inside the encryption | `test/network-sni.test.mjs` |
 | Make an allowed name resolve to a private address | Proxy checks and pins the address | `test/network-proxy.test.mjs` |
 | Smuggle a second request into CONNECT | Proxy parser | `test/network-proxy.test.mjs` |
 | Reach Docker, D-Bus or other host sockets | `/run` is not mounted | `test/view-invisible.test.mjs` |
@@ -202,6 +225,14 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 - host egress proxy
 
 *Tests:* `packages/vajra/test/network-isolation.test.mjs`, `packages/vajra/test/network-proxy.test.mjs`
+
+**Reach a site that is not in the allowlist through an allowed host that shares its address (a CDN)**
+
+- the proxy passes nothing on until it has read one complete TLS ClientHello whose only server name is the CONNECT host; another name, no name, more than one, a hello the name cannot be read from, or a protocol that is not TLS is refused, in learning mode too;
+- named loopback ports are exempt, because the address there is the host's own;
+- **not stopped**: a name the proxy does not read. The HTTP `Host` header inside the encrypted connection, Encrypted Client Hello, and a changed name in the second hello after a server's retry request reach another site if the CDN accepts them
+
+*Tests:* `packages/vajra/test/network-sni.test.mjs` (hand-made and real TLS clients; the upstream records every byte it receives, and a refused hello delivers none). What is not stopped is not tested
 
 **Make an allowed name resolve to loopback, a private range or another special-use address**
 
@@ -279,6 +310,10 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Trace or read another process (`ptrace`) | seccomp | `test/guard.test.mjs` |
 | Mount, unshare or create namespaces | seccomp | `test/guard.test.mjs` |
 | Reach files through `io_uring` | seccomp | `test/guard.test.mjs` |
+| Read the host clipboard (text, passwords) through the clipboard broker | The broker lists types first and fetches only a PNG or JPEG, checks the bytes as an image, caps the size, and never requests a text type | `test/clipboard-broker.test.mjs` |
+| Get another session's pasted images, or change them | A private per-session folder, mounted read-only into that shell only, removed when the session ends | `test/clipboard-broker.test.mjs` |
+| Collect images you copy while you are away from the terminal | The broker serves a request only if the terminal had input within about ten seconds (the device's access time), and refuses when there is no terminal; refusals are noted in the activity record | `test/clipboard-broker.test.mjs` |
+| Read an image you copied while you are at the keyboard, in a session with clipboard images on | **Not stopped**, by design: the session can ask for it while you type, and any terminal input counts. Each image given is noted in the activity record; `--no-clipboard-images` turns it off | `test/clipboard-broker.test.mjs` |
 | Type into your terminal (`TIOCSTI`) | seccomp | `test/guard.test.mjs` |
 | Read process memory, use keyrings, mount API, set clock | seccomp | `test/guard.test.mjs` |
 | Netlink, packet or raw sockets | seccomp | `test/guard.test.mjs` |
@@ -377,7 +412,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 **Read tokens exported in the developer's environment**
 
 - filtered `env` mode in the outer process drops everything except the base set, the chosen agent's variables, `allow` matches and Vajra's own variables;
-- it is the mode for a project with no `.vajra.json` (the balanced default) and for the policy `vajra init --yes` writes.
+- it is the mode for the balanced default.
 - Passthrough mode (a policy file that omits `env` or says passthrough, which applies only for a file the developer trusted, see the consent rows below; or `--preset review` with no file) still passes them, with a warning, and `deny` applies in either mode
 
 *Tests:* `packages/vajra/test/env-policy.test.mjs` (pure builder and full-stack `env` runs for passthrough, filtered by agent, allow, deny and Vajra's own variables), `packages/vajra/test/headless.test.mjs` (no file: sentinels dropped by default, the chosen agent's own variable kept, passthrough warning absent by default and present under `--preset review`). Mitigated only when filtered
@@ -388,179 +423,41 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 | Attack | Stopped by | Test |
 |--------|------------|------|
-| Write a `.vajra.json` for the next session | Moved aside | `test/policy-trust.test.mjs` |
-| Make the move-aside fail | Marker stays; next start refuses | `test/policy-trust.test.mjs` |
-| Plant a file and wait for a click | Judged before the page uses it | `test/policy-trust.test.mjs` |
-| Hijack a dashboard save's temporary file | Staged outside the shell. Small window on a separate filesystem | `test/policy-trust.test.mjs` |
-| Hang or exhaust the check | Size and type limits | `test/policy-trust.test.mjs` |
-| Re-plant an old policy text | Trusted record starts fresh | `test/policy-trust.test.mjs` |
-| Tamper with the trust state | Outside every grant | `test/policy-trust.test.mjs` |
-| Abuse policy history or `vajra undo` | Private copies, validated restore | `test/policy-history.test.mjs` |
-| Cloned file overrides your per-agent protections | Your configuration is a floor | `test/user-config.test.mjs`<br>`test/project-trust.test.mjs` |
-| Cloned file turns overload protection off | Never applied | `test/overload-config.test.mjs` |
-| Cloned file loosens the built-in defaults | Needs your consent | `test/project-trust.test.mjs` |
-| Answer the consent prompt for you | Asked only on your terminal | `test/project-trust.test.mjs` |
-| Keep consent after the file changes | Consent is per exact bytes | `test/project-trust.test.mjs` |
-| Plant a file and get it trusted | Only Vajra's own process records trust | `test/project-trust.test.mjs`<br>`test/policy-trust.test.mjs` |
-| Forge a consent record | Outside the view; strictly checked | `test/project-trust.test.mjs`<br>`test/state-in-project.test.mjs` |
+| A checkout ships a permissive policy or an enclosing policy that would widen the project | Launch selects the current directory and in-memory policy unless the developer supplies options | `test/project-trust.test.mjs`<br>`test/project-discovery.test.mjs` |
+| Change a policy file after the developer selects it for a run | The host reads one snapshot. The view and inner guard use the policy resolved from that snapshot | `test/project-trust.test.mjs` |
+| Point an explicit import at a link or a non-regular file | The importer reads a bounded regular file through a descriptor opened without following the last link | `test/project-trust.test.mjs` |
+| Use a checkout file as the base of a dashboard edit | The session keeps its own policy and validates edits against it | `test/policy-trust.test.mjs`<br>`test/control-server.test.mjs` |
+| Read or forge permission history | The database is in the private state directory. A user-config grant covering that directory is refused | `test/session-permissions.test.mjs`<br>`test/state-in-project.test.mjs` |
 | Disguise a grant with a symlink or bind mount | Compared by device and inode | `test/security-review.test.mjs` |
-| Crash startup with odd preset or file names | Safe lookups | `test/security-review.test.mjs` |
+| Crash startup with odd preset or path names | Safe lookups | `test/security-review.test.mjs` |
 
-<details>
-<summary>Full detail</summary>
-
-**Write a `.vajra.json` during a session that started without one (the default policy lets the root take new names), so the next session loads the agent's own policy: an open network, secrets let through**
-
-- outside the sandbox: a session without a policy file leaves a marker in Vajra's state directory (hidden from the shell);
-- before each start, on restart and at the end, a policy file found while a marker exists is moved to `.vajra.json.untrusted-<time>` unless its text is one Vajra wrote itself (a dashboard save, `vajra init`).
-- A link or folder is never trusted.
-- A session killed before its end check is caught by the next start
-
-*Tests:* `packages/vajra/test/policy-trust.test.mjs`
-
-**Plant a `.vajra.json` and make the move-aside fail (for example `chmod 555` on the project folder), so the marker is dropped and the next start loads it**
-
-- the marker is cleared only after a check that finished;
-- a planted file that cannot be moved aside keeps the marker, and the next start refuses to run until it is gone
-
-*Tests:* `packages/vajra/test/policy-trust.test.mjs`
-
-**Plant a `.vajra.json` and wait for any edit in the dashboard, which builds its edit on the file it finds and records the result as trusted**
-
-- the dashboard save's reads and writes go through the same judgment as a start: in a session that began without a policy file the planted file is moved aside first, and the save builds on the text that was judged, read once
-
-*Tests:* `packages/vajra/test/policy-trust.test.mjs`
-
-**Pre-make a dashboard save's temporary file (`.vajra.json.tmp-<pid>`) as a link to a developer file, or keep a descriptor open on it and rewrite it after the rename**
-
-- the policy text is staged in Vajra's state directory (hidden from the shell) when it is on the same filesystem, else under a random name made with `O_EXCL` in the project;
-- a restore uses the same path.
-- The fallback leaves a microsecond window in which the command could open a name it has just seen appear: open, and only on a project that does not share a filesystem with the state directory
-
-*Tests:* `packages/vajra/test/policy-trust.test.mjs`
-
-**Plant a huge, named-pipe, socket, folder or link `.vajra.json` to hang or exhaust the check, or to stop the next start**
-
-- the check reads at most 1 MiB from one open descriptor (no link followed, no blocking open) and a file over that size is untrusted by its size;
-- a non-regular file is moved aside unread;
-- reads for a dashboard save are judged first, so a pipe is never opened by the supervisor
-
-*Tests:* `packages/vajra/test/policy-trust.test.mjs`
-
-**Re-plant an old policy text Vajra once wrote (it may be in the repository's history)**
-
-- a session that begins without a policy file starts the trusted record afresh, so only text written since counts
-
-*Tests:* `packages/vajra/test/policy-trust.test.mjs`
-
-**Reach the policy-trust state directory (marker, trusted record), reuse a dead session's pid, run a second session in the project, or crash between the marker and the start**
-
-- the state directory is outside every grant (tried under and beside the home);
-- a marker is tied to the pid's start time;
-- any marker makes every start check;
-- a crash leaves a marker and no file, which changes nothing
-
-*Tests:* `packages/vajra/test/policy-trust.test.mjs`
-
-**Read, plant or replace a saved policy copy, or use `vajra undo` to install chosen rules**
-
-- the copies are in the policy-history directory under the same state directory the view does not contain (`0600` in a `0700` directory owned by the user; a link, a non-directory or a foreign directory there is refused, and a failed save never stops an edit, with one warning);
-- `vajra undo` refuses a home or system project and never follows a link at `.vajra.json`, and a restore is validated with the loader and view planner and rolled back if it cannot start, exactly as a dashboard edit is
-
-*Tests:* `packages/vajra/test/policy-history.test.mjs` (a link at the history directory saves nothing and the edit still applies; a symlinked `.vajra.json` is never followed; a copy naming a deleted folder is refused with the file unchanged)
-
-**A cloned repo ships a permissive `.vajra.json` (open network, passthrough env, extra allowed hosts) to switch off the developer's per-agent protections**
-
-- the user configuration (`guard/user-config.ts`) is a floor for `network`, `env`, `overload`, `limits` and `git` for each key it sets (the built-in defaults are the floor for the rest, next row): looser parts of the project file are dropped in the outer process before anything starts — open under restricted, a host outside the user's effective list, passthrough under filtered, an uncovered `allow` entry, a dropped `deny`, commit mode under read-only — with one stderr line naming the key;
-- stricter project settings are honoured, and the developer's consent to the exact file lifts the floor for that file (the consent rows below).
-- Grants in the user file can never widen access inside the project, into another agent's state, or over the config file itself
-
-*Tests:* `packages/vajra/test/user-config.test.mjs` (each floor case full-stack: looser ignored with one line, stricter honoured, per-agent separation, grant refusals, the config file invisible inside; `git precedence: a project commit opt-in applies where the user config says read-only only once the file is trusted`), `packages/vajra/test/project-trust.test.mjs` (`overload against the developer's own limits…`, `with a user configuration the floor is theirs for the keys they set…`)
-
-**A cloned repo ships a `.vajra.json` that raises overload limits or turns overload protection off, so a runaway session cannot be stopped**
-
-- the same user-configuration floor covers `overload` (`guard/overload-policy.ts`, applied in `cli/session-launch.ts`): the project may only tighten — a smaller memory/CPU limit or a shorter grace — while a larger limit, a longer grace, or `"enabled": false` from the project file is dropped to the user's (or, for off, to the on-by-default) with one stderr line naming the key.
-- Only the developer's flag or own configuration turns the guard off;
-- a flag wins over both files for that run
-
-*Tests:* `packages/vajra/test/overload-config.test.mjs` (the floor unit cases, a loosening project file ignored with the line in a real session, a flag winning over the configuration, bad values refused with 125 naming the file and key, the doctor row)
-
-**A cloned repo ships a permissive `.vajra.json` and the developer has no user configuration (most developers), so the first `vajra` run applies an open network, passthrough environment (every secret in the developer's environment reaches the agent), commit mode, a raised or disabled disk cap or a longer overload grace silently**
-
-- the floor exists without a user file: for `network`, `env`, `overload`, `limits` and `git` it is the built-in balanced default (`guard/project-floor.ts`: restricted to the agent's model API and the detected registries, filtered, built-in grace and disk cap, read-only).
-- The looser keys apply only for a file whose exact bytes the developer trusted for this project (`guard/project-trust.ts`);
-- otherwise they are dropped in the outer process, before anything starts, with one stderr line naming the keys and `vajra trust`.
-- A file as strict as the defaults, or stricter, or no file, starts with no prompt and no line.
-- A file that omits `env` is passthrough, so it counts as looser. `overload.enabled: false` is never applied, trusted or not.
-- Measured before the fix: a temporary-HOME run with `network: open`, `env: passthrough` and `git: commit` passed a sentinel secret to the command, saw the host's network interfaces and wrote `.git`;
-- after it the same file is dropped headless
-
-*Tests:* `packages/vajra/test/project-trust.test.mjs` (the comparison per key including `git` and the no-user-config floor; `no .vajra.json: no prompt…`; `a file as strict as the defaults, or stricter, starts with no line and is honoured`; `a looser file, headless: the looser keys are dropped with one line…` with the sentinel not reaching the command; `git commit mode needs consent…`)
-
-**Answer for the developer: a prompt that applies the looser keys without a decision, or one the agent can answer, or a question asked where nobody can answer**
-
-- the question is asked only by the outer process, on the developer's own terminal (stdin and stdout both a terminal, not headless, not a wrapper), before the session starts;
-- yes records the consent and applies the keys, no or Enter starts with them dropped and the line that says how to trust later;
-- with no terminal nothing is asked and nothing waits
-
-*Tests:* `packages/vajra/test/project-trust.test.mjs` (`on a terminal: the looser keys are listed one plain line each, and a yes records trust and applies them`; `on a terminal: no, and Enter alone, start with the looser keys dropped…`; `on a terminal: a file with nothing looser starts with no question`, through the pty helper; the headless and `vajra trust` without a terminal cases above)
-
-**Keep a consent after the file changes (a later commit of the repository, a hand edit, a save in the dashboard), or carry it to another project or another file**
-
-- the consent is the SHA-256 of the file's bytes under the project's real path, read once from one descriptor (no link followed, at most 1 MiB) and the same bytes are parsed for the policy;
-- any change, one byte included, makes the hash unknown, and the same text in another project is not trusted.
-- The check runs in the outer process at every start, a restart included.
-- A link, a pipe or an oversized file has no hash and is never trusted
-
-*Tests:* `packages/vajra/test/project-trust.test.mjs` (`a file edited after it was trusted is dropped again: any change revokes`; `trust is per project…`; `the trust check runs again on a restart…`; `a link, a pipe and an oversized file have no hash…`; `a symlinked .vajra.json can never be trusted…`)
-
-**Plant a `.vajra.json` from inside a session (the default policy lets the root create names, a `chmod` of the project, a dashboard edit) and have it trusted, so the next session applies its looser keys**
-
-- the confined command can neither write the consent record nor make Vajra write it: only the outer process records trust (a yes at the terminal, `vajra trust`, `vajra init`, or the developer's own dashboard or `vajra undo` save), a planted file is moved aside by the planted-policy check (the rows above) and, renamed back by hand, is still an unknown hash.
-- A save in the dashboard or by `vajra undo` records the new text only if the text it replaced was trusted or there was no file, so an edit on a cloned untrusted file does not launder its looser keys
-
-*Tests:* `packages/vajra/test/project-trust.test.mjs` (`a .vajra.json the confined command writes is never trusted…`; `a write of the developer's own carries consent only from a trusted text…`), `packages/vajra/test/policy-trust.test.mjs`
-
-**Forge or replace a consent record from inside the session (write `project-trust/<hash>.json`, make the directory, point it through a link), or have Vajra read a forged one**
-
-- the state directory is outside the view and every grant (the same hiding as the planted-policy record; a session refuses to start when the state directory is inside the project).
-- A record is believed only if it is a regular file owned by the user, closed to group and other (`0600` in a `0700` directory, opened without following a link), and names the project it is stored for;
-- a link where the directory or the file should be is refused for reading and writing, and writes are staged under a random name opened exclusively and renamed
-
-*Tests:* `packages/vajra/test/project-trust.test.mjs` (`a forged trust record cannot be made from inside a session…`, through a real session; `a record that is not a plain private file of ours is no consent…`; `trust is by (project path, SHA-256 of the file)…`), `packages/vajra/test/state-in-project.test.mjs`
-
-**Disguise a grant over the config directory, the activity records, home or a system directory with a symlink spelling or a bind mount**
-
-- grants are re-resolved at session time and compared by device+inode against the project, config directory, activity root, caches and other agents' state;
-- a symlinked user-config file or directory is refused by the startup loader
-
-*Tests:* `packages/vajra/test/security-review.test.mjs` (symlinked spelling, activity-covering grants, a real bind mount of the config directory, symlinked config file/dir)
-
-**Crash startup with a preset named like an `Object.prototype` member, or a project file named `__proto__`**
-
-- preset names are checked with `Object.hasOwn`, snapshots are null-prototype records compared by own entry
-
-*Tests:* `packages/vajra/test/security-review.test.mjs` (`toString`/`constructor`/`__proto__` presets are policy refusals, not TypeErrors; a `__proto__` project file is stamped and diffed)
-
-</details>
+A developer who explicitly selects `--policy <path>` authorizes that policy
+for the current session. A legacy policy can contain broader filesystem,
+network, environment or Git grants than the defaults. The same validation
+used at launch still refuses rules the kernel cannot express.
 
 ### The dashboard and sessions
 
 | Attack | Stopped by | Test |
 |--------|------------|------|
 | Change rules through the dashboard | Loopback, login (signed cookie plus derived header secret, or the bearer token), Host and Origin checks at the dashboard; a private socket at the session | `test/ui-login.test.mjs`<br>`test/control-server.test.mjs`<br>`test/panel-network.test.mjs` |
-| Save staged dashboard changes over an outside edit | Staged in the session only; saving refuses (409, batch kept) when the same rule or the Git mode changed on disk since staging | `test/control-server.test.mjs`<br>`test/panel-rights.test.mjs`<br>`test/ui-control-forward.test.mjs` |
+| Save staged dashboard changes over an outside edit | Staged in the session only; saving refuses (409, batch kept) when the same rule or the Git mode changed in that session since staging | `test/control-server.test.mjs`<br>`test/panel-rights.test.mjs`<br>`test/ui-control-forward.test.mjs` |
 | Extend the allowlist from the shell | Only the host process can | `test/network-proxy.test.mjs`<br>`test/network-isolation.test.mjs`<br>`test/control-live.test.mjs`<br>`test/live-session.test.mjs` |
 | Misuse a session's control socket | Private and verified | `test/control-live.test.mjs`<br>`test/ui-control.test.mjs`<br>`test/ui-control-forward.test.mjs`<br>`test/control-dir.test.mjs` |
 | Reach Vajra's state placed inside the project | Refused at start | `test/state-in-project.test.mjs` |
 | Restart a session from the shell, or a reused pid | Verified process only | `test/restart-command.test.mjs`<br>`test/policy-drift.test.mjs` |
 | Use the dashboard from the shell | Token needed at login; a browser request then needs the signed cookie **and** the derived header secret. **The token also changes each running session's rules** | `test/ui-login.test.mjs`<br>`test/ui.test.mjs`<br>`test/ui-server.test.mjs`<br>`test/ui-control-forward.test.mjs`<br>`test/page-runtime.test.mjs`<br>`test/page-token-reload.test.mjs` |
+| Stop the dashboard from the shell or a foreign page | Same authentication, Host and Origin checks and JSON body bound as every other route; an unauthenticated or wrong-Origin call is refused and the server keeps running. An authenticated call stops only this server and removes its record, so a watched session leaves it stopped while its sessions keep running | `test/ui-single.test.mjs`<br>`test/page-runtime.test.mjs`<br>`test/ui-autostart.test.mjs` |
 | Read or forge `ui.json` | Private and verified | `test/ui-single.test.mjs` |
 | Another local user reads the token from the browser command line | **Not stopped** | `test/ui-autostart.test.mjs` |
 | Make a restart run a different program | Rebuilt from the real command | `test/session-resume-hardening.test.mjs` |
 | Carry disabled agent checks across a restart | Dropped | `test/session-resume-hardening.test.mjs` |
 | Leak a credential on the restart line or record | Dropped or redacted | `test/session-resume-hardening.test.mjs`<br>`test/activity-log.test.mjs` |
 | Forge an OpenCode session id in its closing lines | Strict shape, one argv word, closing output only | `test/session-resume.test.mjs`<br>`test/pty-shell.test.mjs`<br>`test/session-notice.test.mjs` |
+| Read or change the stored defaults (project defaults, your configuration) from the shell | Not in the view (the state and configuration directories) and refused as grants | `test/settings-session.test.mjs`<br>`test/session-permissions.test.mjs` |
+| Set a setting that does not exist, or a value outside its list, through the dashboard or a session's control socket | A closed registry checked by the dashboard and again by the session and the stores; a session's answer is rebuilt from the registry's own words | `test/settings-control.test.mjs`<br>`test/ui-control-forward.test.mjs`<br>`test/settings-registry.test.mjs` |
+| Loosen confinement (open network, Git commit, the whole environment, no overload protection) through a settings change or a default without meaning to | The exact confirmation sentence is required for a session value and for a default; Git commit mode is never a stored default; a default that loosens is named at the start; every revision records each setting's value and layer | `test/settings-control.test.mjs`<br>`test/ui-control-forward.test.mjs`<br>`test/settings-defaults.test.mjs`<br>`test/settings-session.test.mjs` |
+| Let a default (or an unusable stored row) silently change what a session runs with | Rows the registry refuses are ignored with a warning; an unreadable store refuses the start; a choice the next start would refuse is refused when made | `test/settings-defaults.test.mjs`<br>`test/session-permissions.test.mjs`<br>`test/settings-session.test.mjs` |
 | Make a one-run open network permanent | First edit starts from the standing network | `test/panel-base-network.test.mjs` |
 | Keep running after the parent is gone | Torn down | `test/lifecycle.test.mjs` |
 | Make `vajra stop` signal another process | Verified process only | `test/status.test.mjs`<br>`test/ui.test.mjs` |
@@ -582,14 +479,14 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 - The dashboard's forwarded edit routes need its authentication, and the session refuses edits while the shell is starting.
 - An entry the parser would refuse is ignored, by one shared predicate (`isValidLiveAllowEntry`): not a lowercase DNS name (a punycode or single-label name is one, and is accepted) on an allowed port written without a leading zero, and never an IP literal in any spelling, an uppercase or trailing-dot spelling, or an over-long label;
 - the session's reported allowlist contains only entries that predicate accepted.
-- Only additions are live
+- Additions and removals are live unless a restart is already pending; the dashboard then says the host can still be reached. A removed host is refused from the next CONNECT on, including one whose lookup or connection was under way, and its open tunnels are closed. A learning run lets every host through, so it refuses a removal
 
-*Tests:* `packages/vajra/test/network-proxy.test.mjs` (`addAllow`, `addAllow accepts exactly the entries the policy parser accepts`, `a network session reports only the live entries addAllow actually accepted`), `packages/vajra/test/network-isolation.test.mjs` (a real shell is refused, extended by the host, then let through, and nothing else is added), `packages/vajra/test/control-live.test.mjs`, `packages/vajra/test/live-session.test.mjs`
+*Tests:* `packages/vajra/test/network-proxy.test.mjs` (`addAllow`, `addAllow accepts exactly the entries the policy parser accepts`, `a network session reports only the live entries addAllow actually accepted`, `removeAllow`), `packages/vajra/test/network-isolation.test.mjs` (a real shell is refused, extended by the host, then let through, and nothing else is added), `packages/vajra/test/control-live.test.mjs`, `packages/vajra/test/live-session.test.mjs`
 
 **Reach a session's control socket from the shell, or make the dashboard talk to a socket that is not the session's**
 
 - the socket is mode 0600 in a 0700 directory owned by the user under the state directory, which the view does not contain;
-- the dashboard contacts it only after verifying the recorded pid (owner, a `vajra` command line, start time), forwards only an explicit allowlist of calls (status, activity, folder list, rights, git, the three network writes and apply) with each request's fields checked and each answer rebuilt field by field, and bounds time and size;
+- the dashboard contacts it only after verifying the recorded pid (owner, a `vajra` command line, start time), forwards only an explicit allowlist of calls (status, activity, folder list, rights, git, the four network writes and apply) with each request's fields checked and each answer rebuilt field by field, and bounds time and size;
 - a path that exists and is not a socket is refused;
 
 *Tests:* `packages/vajra/test/control-live.test.mjs` (the socket, its mode, no TCP port, a page fetch refused, removal on close, a non-socket refused), `packages/vajra/test/live-session.test.mjs` (a running session owns no TCP listening socket), `packages/vajra/test/ui-control.test.mjs` (a real session: seen, allowed live, applied; a dead or unknown session refused; from inside the shell the control directory and socket are `ENOENT`), `packages/vajra/test/ui-control-forward.test.mjs` (every forwarded route reaches only its own session route with only known fields; wrong token/Host/Origin, an unknown session and an unverifiable one forward nothing), `packages/vajra/test/control-dir.test.mjs` (the control directory is private, dead sockets are swept, a planted link is never followed)
@@ -610,7 +507,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 **Change a session's rules, stop it, or read recorded names through the dashboard (`vajra ui`) from the shell**
 
-- the dashboard is loopback-bound, with the token arriving in the fragment, removed from the address bar and sent once to `POST /api/login` as a bearer token (the same Host, Origin and 8 KiB JSON-body checks as every route), then forgotten by the page and kept nowhere in the browser. Login sets a signed session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/api`, no `Max-Age` or `Expires`, the port in its name) and returns a second secret; the page keeps only that secret, for the tab's life in port-scoped `sessionStorage` (never `localStorage`), and sends it in a custom header beside the cookie. A browser request is authorised only with both halves, compared in constant time: the cookie alone is never enough, because a browser sends a `127.0.0.1` cookie to every port, so another local server receives it (and refuses the other dashboard's pair), and the header alone is never enough either. Both halves are derived from a signing key made fresh on every dashboard start, held only in memory, never written anywhere (no state file holds the key, the cookie signature or the header secret) and wiped when the server closes; there is no permanent password. Every login to one run hands out the same pair, so tabs cannot log each other out, and a previous run's pair is refused after a restart, when the page stops polling and says to run `vajra ui --open`. The command line's own calls keep using the bearer token, which is accepted on the ordinary routes (including the viewers route) beside — never instead of the checks on — the browser pair. Host and Origin checks, nonce CSP, `no-store`/`nosniff` and the body bounds are unchanged;
+- the dashboard is loopback-bound, with the token arriving in the fragment, removed from the address bar and sent once to `POST /api/login` as a bearer token (the same Host, Origin and 8 KiB JSON-body checks as every route), then forgotten by the page and kept nowhere in the browser. Login sets a signed session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/api`, no `Max-Age` or `Expires`, the port in its name) and returns a second secret; the page keeps only that secret, for the tab's life in port-scoped `sessionStorage` (never `localStorage`), and sends it in a custom header beside the cookie. A browser request is authorised only with both halves, compared in constant time: the cookie alone is never enough, because a browser sends a `127.0.0.1` cookie to every port, so another local server receives it (and refuses the other dashboard's pair), and the header alone is never enough either. Both halves are derived from a signing key made fresh on every dashboard start, held only in memory, never written anywhere (no state file holds the key, the cookie signature or the header secret) and wiped when the server closes; there is no permanent password. Every login to one run hands out the same pair, so tabs cannot log each other out, and a previous run's pair is refused after a restart, when the page stops polling and asks for a fresh sign-in link (run `vajra ui` and open the link it prints). The command line's own calls keep using the bearer token, which is accepted on the ordinary routes (including the viewers route) beside — never instead of the checks on — the browser pair. Host and Origin checks, nonce CSP, `no-store`/`nosniff` and the body bounds are unchanged;
 - a stop and restart re-verify owner, vajra cmdline and start time in `/proc` before signalling (the code `vajra stop` shares); removing a finished session's record re-checks at removal time that its process is not still running. Recorded strings are bounded, made terminal-safe, secret-redacted and written with `textContent`, never as HTML.
 - Rule changes go only through an explicit allowlist of dashboard routes, each forwarded — after verifying the selected session's process the same way — to that session's own control socket with only its known fields (checked types, bounded sizes; the list route takes only its `path` from the query), and each answer rebuilt field by field with error text sanitized and a 1 MiB bound. The dashboard never writes `.vajra.json` itself and never changes the environment: the session validates the change (the mode confirmation text, which denied hosts may be allowed, the rights rules, and a policy a start would refuse). The page binds every request to the session it was rendered for and ignores late answers for a session no longer selected, and offers editing only for a running, reachable session.
 - File rights and the Git mode are staged in the session's memory, not written, until the reviewed batch is saved in one checked write (rolled back, batch kept, if the result could not start); discarding forgets them. The session snapshots the policy the batch started from, and saving is refused while any rule the batch touches — or the Git mode — has changed on disk since, so a reviewed batch cannot silently overwrite an outside edit; edits elsewhere in the file are kept by applying the batch onto the file as it stands.
@@ -618,9 +515,9 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 - The dashboard token is the wider credential: whoever holds it can log in and change each running session's rules through these routes, for as long as that server run lasts. There is no per-session page address beyond them: `GET /api/sessions/<id>/panel` is not a route (404 behind the same authentication, Host and Origin checks), a stale panel record planted in the control directory is ignored, and `vajra status` shows no per-session address, so the token grants nothing beyond the dashboard's own control routes.
 - A confined shell in open network mode shares the host network and can reach the dashboard port (the preferred 7717 makes it predictable), but it has no dashboard token and no login pair, so its calls — including the rule-changing ones and a login attempt — are refused; even a cookie it somehow obtained would not authorise it without the header secret, which only the dashboard page holds; the control directory and socket are outside its view;
 - in restricted mode the dashboard is on the host's loopback and the shell's loopback is its own namespace's, so it cannot reach the port unless that port was named with `--allow-loopback` or `--allow-parent-loopback` (and then it still has neither credential)
-- `GET /api/system`, behind that same authentication, adds only aggregated machine figures for the strip and its Details popup: memory from `MemAvailable`, swap, CPU from two `/proc/stat` samples, load against the core count, uptime, and per-filesystem totals (each listed once) for the state directory, home and running projects, under plain names (`home`, `Vajra data`, `project`, `project 2`, …) with the roles each filesystem holds sent as short fixed names (`state`, `home`, `project`). Disk used is counted from `bfree` and free space from `bavail`, as `df` counts them, with the percent over used + free and the reserved difference reported as its own figure. It takes no client input and returns no paths, processes, command lines, environment or mount table; a source that cannot be read is reported as unavailable, never as zero, and every server-sent string reaches the page as text through a native dialog that a poll updates in place.
+- `GET /api/system`, behind that same authentication, adds only aggregated machine figures for the header machine chip and its Details popup: memory from `MemAvailable`, swap, CPU from two `/proc/stat` samples, load against the core count, uptime, and per-filesystem totals (each listed once) for the state directory, home and running projects, under plain names (`home`, `Vajra data`, `project`, `project 2`, …) with the roles each filesystem holds sent as short fixed names (`state`, `home`, `project`). Disk used is counted from `bfree` and free space from `bavail`, as `df` counts them, with the percent over used + free and the reserved difference reported as its own figure. It takes no client input and returns no paths, processes, command lines, environment or mount table; a source that cannot be read is reported as unavailable, never as zero, and every server-sent string reaches the page as text through a native dialog that a poll updates in place.
 
-*Tests:* `packages/vajra/test/ui-login.test.mjs` (login with a wrong token, bad Host, bad Origin, a non-JSON and an oversized body refused; the signed port-named `HttpOnly`/`Secure`/`SameSite=Strict`/`Path=/api` session cookie's exact shape; cookie alone and header alone each 401, both 200 on reads, a POST and the viewers route; altered and forged cookies and an altered secret refused; a second login handing out the same pair; the bearer token still accepted for the command line's calls and the login route staying bearer-only; no state file holding the header secret, the cookie or its signature, and `ui.json` carrying only its known fields; a previous run's pair and token refused after a same-port restart; two dashboards refusing each other's pair), `packages/vajra/test/ui.test.mjs` (token/Host/Origin refusals, hostile names, bounds, page-script validity, a real verified stop), `packages/vajra/test/ui-server.test.mjs` (`GET /api/sessions/:id/panel` is gone — no or wrong dashboard token 401, bad Host/Origin 403, any id 404 with the token, a stale panel record's token never offered or leaked, and `vajra status` carrying no control-page address; `POST /api/sessions/:id/remove` — an ended and a stale record removed with their companion files, a running record refused 409, bad and traversal ids 400, wrong token 401, wrong Host/Origin 403, unknown 404), `packages/vajra/test/ui-control-forward.test.mjs` (every forwarded route — success, wrong token/Host/Origin, unknown and unverifiable sessions, extra or wrong-typed fields never forwarded, oversized and non-JSON bodies, sanitized session errors — and, through a real control server behind the socket, rights, git and network edits landing in the policy file with a wrong mode confirmation refused), `packages/vajra/test/ui-control.test.mjs` (from inside a real shell the control directory and socket are `ENOENT` and tokenless dashboard rule changes are 401, with the policy unchanged), `packages/vajra/test/page-runtime.test.mjs` (no second page asked for; read-only reasons for ended, stale, headless and unreachable sessions; rights and Git staged, reviewed with the restart preview, saved with one action and discarded as a batch, with saving refused while the batch conflicts with the file on disk; network rules, mode confirmation, add-host and allow-denied bound to the selected session; Apply and restart with its preview and the overload/problem banners; an edit in flight, expanded folders and half-typed text surviving polls; switching sessions mid-request; hostile control strings shown only as text; an alert opens the tab that explains it; Remove only on finished sessions, in-page confirmation and cancel, Remove all only on the shown sessions, confirmations surviving a poll), `packages/vajra/test/control-server.test.mjs` (staged changes held unsaved with their preview, batch save and discard, a concurrent edit to a staged rule or the Git mode refusing the save while an unrelated edit rebases, invalid staging refused) and `packages/vajra/test/panel-rights.test.mjs` (a staged batch's root create, file rule and Git mode landing together), `packages/vajra/test/page-token-reload.test.mjs` (the fragment token exchanged once at login and then forgotten, only the returned secret kept in `sessionStorage` so a reload works, a new link exchanging again, two tabs both working, a rejected secret or login dropped with the `vajra ui --open` message and no more polling, a failed login retried on the next tick, and unavailable or throwing storage still working from the fragment and the in-memory secret), `packages/vajra/test/ui-system.test.mjs` (the parsers and snapshot builder on fixture text, disk used/free/reserved arithmetic against `df` and the plain disk names and roles for shared filesystems, `GET /api/system` refusals and its aggregate-only shape, and the strip and Details popup's high, unavailable, stale and poll-in-place rendering)
+*Tests:* `packages/vajra/test/ui-login.test.mjs` (login with a wrong token, bad Host, bad Origin, a non-JSON and an oversized body refused; the signed port-named `HttpOnly`/`Secure`/`SameSite=Strict`/`Path=/api` session cookie's exact shape; cookie alone and header alone each 401, both 200 on reads, a POST and the viewers route; altered and forged cookies and an altered secret refused; a second login handing out the same pair; the bearer token still accepted for the command line's calls and the login route staying bearer-only; no state file holding the header secret, the cookie or its signature, and `ui.json` carrying only its known fields; a previous run's pair and token refused after a same-port restart; two dashboards refusing each other's pair), `packages/vajra/test/ui.test.mjs` (token/Host/Origin refusals, hostile names, bounds, page-script validity, a real verified stop), `packages/vajra/test/ui-server.test.mjs` (`GET /api/sessions/:id/panel` is gone — no or wrong dashboard token 401, bad Host/Origin 403, any id 404 with the token, a stale panel record's token never offered or leaked, and `vajra status` carrying no control-page address; `POST /api/sessions/:id/remove` — an ended and a stale record removed with their companion files, a running record refused 409, bad and traversal ids 400, wrong token 401, wrong Host/Origin 403, unknown 404), `packages/vajra/test/ui-control-forward.test.mjs` (every forwarded route — success, wrong token/Host/Origin, unknown and unverifiable sessions, extra or wrong-typed fields never forwarded, oversized and non-JSON bodies, sanitized session errors — and, through a real control server behind the socket, rights, git and network edits landing in the policy file with a wrong mode confirmation refused), `packages/vajra/test/ui-control.test.mjs` (from inside a real shell the control directory and socket are `ENOENT` and tokenless dashboard rule changes are 401, with the policy unchanged), `packages/vajra/test/page-runtime.test.mjs` (no second page asked for; read-only reasons for ended, stale, headless and unreachable sessions; rights and Git staged, reviewed with the restart preview, saved with one action and discarded as a batch, with saving refused while the batch conflicts with the file on disk; network rules, mode confirmation, add-host and allow-denied bound to the selected session; Apply and restart with its preview and the overload/problem banners; an edit in flight, expanded folders and half-typed text surviving polls; switching sessions mid-request; hostile control strings shown only as text; an alert opens the tab that explains it; Remove in the selected finished session's header More menu with in-page confirmation and cancel, Remove all only on the shown sessions, confirmations surviving a poll, the running pill shown once and plain switch counts, human row times and stopped vs exit badges, session header folder/time/duration/network, exports once in the More menu, the first-run guide, and the sign-in-link message), `packages/vajra/test/control-server.test.mjs` (staged changes held unsaved with their preview, batch save and discard, a concurrent edit to a staged rule or the Git mode refusing the save while an unrelated edit rebases, invalid staging refused) and `packages/vajra/test/panel-rights.test.mjs` (a staged batch's root create, file rule and Git mode landing together), `packages/vajra/test/page-token-reload.test.mjs` (the fragment token exchanged once at login and then forgotten, only the returned secret kept in `sessionStorage` so a reload works, a new link exchanging again, two tabs both working, a rejected secret or login dropped with the sign-in-link message and no more polling, a failed login retried on the next tick, and unavailable or throwing storage still working from the fragment and the in-memory secret), `packages/vajra/test/ui-system.test.mjs` (the parsers and snapshot builder on fixture text, disk used/free/reserved arithmetic against `df` and the plain disk names and roles for shared filesystems, `GET /api/system` refusals and its aggregate-only shape, and the header machine chip and Details popup's high, unavailable, stale and poll-in-place rendering)
 
 **Read the dashboard token from `ui.json` (or plant a forged record naming a reused pid) from the shell, so `vajra ui`, `vajra status` or `vajra ui --stop` trusts or signals the wrong process**
 
@@ -667,6 +564,18 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 *Tests:* `packages/vajra/test/session-resume.test.mjs` (hostile and look-alike ids refused from the capture, the launch selector and the capture file; the printed id winning over the launch `-s`), `packages/vajra/test/pty-shell.test.mjs` (`restart resumes opencode in the session it printed as it closed`, through a real terminal, directly and from the shell), `packages/vajra/test/session-notice.test.mjs` (the relay's fallback to starting OpenCode directly without a terminal)
 
+**Read or change the defaults, or loosen a session through the Settings tab, without meaning to**
+
+- project defaults are rows in `vajra.db` and global defaults are keys in `config.json`; neither directory is in the confined view and a user-config grant covering either is refused, so the shell can read, write or delete neither (a real shell tries all three);
+- a setting reaches a running session only through its private control socket and the dashboard's authentication; the name and value are checked against one registry by the dashboard route, again by the session, and again by the stores, and the dashboard rebuilds the session's answer from its own registry text, so neither a page nor a session can add a setting, a value or a sentence;
+- a value that loosens (`network` open, `git` commit, `env` passthrough, overload protection off) is refused unless the request carries its exact sentence, for one session and for a default alike; Git commit mode is refused as a stored default;
+- a project default is written for the project of the named session, never a typed path;
+- a stored row the registry would refuse is ignored with a warning, an unreadable store refuses the start, and a choice the next start would refuse (Git commit mode with no `.git`) is refused when made and not kept;
+- a default that loosens is named at the start with the layer it came from, and each permissions revision records every setting's value and layer;
+- a live change (clipboard images, overload protection) is reported applied only when the running session has the whole effect: turning images off makes the broker refuse the next paste, a limit the kernel already holds is not reported as lifted, and each live change is its own revision.
+
+*Tests:* `packages/vajra/test/settings-session.test.mjs` (a real shell cannot read, write or delete either store; a real paste is refused after images are turned off live, and a limit the kernel holds keeps overload protection waiting for the restart; layers decide a real shell's environment; a refused choice is not kept; the restart records the session as the source), `packages/vajra/test/settings-control.test.mjs`, `packages/vajra/test/ui-control-forward.test.mjs`, `packages/vajra/test/settings-defaults.test.mjs`, `packages/vajra/test/settings-launch.test.mjs`, `packages/vajra/test/settings-registry.test.mjs`
+
 **Turn a one-run `--network open` into the project's network through a dashboard save's first edit**
 
 - the first edit starts from the network the project gets without the flag (`standingNetwork`), and a network edit on a file with no `network` key starts from the running list
@@ -677,6 +586,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 - a signal to Vajra goes to the confined command;
 - `bwrap --die-with-parent` and the PID namespace take everything down when Vajra is killed;
+- if bubblewrap's outer process dies before that link is in place, Vajra, or its cleanup helper when Vajra was killed too, finds the sandbox left behind and ends it;
 - `--stop-with-parent` (implied by `--allow-parent-loopback`) ends the session within half a second of the parent going, with SIGKILL 5 s later.
 - An agent that ignores SIGTERM sent to Vajra is not escalated by Vajra itself
 
@@ -697,6 +607,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Attack | Stopped by | Test |
 |--------|------------|------|
 | Plant a hook or config for you to run later | Read-only binds and scan | `test/workflow.test.mjs` |
+| Edit the script a hook links to, or rename a folder above a protected path and make a new one | The script is mounted read-only, and each folder above is mounted in place. **Scripts that a hook calls are not covered** | `test/linked-hooks.test.mjs` |
 | Plant `commondir` or a rebase `exec` | **Detected only** | `test/workflow.test.mjs` |
 | Write to a worktree's main repository | Pointer validated, read-only pieces | `test/linked-worktree.test.mjs` |
 | From a worktree in commit mode, plant hooks or config | Read-only. **Moving any branch is accepted** | `test/linked-worktree.test.mjs` |
@@ -763,7 +674,7 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 
 - partly.
 - Overload protection is on by default ([overload.md](overload.md)): from the host, every two seconds, it warns at a soft limit, then stops the heaviest branch of the session's tree if a hard limit holds past a grace period and the session is a main cause, then the session (exit 124).
-- Defaults are relative to the machine (load 4 per core, memory under 5% available, 3000 processes), so a busy build does not trip them. `--max-memory`, `--max-cpu`, `--max-processes` and `--max-disk` set your own, as do the user configuration's and a project file's `overload` key (the project file floored by yours, see the row above);
+- Defaults are relative to the machine (load 4 per core, memory under 5% available, 3000 processes), so a busy build does not trip them. `--max-memory`, `--max-cpu`, `--max-processes` and `--max-disk` set your own, as do the user configuration's and an explicitly imported policy's `overload` key;
 - the disk cap is on by default per session (half the free space at its start, at least 1 GiB, polled every 10 s, off only via `--max-disk 0` or a `limits` setting), as is a `limits` key for the disk cap and process limit in both files.
 - Where no delegated cgroup2 parent exists it is polling only, and a fork faster than the poll can overshoot once;
 - disk growth can overshoot its caps within one 10-second poll in every mode;
@@ -895,6 +806,15 @@ These are outside the security model:
 - `--agent all` does the same deliberately on any launch.
 - A shell started directly (`vajra run -- sh`) gets no agent state. `test/shell-agents.test.mjs` proves a two-agent list keeps the other two logins out of the view.
 
+#### Helpers and their logins
+
+- With `--delegate`, the main agent writes the task of a helper that runs with its own agent's login and saved conversations in view.
+- A helper that is told to, or misled into it, can copy either into its reply or its patch, and so to the main agent. The ceiling limits which committed files Vajra copies without your approval. Vajra does not check replies or patches for secrets.
+- The main agent can then send what it received to any host its own session allows.
+- The helper is a separate session with a filtered copy of the last commit. It gets OpenCode's profile, not the main agent's. Before launch, Vajra compares the resolved source paths of bind mounts with the project, the main agent's state paths and the request socket's folder. It rejects writable path overlaps and readable sources containing a protected path. This comparison does not detect every filesystem alias, such as a file with a second name (a hard link). A project subfolder mounted read-only, such as an installation directory, can still be read through that mount.
+- `test/delegate-run.test.mjs` checks ordinary isolation, this check, and a stand-in for OpenCode installed inside the project. `test/delegate-session.test.mjs` checks the main agent's folder and the socket's. `test/delegate-copy.test.mjs` checks that uncommitted changes are not copied. Vajra or Node installed inside the project is not tested.
+- Without `--delegate` there are no helpers. A session given several agents' profiles still sees all their logins, as described above.
+
 #### Sockets in granted folders
 
 - In either mode, a pathname socket inside a granted directory remains reachable.
@@ -922,7 +842,7 @@ These are outside the security model:
 
 #### Linked worktrees: commit mode
 
-- With `"git": "commit"` in a linked worktree (a project file the developer trusted, the user config where the project file is silent, or `--git commit` for that run), the writable common `refs` means the agent can move **any** branch or tag of the main repository, not only its own worktree's branch, and can add objects to the shared store.
+- With `"git": "commit"` in a linked worktree (an explicitly supplied session policy, user configuration or `--git commit` for that run), the writable common `refs` means the agent can move **any** branch or tag of the main repository, not only its own worktree's branch, and can add objects to the shared store.
 - This cannot be narrowed to one branch without breaking ordinary branch and tag creation.
 - Hooks, config and the pointer files stay read-only or absent, and another worktree's index stays out of reach;
 - hidden state planted in the writable admin directory is detected by the audit after the shell, not prevented.
@@ -931,26 +851,15 @@ These are outside the security model:
 
 - Names, types and sizes under granted paths are visible, even when their contents are not.
 
-#### Consent is all or nothing
+#### Explicit policy imports
 
-- The developer's consent to a project file is all or nothing for that exact file: the prompt lists the looser keys, but a yes applies the whole file, and consent given for one agent's launch applies to the file for every agent (the keys listed are judged for the launch being started, so a host that is looser only for another agent is not named).
-- The rights inside the project (`paths`, `default`) are never asked about: they are the project's to state, and only reach files the developer already put in the project.
-- The consent protects against a file arriving by clone, pull or an agent's edit;
-- it does not protect against a developer who says yes without reading the lines.
-
-#### Policy files in subfolders
-
-- A `.vajra.json` written into a writable folder (for example `src/.vajra.json`) is an ordinary file there, and the project is the folder `vajra` starts in, so starting `vajra` inside that folder later would load it.
-- When an enclosing folder has its own `.vajra.json` that lets its sessions write or create names where this policy file is, `vajra` names it with a warning at startup (`enclosingPolicyWarnings` in `guard/policy-trust.ts`, tested in `test/policy-trust.test.mjs`);
-- an enclosing project that runs on the in-memory default is not checked.
-- Start `vajra` from the project root.
-- A policy file written at the root during a session that started without one is caught (see the row above);
-- a developer who writes one by hand during such a session finds it moved aside, with a message, and renames it back.
+- A checkout file is ordinary project content. A developer who explicitly imports a policy should review its complete contents first.
+- If an old checkout policy hid paths, carry those rules forward with `--deny-read` or an explicitly reviewed import before launching a session that needs the same restrictions.
 
 #### Passthrough environment
 
-- In passthrough env mode (a policy file the developer trusted that omits `env` or says passthrough, or `--preset review` with no file) the environment is inherited unchanged, including tokens, with a warning naming secret-looking variables.
-- Filtered mode — the balanced default with no `.vajra.json`, the `vajra init --yes` proposal, or explicit in `.vajra.json` — drops variables outside the base, chosen-agent, `allow` and Vajra sets, and `deny` removes matches in either mode;
+- In passthrough env mode (an explicitly selected policy that uses passthrough, or settings that select that mode) the environment is inherited unchanged, including tokens, with a warning naming secret-looking variables.
+- Filtered mode — the balanced default or an explicitly configured filter — drops variables outside the base, chosen-agent, `allow` and Vajra sets, and `deny` removes matches in either mode;
 - Vajra's own variables are never removed.
 - Tokens an agent legitimately needs (its own variables, or a name in `allow`) remain readable to that agent by design.
 
@@ -983,13 +892,6 @@ These are outside the security model:
 - and because the dashboard is opened by default, its token address is passed to `xdg-open` and the browser on their command line, which other local users can read unless `/proc` hides it (see the dashboard rows above).
 - A confined shell in open network mode can reach the dashboard port but has neither the token nor a login pair, so it cannot use that path from inside;
 - `--no-browser` avoids the opener exposure, and `VAJRA_DASHBOARD=0` starts no automatic dashboard (an explicit session `--open` still starts one and opens a tab, unless `--no-browser` or `--headless` wins).
-
-#### Gaps in the planted-policy check
-
-- The planted-policy check has gaps that are stated, not closed.
-- A second session that starts while the first runs, and in the instant after the check judges a dashboard save's own text, could see the first session's command rewrite it, and a dashboard edit reads the rule inheritance (not the keys it writes) from a second read of the file.
-- A dashboard save's temporary file is staged in the state directory only when that is on the project's filesystem. `vajra why` reads a planted file (and warns) because a read-only command moves nothing, and the loader reads a named pipe named `.vajra.json` that no session has set aside.
-- A state directory that cannot be written leaves no marker (Vajra warns), so a file planted by a session that is then killed is loaded by the next start.
 
 #### Parent loopback ports
 

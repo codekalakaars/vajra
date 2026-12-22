@@ -277,7 +277,7 @@ test('vajra ui with no --port uses the preferred port from the environment and w
   assert.ok(second.stderr.includes(`vajra: dashboard already running: http://127.0.0.1:${ui.port}/#${ui.token}`), second.stderr)
 
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null && end.code === 0, 'ui did not exit cleanly on SIGTERM')
 })
 
@@ -297,7 +297,7 @@ test('vajra ui --port moves to a following port when the asked port is taken, in
   await page.text()
 
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null && end.code === 0, 'ui did not exit cleanly on SIGTERM')
   assert.ok(await waitFor(() => !existsSync(fx.uiFile)), 'ui.json was left behind')
 })
@@ -323,7 +323,7 @@ test('GET /api/viewers over the command line: same auth, page loads do not count
   assert.deepEqual(await (await ui.call('/api/viewers')).json(), { recent: true })
 
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
 
@@ -364,7 +364,7 @@ test('GET /api/sessions/:id/panel is gone: no per-session page address exists to
   assert.ok(!listed.stdout.includes(panelToken), 'status leaked the old panel token')
 
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
 
@@ -372,7 +372,7 @@ test('--idle-exit closes cleanly and removes the record when nothing is running 
   const fx = fixture(t)
   const ui = await fx.startUi(['--idle-exit', '1'])
   assert.ok(await waitFor(() => existsSync(fx.uiFile)), 'ui.json was not written')
-  const end = await Promise.race([ui.exited, delay(15_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(15_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'the dashboard did not idle-exit')
   assert.equal(end.code, 0)
   assert.ok(await waitFor(() => !existsSync(fx.uiFile)), 'ui.json was left behind by the idle exit')
@@ -388,7 +388,7 @@ test('--idle-exit stays up while a session is running and exits once it is gone'
   await delay(2500)
   assert.equal(exited, false, 'the dashboard idle-exited while a session was running')
   sleeper.kill('SIGKILL')
-  const end = await Promise.race([ui.exited, delay(15_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(15_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null && end.code === 0, 'the dashboard did not idle-exit after the session ended')
   assert.ok(await waitFor(() => !existsSync(fx.uiFile)), 'ui.json was left behind by the idle exit')
 })
@@ -403,7 +403,7 @@ test('--idle-exit stays up while a viewer polls and exits once polling stops', a
     await delay(500)
     assert.equal(exited, false, 'the dashboard idle-exited while a viewer was polling')
   }
-  const end = await Promise.race([ui.exited, delay(15_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(15_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null && end.code === 0, 'the dashboard did not idle-exit after polling stopped')
   assert.ok(await waitFor(() => !existsSync(fx.uiFile)), 'ui.json was left behind by the idle exit')
 })
@@ -432,7 +432,7 @@ test('POST /api/sessions/:id/remove removes an ended and a stale record with the
   assert.ok(!existsSync(keepDir))
 
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
 
@@ -479,7 +479,7 @@ test('POST /api/sessions/:id/remove refuses a running session, bad and traversal
   assert.ok(!existsSync(endedDir))
 
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
 
@@ -523,7 +523,7 @@ test('GET /api/sessions carries each recorded command redacted and bounded, and 
   assert.deepEqual(detail.session.command, command.command, 'the detail view shows the same command the list carried')
 
   ui.child.kill('SIGTERM')
-  const end = await Promise.race([ui.exited, delay(10_000).then(() => null)])
+  const end = await Promise.race([ui.exited, delay(10_000, undefined, { ref: false }).then(() => null)])
   assert.ok(end !== null, 'ui did not exit on SIGTERM')
 })
 

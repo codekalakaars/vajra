@@ -74,6 +74,17 @@ function tracked(sockets: Set<Socket>, socket: Socket): Socket {
   return socket
 }
 
+// Counts clients only: each one also has a socket on the far side, which is tracked for closing but does not use up a place.
+function admit(sockets: Set<Socket>, clients: Set<Socket>, client: Socket): boolean {
+  tracked(sockets, client)
+  if (clients.size >= MAX_CONNECTIONS) {
+    client.destroy()
+    return false
+  }
+  tracked(clients, client)
+  return true
+}
+
 export interface OutwardForwardOptions {
   onWarning?: (line: string) => void
 }
@@ -89,15 +100,18 @@ export async function startOutwardForward(
   const authorityFor = (viaFamily: LoopbackFamily): string =>
     viaFamily === 6 || !named.includes(4) ? `[::1]:${port}` : `127.0.0.1:${port}`
   const sockets = new Set<Socket>()
+  const clients = new Set<Socket>()
   const handle = (viaFamily: LoopbackFamily) => (client: Socket): void => {
-    tracked(sockets, client)
-    if (sockets.size > MAX_CONNECTIONS) { client.destroy(); return }
+    if (!admit(sockets, clients, client)) return
     client.pause()
     const upstream = tracked(sockets, createConnection({ path: proxySocket, allowHalfOpen: true }))
     let header = Buffer.alloc(0)
     const fail = (): void => { client.destroy(); upstream.destroy() }
     upstream.on('error', fail)
     client.on('error', fail)
+    // Half-open sockets do not close by themselves, so a proxy that ends without an answer would leave the client waiting for good.
+    upstream.once('end', fail)
+    upstream.once('close', fail)
     const authority = authorityFor(viaFamily)
     upstream.once('connect', () => upstream.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`))
     const onData = (chunk: Buffer): void => {
@@ -109,6 +123,8 @@ export async function startOutwardForward(
       }
       upstream.removeListener('data', onData)
       if (!/^HTTP\/1\.[01] 200 /.test(header.subarray(0, end).toString('latin1'))) { fail(); return }
+      upstream.removeListener('end', fail)
+      upstream.removeListener('close', fail)
       // Bytes after the proxy's answer belong to the tunnel already.
       const rest = header.subarray(end + 4)
       if (rest.length > 0) client.write(rest)
@@ -158,9 +174,9 @@ export async function startOutwardForward(
 
 export async function startInwardListener(socketPath: string, port: number): Promise<Forwarder> {
   const sockets = new Set<Socket>()
+  const clients = new Set<Socket>()
   const server = createServer({ allowHalfOpen: true }, client => {
-    tracked(sockets, client)
-    if (sockets.size > MAX_CONNECTIONS) { client.destroy(); return }
+    if (!admit(sockets, clients, client)) return
     const upstream = tracked(sockets, createConnection({ host: '127.0.0.1', port, allowHalfOpen: true }))
     pipeBoth(client, upstream)
   })
@@ -171,9 +187,9 @@ export async function startInwardListener(socketPath: string, port: number): Pro
 
 export async function startPublishedPort(port: number, socketPath: string): Promise<Forwarder> {
   const sockets = new Set<Socket>()
+  const clients = new Set<Socket>()
   const server = createServer({ allowHalfOpen: true }, client => {
-    tracked(sockets, client)
-    if (sockets.size > MAX_CONNECTIONS) { client.destroy(); return }
+    if (!admit(sockets, clients, client)) return
     const upstream = tracked(sockets, createConnection({ path: socketPath, allowHalfOpen: true }))
     pipeBoth(client, upstream)
   })

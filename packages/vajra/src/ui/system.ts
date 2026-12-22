@@ -413,20 +413,24 @@ export async function collectSystemSnapshot(env: NodeJS.ProcessEnv = process.env
   return buildSystemSnapshot({ candidates, cores: coreCount > 0 ? coreCount : 1 })
 }
 
-// The strip itself: one quiet line under the header, wrapping on narrow
-// screens, with the fuller figures in a popup behind the Details button.
-// A value is marked high only when it is actually a concern, and the word
-// travels with the colour so the warning never depends on colour alone.
-// The popup is a native dialog: the browser gives it Esc, a backdrop,
-// focus trapping and focus return, and only the dialog's own content is
-// rebuilt by a poll, so the Close button and the scroll position stay put
-// while it is open. Colours come from the page's variables (and Canvas,
-// which follows the same light/dark choice) so both themes read the same.
+// The strip is collapsed into one quiet header chip ("Machine OK" or the
+// warning text when a figure is high); clicking it opens the fuller figures
+// in a native dialog. A value is marked high only when it is actually a
+// concern, and the word travels with the colour so the warning never
+// depends on colour alone. The popup is a native dialog: the browser gives
+// it Esc, a backdrop, focus trapping and focus return, and only the
+// dialog's own content is rebuilt by a poll, so the Close button and the
+// scroll position stay put while it is open. Colours come from the page's
+// variables (and Canvas, which follows the same light/dark choice) so both
+// themes read the same.
 export const systemCss = `
-  #system-strip { display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; padding: 6px 20px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
-  #system-strip .sys-high { color: var(--bad); font-weight: 600; }
-  #system-strip .sys-stale { color: var(--warn); font-weight: 600; }
-  #system-toggle { font-size: 12px; padding: 1px 8px; border-radius: 99px; }
+  /* The machine figures live in a quiet header chip; the fuller figures stay in the Details dialog. */
+  #system-strip { display: inline-flex; align-items: center; }
+  #system-toggle { display: inline-flex; align-items: center; gap: 6px; max-width: 360px; font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); background: transparent; color: var(--muted); }
+  #system-toggle[hidden] { display: none; }
+  #system-toggle.sys-ok { color: var(--ok); border-color: var(--line); }
+  #system-toggle.sys-warn { color: var(--warn); border-color: var(--warn); font-weight: 600; }
+  #system-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #system-dialog { box-sizing: border-box; width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 10px; background: Canvas; color: CanvasText; }
   #system-dialog[open] { overflow-y: auto; }
   #system-dialog::backdrop { background: rgb(0 0 0 / 45%); }
@@ -445,9 +449,9 @@ export const systemCss = `
   .sys-note { color: var(--muted); }
   .sys-holds { color: var(--muted); font-size: 12px; margin: 0 0 6px; overflow-wrap: anywhere; }
   .sys-stale-note { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; }
-  @media (max-width: 480px) { #system-strip { padding: 6px 12px; } #system-dialog { width: calc(100vw - 16px); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); } }`
+  @media (max-width: 480px) { #system-toggle { max-width: 210px; } #system-dialog { width: calc(100vw - 16px); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); } }`
 
-export const systemHtml = `<div id="system-strip" role="region" aria-label="Machine resources"><span id="system-summary">Machine unavailable</span><button id="system-toggle" class="secondary" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="system-dialog">Details</button></div><dialog id="system-dialog" aria-labelledby="system-dialog-title"><div class="sys-dialog-head"><h2 id="system-dialog-title">Machine resources</h2><button id="system-close" class="secondary" type="button">Close</button></div><div id="system-detail"></div></dialog>`
+export const systemHtml = `<div id="system-strip" role="region" aria-label="Machine resources"><button id="system-toggle" class="sys-chip" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="system-dialog" aria-label="Machine resources"><span id="system-summary">Machine unavailable</span></button></div><dialog id="system-dialog" aria-labelledby="system-dialog-title"><div class="sys-dialog-head"><h2 id="system-dialog-title">Machine resources</h2><button id="system-close" class="secondary" type="button">Close</button></div><div id="system-detail"></div></dialog>`
 
 // Everything the server sends here is still written with textContent: a
 // disk label is server-sent text, so it is data to display, never markup
@@ -664,6 +668,16 @@ export const systemScript = `
     systemDetail.appendChild(sysSec);
   }
   function systemIsOpen() { return systemOpen || !!(systemDialog && systemDialog.open); }
+  function systemChip(data) {
+    var segs = systemSegments(data);
+    if (!segs.length) return { text: 'Machine unavailable', warn: false };
+    var high = segs.filter(function (seg) { return seg.high; });
+    if (high.length) {
+      var words = high.map(function (seg) { return seg.text.replace(/ — high$/, ''); });
+      return { text: 'Machine high: ' + words.join(' · '), warn: true };
+    }
+    return { text: 'Machine OK', warn: false };
+  }
   function renderSystemStrip() {
     if (!systemSummary || !systemDetail) return;
     // A poll while the popup is open rebuilds only its body, in the same
@@ -671,30 +685,22 @@ export const systemScript = `
     // dialog's scroll is put back afterwards because replacing the body
     // can otherwise let the browser clamp it while the height changes.
     var dialogScroll = systemDialog ? systemDialog.scrollTop : 0;
-    systemSummary.replaceChildren();
     systemDetail.replaceChildren();
     if (!systemLast) {
       systemSummary.textContent = 'Machine unavailable';
       if (systemToggle) { systemToggle.hidden = true; systemToggle.setAttribute('aria-expanded', 'false'); }
       return;
     }
-    var segs = systemSegments(systemLast);
-    if (!segs.length) systemSummary.textContent = 'Machine unavailable';
-    segs.forEach(function (seg, index) {
-      if (index > 0) systemSummary.appendChild(sysEl('span', '', ' · '));
-      systemSummary.appendChild(sysEl('span', seg.high ? 'sys-high' : '', seg.text));
-    });
-    if (systemStale && segs.length) {
-      systemSummary.appendChild(sysEl('span', 'sys-stale', ' · stale' + (systemLastAt ? ' (' + sysAgo(Date.now() - systemLastAt) + ')' : '')));
-    }
-    renderSystemDetail(systemLast);
+    var chip = systemChip(systemLast);
+    var chipText = chip.text + (systemStale ? ' · stale' : '');
+    systemSummary.textContent = chipText;
     if (systemToggle) {
       systemToggle.hidden = false;
-      // The button always reads Details, open or closed: the popup has
-      // its own Close button, so the strip button never has to rename.
-      systemToggle.textContent = 'Details';
+      systemToggle.className = 'sys-chip ' + (chip.warn ? 'sys-warn' : 'sys-ok');
+      systemToggle.setAttribute('aria-label', 'Machine resources: ' + chipText);
       systemToggle.setAttribute('aria-expanded', systemIsOpen() ? 'true' : 'false');
     }
+    renderSystemDetail(systemLast);
     if (systemDialog && typeof dialogScroll === 'number') systemDialog.scrollTop = dialogScroll;
   }
   function openSystemDialog() {

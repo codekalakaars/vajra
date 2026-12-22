@@ -32,7 +32,9 @@ function fixture(t) {
 
 test('a real session records its project changes, and activity show lists them', { skip }, t => {
   const fx = fixture(t)
-  const run = fx.vajra(['run', '--no-browser', '--headless', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo new > src/new.js; echo more >> src/a.js; rm src/gone.js'])
+  // The default is read-only, so the session is given src/ to change files in.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'src/': { write: true, delete: true } } }))
+  const run = fx.vajra(['run', '--no-browser', '--headless', '--policy', '.vajra.json', '--network', 'open', '--agent', 'none', '--', 'sh', '-c', 'echo new > src/new.js; echo more >> src/a.js; rm src/gone.js'])
   assert.equal(run.status, 0, run.stderr)
   const shown = fx.vajra(['activity', 'show', 'last'])
   assert.equal(shown.status, 0, shown.stderr)
@@ -71,9 +73,10 @@ test('a learning session records the hosts it used, and the suggestion names the
 
 test('a recording that cannot start does not stop the session', { skip }, t => {
   const fx = fixture(t)
-  const blocked = join(fx.root, 'blocked')
-  writeFileSync(blocked, 'a file where a directory is needed')
-  const run = fx.vajra(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo ran'], { XDG_STATE_HOME: blocked })
+  // Only the activity folder is blocked. The permission record lives beside it in vajra.db, and a session that cannot record its permissions refuses to start instead (session-permissions.test.mjs), so blocking the whole state directory would test that, not this.
+  mkdirSync(join(fx.state, 'vajra'), { recursive: true })
+  writeFileSync(join(fx.state, 'vajra', 'activity'), 'a file where a directory is needed')
+  const run = fx.vajra(['run', '--no-browser', '--headless', '--agent', 'none', '--', 'sh', '-c', 'echo ran'])
   assert.equal(run.status, 0, run.stderr)
   assert.match(run.stdout, /ran/)
   assert.match(run.stderr, /activity recording is off/)
@@ -143,6 +146,17 @@ test('summaries count commands, hosts and attempts, and tallies replace repeats'
   assert.equal(summary.hosts.find(host => host.host === 'b.example').denied, 1)
   assert.deepEqual(summary.attempts.find(a => a.zone === 'outside').notInView, ['/home/u/.aws/credentials'])
   assert.deepEqual(summary.changes.created, ['src/x.ts'])
+})
+
+test('byte totals come from the latest tally, and a record without them says nothing about data', () => {
+  const net = extra => ({ kind: 'net', t: 1, host: 'a.example', port: 443, outcome: 'allowed', ...extra })
+  const hosts = events => summarize(events).hosts[0]
+  const summed = hosts([net(), net({ count: 1, tally: true, sent: 100, received: 7 }), net({ count: 2, tally: true, sent: 5000, received: 7 })])
+  assert.deepEqual([summed.allowed, summed.sent, summed.received], [2, 5000, 7])
+  const old = hosts([net(), net({ count: 3, tally: true })])
+  assert.ok(!('sent' in old) && !('received' in old))
+  const odd = hosts([net({ count: 1, tally: true, sent: 'lots', received: NaN })])
+  assert.ok(!('sent' in odd) && !('received' in odd))
 })
 
 test('suggestions name denied hosts, learning results, open-network advice and changed folders', () => {

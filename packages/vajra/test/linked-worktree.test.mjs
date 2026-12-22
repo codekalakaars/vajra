@@ -7,11 +7,10 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
-const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { prepareLaunch, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { detectLinkedWorktree, LinkedWorktreeError } = await import(pathToFileURL(join(dist, 'view', 'linked-worktree.js')).href)
 const { snapshotGitState, auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 'session', 'git-audit.js')).href)
 const { loadProjectPolicy } = await import(pathToFileURL(join(dist, 'guard', 'project-policy.js')).href)
@@ -131,8 +130,7 @@ test('why in a read-only linked worktree names git commit mode for .git writes, 
   const refused = why(['--op', 'write', '.git'])
   assert.equal(refused.status, 1, refused.stdout + refused.stderr)
   assert.match(refused.stdout, /git is read-only in this project/)
-  assert.match(refused.stdout, /fix: enable git commit mode for this project: the top-level "git": "commit" in \.vajra\.json/)
-  assert.match(refused.stdout, /vajra trust/)
+  assert.match(refused.stdout, /fix: enable git commit mode:/)
   assert.match(refused.stdout, /dashboard's Git mode/)
   assert.match(refused.stdout, /--git commit for this run/)
   assert.doesNotMatch(refused.stdout, /add a "\.git\/?": \{ "write": true \}/)
@@ -144,7 +142,7 @@ test('why in a read-only linked worktree names git commit mode for .git writes, 
 
   const commonWrite = why(['--op', 'write', join(common, 'index.lock')])
   assert.equal(commonWrite.status, 1, commonWrite.stdout + commonWrite.stderr)
-  assert.match(commonWrite.stdout, /fix: enable git commit mode for this project: the top-level "git": "commit"/)
+  assert.match(commonWrite.stdout, /fix: enable git commit mode:/)
   assert.doesNotMatch(commonWrite.stdout, /grants\.write/)
 })
 
@@ -156,11 +154,11 @@ test('startup in a read-only linked worktree keeps the linked wording and adds h
 
   const quiet = run(['run', '--agent', 'none', '--', 'true'])
   assert.equal(quiet.status, 0, quiet.stderr)
-  assert.match(quiet.stderr, /git: read-only \(commits blocked; developer: dashboard Git mode, "git": "commit" \+ vajra trust, or --git commit\)/)
+  assert.match(quiet.stderr, /git: read-only \(commits blocked; developer: dashboard Git mode or --git commit\)/)
 
   const verbose = run(['run', '--verbose', '--agent', 'none', '--', 'true'])
   assert.equal(verbose.status, 0, verbose.stderr)
-  assert.match(verbose.stderr, /linked worktree: read-only git metadata at .* \(its config is shown scrubbed of credentials\); git commands that write under \.git will fail unless the developer enables git commit mode for this project \(the dashboard's Git mode, "git": "commit" in \.vajra\.json trusted with vajra trust, or --git commit for this run\)\./)
+  assert.match(verbose.stderr, /linked worktree: read-only git metadata at .* \(its config is shown scrubbed of credentials\); git commands that write under \.git will fail unless the developer enables git commit mode for this project \(the dashboard's Git mode or --git commit for this run\)\./)
 })
 
 test('the view has no main working tree, no other worktree admin directory, and no writable git metadata', { skip }, t => {
@@ -362,8 +360,7 @@ test('view mounts and Landlock grants agree in commit mode, with the writable su
   process.env.HOME = home
   process.env.XDG_STATE_HOME = join(home, '.local', 'state')
   try {
-    trustPolicyFile(worktree, process.env)
-    launch = prepareLaunch(worktree, bwrap, null, { networkMode: 'open', networkMode: 'open' })
+    launch = prepareLaunch(worktree, bwrap, null, { networkMode: 'open', sessionPolicy: readSessionPolicy(join(worktree, '.vajra.json')), sessionPolicySource: 'imported' })
   } finally {
     if (previousHome === undefined) delete process.env.HOME
     else process.env.HOME = previousHome

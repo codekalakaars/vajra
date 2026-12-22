@@ -365,8 +365,8 @@ function envNames(stdout) {
   return names
 }
 
-test('full stack: passthrough is unchanged and warns without values', { skip }, (t) => {
-  const root = project(t, { version: 1 })
+test('full stack: an explicit passthrough is unchanged and warns without values', { skip }, (t) => {
+  const root = project(t, { version: 1, env: { mode: 'passthrough' } })
   const secret = 'sentinel-fullstack-token-value'
   const result = runInView(root, 'env', view.path ?? 'bwrap', {
     printLaunchMessages: true,

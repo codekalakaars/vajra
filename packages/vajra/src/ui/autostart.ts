@@ -89,7 +89,11 @@ export async function ensureDashboard(options: EnsureDashboardOptions): Promise<
     if (byUs && record.port !== wanted) write(`vajra: warning: port ${wanted} is not available; the dashboard is on port ${record.port}\n`)
     if (!options.browser) return
     // A dashboard another session just started is being opened by that session; one already up is opened only when no tab is watching it — unless this call is an explicit `--open`, which asked for a tab of its own.
-    if (options.explicitOpen !== true && !byUs && await viewerPresent(record)) return
+    // A tab that is already watching still deserves a line: saying nothing made a reused dashboard look like a failed start.
+    if (options.explicitOpen !== true && !byUs && await viewerPresent(record)) {
+      write('vajra: dashboard already open in a browser tab (vajra ui --open for another)\n')
+      return
+    }
     if (await openBrowser(dashboardBrowserUrl(record))) write('vajra: dashboard opened in your browser\n')
     else write('vajra: dashboard is running; run `vajra ui` for the address\n')
   } catch (error) {

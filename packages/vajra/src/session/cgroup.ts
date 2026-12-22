@@ -123,7 +123,7 @@ export function cgroupLimitHitText(limits: { maxProcesses: number; source: 'user
   const where = limits.source === 'user'
     ? 'your --max-processes / limits.maxProcesses limit'
     : 'the built-in auto default (raise it with --max-processes <n> or limits.maxProcesses)'
-  return `kernel process limit hit: forks inside the session failed with EAGAIN at pids.max ${limits.maxProcesses} (${where}); the kernel refuses new tasks there but does not stop the session; to allow more, raise --max-processes <n> for one run or limits.maxProcesses in your configuration or .vajra.json (0 disables the kernel process limit)`
+  return `kernel process limit hit: forks inside the session failed with EAGAIN at pids.max ${limits.maxProcesses} (${where}); the kernel refuses new tasks there but does not stop the session; to allow more, raise --max-processes <n> for one run or limits.maxProcesses in your configuration or an explicit --policy file (0 disables the kernel process limit)`
 }
 
 export interface CgroupProbe {
@@ -445,17 +445,20 @@ export function createSessionCgroup(options: {
   const name = options.leafName ?? `vajra-${process.pid}-${randomBytes(4).toString('hex')}`
   if (!SESSION_CGROUP_NAME.test(name)) throw new CgroupError(`cgroup: internal error: bad session cgroup name ${shown(name)}`)
   const path = join(parentReal, name)
+  // Registered before it exists: starting the helper takes a few milliseconds, and a SIGKILL in between would leave a cgroup nobody knows of. A path that was never made is nothing to remove.
+  const unregister = options.registerDeadMan === false ? () => {} : registerCgroupIfKilled(path)
   try {
     fs.mkdir(path)
   } catch (error) {
+    unregister()
     throw new CgroupError(`cgroup: could not create a session cgroup under ${shown(parentDir)}: ${error instanceof Error ? error.message : String(error)}`)
   }
   const leafReal = fs.realpath(path)
   if (leafReal !== path || !isUnderMount(path, mountReal)) {
+    unregister()
     cleanupCgroupTree(path, fs)
     throw new CgroupError(`cgroup: the session cgroup created under ${shown(parentDir)} resolves to ${leafReal === null ? 'nothing readable' : shown(leafReal)}, not ${shown(path)} under the cgroup2 mount; refusing to use it`)
   }
-  const unregister = options.registerDeadMan === false ? () => {} : registerCgroupIfKilled(path)
   try {
     if (limits.maxProcesses !== undefined) applyAndVerify(fs, path, 'pids.max', `${limits.maxProcesses}`, 'the process limit')
     if (limits.maxCpuCores !== undefined) applyAndVerify(fs, path, 'cpu.max', cpuMaxValue(limits.maxCpuCores), 'the CPU limit')

@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
-import { trustPolicyFile } from './support/trust.mjs'
 
 const stateDir = mkdtempSync(join(tmpdir(), 'vajra-workflow-state-'))
 process.env.XDG_STATE_HOME = stateDir
@@ -14,7 +13,7 @@ process.on('exit', () => rmSync(stateDir, { recursive: true, force: true }))
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
-const { prepareLaunch } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
+const { prepareLaunch, readSessionPolicy } = await import(pathToFileURL(join(dist, 'cli', 'session-launch.js')).href)
 const { auditGitState, formatGitAudit } = await import(pathToFileURL(join(dist, 'session', 'git-audit.js')).href)
 
 const view = probeBubblewrap()
@@ -38,11 +37,13 @@ function project(t) {
   return root
 }
 
+// A deliberately supplied file: the fixture's `.vajra.json` reaches the launch only through this explicit import.
+const imported = root => ({ sessionPolicy: readSessionPolicy(join(root, '.vajra.json')), sessionPolicySource: 'imported' })
+
 function commitMode(root) {
   const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
   policy.git = 'commit'
   writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
-  trustPolicyFile(root, process.env)
 }
 
 function git(root, ...args) {
@@ -150,13 +151,12 @@ test('a writable dependency or build folder gets the startup warning', t => {
   mkdirSync(join(root, 'packages', 'app', 'node_modules'), { recursive: true })
   mkdirSync(join(root, 'target'), { recursive: true })
   writeFileSync(join(root, '.vajra.json'), JSON.stringify({ version: 1, git: 'commit', paths: { 'packages/app/node_modules/': { write: true }, 'target/': { write: true } } }))
-  trustPolicyFile(root, process.env)
   const scratchHome = mkdtempSync(join(tmpdir(), 'vajra-home-'))
   const previousEnv = { HOME: process.env.HOME, GLOBAL: process.env.GIT_CONFIG_GLOBAL, SYSTEM: process.env.GIT_CONFIG_SYSTEM }
   process.env.HOME = scratchHome
   process.env.GIT_CONFIG_GLOBAL = '/dev/null'
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
-  const launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', verbose: true })
+  const launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', verbose: true, ...imported(root) })
   try {
     assert.equal(launch.messages.filter(line => line.includes('these folders are writable')).length, 1, launch.messages.join(''))
     assert.ok(launch.messages.some(line => /these folders are writable\. Changes there do not show in git diff, and run when you build or test:/.test(line)))
@@ -240,7 +240,7 @@ test('a host-side change to protected Git config during the shell is a security 
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' })
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', ...imported(root) })
   } finally {
     if (saved.HOME === undefined) delete process.env.HOME; else process.env.HOME = saved.HOME
     if (saved.GLOBAL === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved.GLOBAL
@@ -271,6 +271,10 @@ test('a host-side change to protected Git config during the shell is a security 
 test('git commit mode supports measured Git writes and full workflows', { skip }, t => {
   const root = project(t)
   commitMode(root)
+  // Git replaces a working file by removing the old one, so switching, merging and restoring need delete on its folder.
+  const policy = JSON.parse(readFileSync(join(root, '.vajra.json'), 'utf-8'))
+  policy.paths['src/'].delete = true
+  writeFileSync(join(root, '.vajra.json'), JSON.stringify(policy))
   const script = [
     'git add src', 'git commit -m initial', 'git commit --amend -m amended',
     'git branch named', 'git checkout -b checkout-branch', 'git switch -c switch-branch',
@@ -391,7 +395,7 @@ test('include.path files and their core.hooksPath directories stay read-only thr
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' })
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', ...imported(root) })
     assert.ok(launch.messages.includes(`vajra: git config points at ${JSON.stringify(join(root, 'src', 'include.conf'))}, kept read-only\n`))
     assert.ok(launch.messages.includes(`vajra: git config points at ${JSON.stringify(join(root, 'src', 'hooks'))}, kept read-only\n`))
   } finally {
@@ -469,7 +473,7 @@ test('commit mode refuses when it cannot ask Git for the effective config', { sk
   const previous = process.env.PATH
   process.env.PATH = join(root, 'no-git-here')
   try {
-    assert.throws(() => prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' }), /cannot read the effective Git configuration/)
+    assert.throws(() => prepareLaunch(root, bwrap, null, { networkMode: 'open', ...imported(root) }), /cannot read the effective Git configuration/)
   } finally {
     if (previous === undefined) delete process.env.PATH
     else process.env.PATH = previous
@@ -489,7 +493,7 @@ test('missing includes warn and pin their nearest safe parent; an explicit writa
   process.env.GIT_CONFIG_SYSTEM = '/dev/null'
   let launch
   try {
-    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', networkMode: 'open' })
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open', ...imported(root) })
     assert.ok(launch.messages.some(line => /Git config references missing.*missing\.conf/.test(line)))
     assert.ok(launch.args.some((arg, index) => arg === '--ro-bind' && launch.args[index + 1] === join(root, 'config')))
   } finally {
@@ -511,7 +515,7 @@ test('missing includes warn and pin their nearest safe parent; an explicit writa
 test('a Git config reference that traverses a symlink refuses startup', { skip }, t => {
   const root = project(t)
   commitMode(root)
-  const outside = join(dirname(root), 'vajra-config-outside.conf')
+  const outside = `${root}-outside.conf`
   writeFileSync(outside, '[core]\n hooksPath = /tmp/hooks\n')
   t.after(() => rmSync(outside, { force: true }))
   symlinkSync(outside, join(root, 'src', 'linked.conf'))
@@ -602,4 +606,29 @@ test('a write to src/node_modules/ succeeds inside a writable src/', { skip }, t
   const result = runInView(root, 'echo changed > src/node_modules/dep/x.js', bwrap)
   assert.equal(result.status, 0, result.stderr)
   assert.equal(readFileSync(join(root, 'src', 'node_modules', 'dep', 'x.js'), 'utf-8'), 'changed\n')
+})
+
+test('a normal launch ignores the legacy .vajra.json in the project and applies balanced root creation', { skip }, t => {
+  const root = project(t)
+  // The fixture's file grants src/ and dist/; nothing was imported, so none of it applies.
+  const home = mkdtempSync(join(tmpdir(), 'vajra-home-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const saved = { HOME: process.env.HOME, GLOBAL: process.env.GIT_CONFIG_GLOBAL, SYSTEM: process.env.GIT_CONFIG_SYSTEM }
+  Object.assign(process.env, { HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' })
+  let launch
+  try {
+    launch = prepareLaunch(root, bwrap, null, { networkMode: 'open' })
+  } finally {
+    for (const [key, value] of [['HOME', saved.HOME], ['GIT_CONFIG_GLOBAL', saved.GLOBAL], ['GIT_CONFIG_SYSTEM', saved.SYSTEM]]) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
+  }
+  try {
+    launch.env.VAJRA_TEST_COMMAND = '! echo made > src/new.txt && ! echo made > dist/out.txt && touch newfile'
+    const result = spawnSync(launch.command, launch.args, { encoding: 'utf-8', env: launch.env })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(existsSync(join(root, 'src', 'new.txt')), false)
+    assert.equal(existsSync(join(root, 'dist', 'out.txt')), false)
+    assert.equal(existsSync(join(root, 'newfile')), true)
+  } finally {
+    launch.cleanup()
+  }
 })

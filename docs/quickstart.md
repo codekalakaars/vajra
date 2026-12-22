@@ -9,7 +9,7 @@ Windows version.
 
 ## 1. Install
 
-You need Node 22 or later.
+You need Node 22.13 or later.
 
 ```bash
 npm install -g @codekalakaars/vajra
@@ -61,18 +61,17 @@ vajra claude              # or: vajra opencode, vajra codex
 The plain shell grants every agent installed on the machine; narrow it with
 `vajra --agent claude,codex`. Give a session a name with `--name <label>`.
 
-From a subdirectory, an interactive launch offers the nearest enclosing
-`.vajra.json` project and keeps the working directory. Noninteractive runs
-use the current directory. Pass `--project <path>` to select an enclosing
-project explicitly. A home directory selected as the project needs
+A launch confines the current directory by default; a checkout `.vajra.json`
+in it or above it is not read. Pass `--project <path>` to confine a different
+directory explicitly. A home directory selected as the project needs
 `--allow-home-project`.
 
 Vajra prints a short labelled status first (wrapped to your terminal; when stderr is piped, each label is one stable line):
 
 ```text
 vajra: project: /path/to/project
-  policy: balanced (not saved; run vajra init to save it)
-  writable: package.json, src
+  policy: balanced (in memory, not saved)
+  writable: none (read-only)
   create in: .
   hidden: none
   env: filtered
@@ -82,18 +81,34 @@ vajra: project: /path/to/project
 
 | Part | Meaning |
 |------|---------|
-| `balanced (…)` or `.vajra.json` | Which policy is in use |
+| `balanced (…)`, `imported (sha256 …)` or `dashboard (this session)` | Which session policy is in use (never a checkout `.vajra.json`) |
 | `writable`, `create in` | What the agent may change and create; the rest of the project is read-only. A `.env` in the project root stops new files there |
 | `hidden` | Files the agent cannot see at all, such as `.env` |
 | `env: filtered` | Your exported tokens are not passed to the agent |
 | `network: restricted to …` | The only hosts it can reach |
 
-With no `.vajra.json`, the **balanced** policy applies and nothing is written.
-`--preset review` makes the project read-only instead.
+By default the **balanced** policy applies in memory and nothing is written:
+the agent can read the current directory and create new files in its root
+(unless a hidden secret such as `.env` sits directly in that root), but cannot
+change or delete existing files. For one session, give rights on the
+command line (`--allow-edit <path>` is what an agent needs to work in a
+folder; `--allow-write`, `--allow-delete` and `--deny-read` give one right
+each; all are repeatable), reuse an earlier session's grants
+(`--permissions-from <id|name|last>`), or apply a policy file for that run
+alone (`--policy <path>`; passing the flag is your consent, and the source
+and its hash are recorded with the session). Make folders writable for a
+running session in the dashboard instead — drafts apply inside that session
+(rights and Git changes restart it; allowing a host applies live) and touch
+no checkout file. Installs and builds need their output folders and
+lockfiles writable too. `--preset review` makes the project completely
+read-only (no root create) instead; it cannot be combined with `--policy` and,
+without an `env` setting in your configuration, passes your environment through
+with a warning.
 
-A `.vajra.json` that came with a cloned project cannot loosen these defaults on
-its own. On a terminal Vajra lists what it asks for and prompts
-`Apply these for this project? [y/N]`; `vajra trust` does the same later.
+A `.vajra.json` that came with a cloned project is simply not read at launch:
+it cannot loosen anything, and `vajra trust` (a legacy file-management
+record) does not change that. Review such a file yourself and, if you want
+its rights for one run, pass it explicitly with `--policy <path>`.
 
 ## 4. Watch and control it
 
@@ -112,8 +127,10 @@ dashboard explicitly instead: it starts if needed and opens a tab even under
 
 Rights and Git changes are staged in the dashboard's Files tab until you
 review them and choose **Save changes and restart shell** (or discard them);
-rights already saved to disk take **Apply and restart shell**. Allowing a
-host works at once.
+applying them restarts that session with its new pending rules — no checkout
+file is written, and each application is a new revision you can read back
+with `vajra session permissions`. Allowing a host works at once, live, and
+appends a revision too.
 
 ## 5. When something is blocked
 
@@ -131,8 +148,8 @@ To allow it:
 | Every project, for one agent | `vajra config set claude network.allow example.com:443` |
 | This run only, open the whole network | `vajra --network open claude` |
 
-The `config set` command adds to the defaults. If a project's `.vajra.json`
-lists its own network, add the host there too.
+The `config set` command adds to the defaults for future launches of that
+agent. A checkout `.vajra.json`'s network lists nothing — it is not read.
 
 To check something without starting a session:
 
@@ -143,22 +160,31 @@ vajra why example.com:443
 
 See [network-policy.md](network-policy.md) and [user-config.md](user-config.md).
 
-## 6. Save the policy
+## 6. Propose a policy, and use it for one run
 
 ```bash
-vajra init
+vajra init --print        # look at a proposal, with a reason for each right
+vajra init --json > policy.json
+vajra --policy policy.json claude
 ```
 
-It looks at your project, proposes a `.vajra.json` with a reason for each right,
-and writes it only if you agree (`--print` to look, `--yes` to skip the
-question). A file it writes is trusted. An agent cannot write its own policy: a
-`.vajra.json` that appears during a session without one is moved aside.
+`vajra init` looks at your project and proposes a policy. Prefer `--print`
+or `--json` (the export writes nothing). Writing a `.vajra.json` stays
+available as an explicit compatibility step (`vajra init --yes`; in a
+terminal it asks first), but a checkout `.vajra.json` is not read at
+launch — use the proposal for one run by passing it with `--policy <path>`.
+Passing `--policy` applies that snapshot for the session as given (its omitted
+keys come from your configuration and defaults), cannot be combined with
+`--preset`, and records the source and SHA-256 with the session. A `.vajra.json`
+an agent writes (where root create allows it) is only a checkout file: it is
+never read at launch and nothing moves it aside, so review it yourself before
+passing it with `--policy`.
 
 ## 7. Manage sessions
 
 ```bash
 vajra status              # what is running, refused hosts, the dashboard
-vajra restart [session]   # reread .vajra.json and resume the agent
+vajra restart [session]   # restart with the session's latest recorded rules and resume the agent
 vajra stop <session|all>  # end sessions
 vajra activity show last  # files changed and hosts reached
 ```
@@ -186,8 +212,9 @@ Only the last AppArmor step needs root.
    rm -rf "$HOME/.cache/vajra"
    ```
 
-   This removes your activity history, undo copies, trust records,
-   configuration and the sandbox's private copy of OpenCode's state folder.
+   This removes your activity history, permission records (`vajra.db`), undo
+   copies, legacy trust records, configuration and the sandbox's private copy of
+   OpenCode's state folder.
    See [State files](support.md#state-files-and-upgrades).
 5. **Remove the AppArmor profile**, if `vajra doctor --fix` installed one:
 
@@ -200,5 +227,5 @@ Only the last AppArmor step needs root.
 ## Next
 
 - [cli.md](cli.md): every command, option and exit code.
-- [project-policy.md](project-policy.md): the `.vajra.json` format.
+- [project-policy.md](project-policy.md): the session-policy (policy-file) format.
 - [support.md](support.md): supported kernels.

@@ -1,3 +1,4 @@
+import { readPermissions } from '../session/permissions-db.js'
 import { Command, InvalidArgumentError, Option } from 'commander'
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { briefSafe, displaySafe } from './display.js'
@@ -5,9 +6,10 @@ import { formatTable, printWrapped, terminalWidth, visibleLength } from './forma
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { activityRoot, findSession, listSessions, pruneActivity, readEvents, type StoredSession } from '../activity/log.js'
+import { pruneAuditOnly } from '../session/permissions-select.js'
 import { formatSize, parseAgeDays, parseKeepCount, parseRetentionSize, type RetentionPolicy } from '../activity/retention.js'
 import { changesBetween, loadBaseline, snapshotForBaseline } from '../activity/changes.js'
-import { summarize, suggest, type Summary } from '../activity/summary.js'
+import { summarize, suggest, trafficText, type Summary } from '../activity/summary.js'
 import type { ExportFormat } from '../activity/export.js'
 import { sessionDisplayName } from '../activity/name.js'
 import type { ActivityEvent } from '../activity/events.js'
@@ -114,6 +116,8 @@ function printShow(loaded: Loaded): void {
   out(`  name ${sessionDisplayName(meta) ?? '-'} · agent ${meta.agent ?? 'none chosen'} · project ${meta.project}`)
   out(`  started ${ago(Date.now() - meta.startedAt)} ago, ${duration(session)} long · policy ${meta.policy} · network ${meta.network}`)
   out(`  recorded: ${recorded(session)}`)
+  const permissionRevisions = readPermissions(activityRoot(), meta.id)
+  out(`  permissions: ${permissionRevisions.length === 0 ? 'unknown' : `${permissionRevisions.length} recorded revision${permissionRevisions.length === 1 ? '' : 's'} (latest ${permissionRevisions[permissionRevisions.length - 1]?.revision ?? '?'}); see vajra session permissions ${meta.id}`}`)
   for (const note of summary.notes) out(`  note: ${note}`)
 
   if (meta.sources.exec) {
@@ -154,7 +158,7 @@ function printShow(loaded: Loaded): void {
   if (meta.sources.net || summary.hosts.length > 0) {
     const hostWidth = Math.max(0, ...summary.hosts.map(host => displaySafe(`${host.host}:${host.port}`).length))
     printSection('Hosts reached', summary.hosts.map(host => {
-      const bits = [host.allowed > 0 ? `allowed ×${host.allowed}` : '', host.denied > 0 ? `DENIED ×${host.denied}` : '', host.failed > 0 ? `failed ×${host.failed}` : ''].filter(bit => bit !== '')
+      const bits = [host.allowed > 0 ? `allowed ×${host.allowed}` : '', host.denied > 0 ? `DENIED ×${host.denied}` : '', host.failed > 0 ? `failed ×${host.failed}` : '', trafficText(host)].filter(bit => bit !== '')
       const why = host.reason === undefined ? '' : ` (${shortNetworkReason(host.reason)})`
       return `${displaySafe(`${host.host}:${host.port}`).padEnd(hostWidth)}  ${bits.join(', ')}${why}`
     }))
@@ -177,7 +181,7 @@ function describe(event: ActivityEvent): string {
   switch (event.kind) {
     case 'exec': return `${time} exec   ${event.argv.join(' ')}`
     case 'file': return `${time} file   ${event.op} ${event.path}${event.path2 ? ` -> ${event.path2}` : ''} [${event.zone}${event.inView === false ? ', not in view' : ''}${event.denied ? `, policy-denied (${event.denied.kind})` : ''}]`
-    case 'net': return `${time} net    ${event.outcome} ${event.host}:${event.port}${event.count ? ` ×${event.count}` : ''}${event.reason && event.outcome !== 'allowed' ? ` (${event.reason.replace(/\n/g, ' ').slice(0, 80)})` : ''}`
+    case 'net': return `${time} net    ${event.outcome} ${event.host}:${event.port}${event.count ? ` ×${event.count}` : ''}${trafficText(event) === '' ? '' : ` ${trafficText(event)}`}${event.reason && event.outcome !== 'allowed' ? ` (${event.reason.replace(/\n/g, ' ').slice(0, 80)})` : ''}`
     case 'change': return `${time} change ${event.op} ${event.path}`
     case 'note': return `${time} note   ${event.text}`
   }
@@ -244,10 +248,16 @@ function printPrune(options: PruneOptions): void {
     ...(options.maxSize !== undefined ? { maxSizeBytes: options.maxSize } : {}),
     ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
   }
-  const result = pruneActivity(activityRoot(), policy)
+  const root = activityRoot()
+  const result = pruneActivity(root, policy)
+  const permissionsOnly = pruneAuditOnly(root, policy)
+  if (permissionsOnly.length > 0) {
+    out(`${result.dryRun ? 'Dry run: would remove' : 'Removed'} ${permissionsOnly.length} permission-only session${permissionsOnly.length === 1 ? '' : 's'}`)
+    for (const id of permissionsOnly) out(`  ${id}`)
+  }
   const freed = result.totalBytesBefore - result.totalBytesAfter
   if (result.removed.length === 0 && result.failures.length === 0) {
-    out(`Nothing to prune: ${result.kept} session${result.kept === 1 ? '' : 's'} kept, ${formatSize(result.totalBytesBefore)} (${result.totalBytesBefore} bytes) in total`)
+    if (permissionsOnly.length === 0) out(`Nothing to prune: ${result.kept} session${result.kept === 1 ? '' : 's'} kept, ${formatSize(result.totalBytesBefore)} (${result.totalBytesBefore} bytes) in total`)
     return
   }
   out(result.dryRun

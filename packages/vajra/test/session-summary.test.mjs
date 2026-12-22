@@ -58,7 +58,9 @@ const writesAndRefusal = 'printf x > src/one.txt; printf y > README.md; node pro
 
 test('interactive: two files written and a host refused prints the summary and one suggestion, exit code unchanged', { skip }, t => {
   const fx = fixture(t)
-  const run = fx.vajra(['run', '--no-browser', '--agent', 'none', '--', 'sh', '-c', writesAndRefusal])
+  // The default is read-only, so the session is given src/ to write a file in, and the root to create README.md in.
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, default: { create: true }, paths: { 'src/': { write: true, delete: true } } }))
+  const run = fx.vajra(['run', '--no-browser', '--policy', '.vajra.json', '--agent', 'none', '--', 'sh', '-c', writesAndRefusal])
   assert.equal(run.status, 7, run.stderr)
   assert.match(run.stderr, /vajra: session shell@project: 2 files changed \(README\.md, src\/one\.txt\); 1 host refused \(refused\.example:443 — not in the allowlist\); see vajra activity show last/)
   const suggestionLines = run.stderr.split('\n').filter(line => line.startsWith('vajra: suggestion:'))

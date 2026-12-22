@@ -1,6 +1,7 @@
 import { Command } from 'commander'
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { BUILT_IN_COMMANDS, parseCommandsPolicy } from '../guard/command-policy.js'
+import { existsSync } from 'node:fs'
+import { applyRegistrySetting, clearRegistrySetting, nested, parseCandidate, prune, readExistingRaw, sectionOf, storedSectionKey, writeCandidate, type SectionName } from '../guard/user-config-write.js'
 import { effectiveAllowList, NETWORK_PRESETS } from '../guard/network-policy.js'
 import { AGENTS } from '../guard/agents.js'
 import { effectiveUserNetwork } from '../guard/default-network.js'
@@ -10,6 +11,7 @@ import { briefSafe, displaySafe } from './display.js'
 import { printWrapped } from './format.js'
 import { usageError } from './session-program.js'
 import { PolicyFileError } from '../guard/policy-error.js'
+import { parseSettingValue, settingDef, SettingsError } from '../settings/registry.js'
 import { defaultDiskCapAt, parseSize } from '../session/guardrails.js'
 import { formatLimitSize, isDisabledDiskSize } from '../guard/limits-policy.js'
 import { formatSize } from '../activity/retention.js'
@@ -27,10 +29,9 @@ import {
 
 // Writes are atomic (a private temp file renamed over the target), refused through a symlink, and validated with the same loader a session uses before anything replaces the file, so a set can never leave a configuration startup would refuse.
 
-const SET_KEYS = ['preset', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled', 'limits.maxDisk', 'limits.maxProcesses'] as const
-const UNSET_KEYS = [...SET_KEYS, 'git'] as const
+const SET_KEYS = ['preset', 'git', 'tracing', 'clipboardImages', 'network.mode', 'network.preset', 'network.allow', 'env.mode', 'env.allow', 'env.deny', 'grants.read', 'grants.write', 'overload.maxMemory', 'overload.maxCpu', 'overload.graceSeconds', 'overload.enabled', 'limits.maxDisk', 'limits.maxProcesses', 'commands.block', 'commands.allow'] as const
+const UNSET_KEYS = SET_KEYS
 
-type SectionName = 'default' | 'claude' | 'opencode' | 'codex'
 
 function refuse(message: string): void {
   printWrapped(`vajra: ${briefSafe(message)}`, process.stderr, { indent: ' '.repeat(7) })
@@ -47,65 +48,9 @@ function sectionArg(raw: string): SectionName | null {
   return normalizeUserAgent(raw)
 }
 
-function readExistingRaw(path: string): Record<string, unknown> | null {
-  if (!existsSync(path)) return null
-  const info = lstatSync(path)
-  if (info.isSymbolicLink()) {
-    throw new PolicyFileError(`${path}: refusing to follow a symbolic link; replace the link with the real configuration file first`)
-  }
-  if (!info.isFile()) throw new PolicyFileError(`${path}: the configuration is not a file`)
-  const mode = info.mode & 0o777
-  if ((mode & 0o022) !== 0) {
-    throw new PolicyFileError(`${path}: the configuration is writable by group or other (mode ${mode.toString(8).padStart(3, '0')}); fix its permissions first`)
-  }
-  const dirInfo = lstatSync(dirname(path))
-  if (dirInfo.isSymbolicLink()) {
-    throw new PolicyFileError(`${path}: the configuration directory ${dirname(path)} is a symbolic link; refusing to follow it`)
-  }
-  const dirMode = dirInfo.mode & 0o777
-  if ((dirMode & 0o022) !== 0) {
-    throw new PolicyFileError(`${path}: the configuration directory ${dirname(path)} is writable by group or other (mode ${dirMode.toString(8).padStart(3, '0')}); fix its permissions first`)
-  }
-  try {
-    return JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>
-  } catch (error) {
-    throw new PolicyFileError(`${path}: the configuration is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
-  }
-}
 
-function storedSectionKey(agents: Record<string, unknown>, section: SectionName): string {
-  const found = Object.keys(agents).find(key => normalizeUserAgent(key) === section)
-  return found ?? section
-}
 
-function sectionOf(top: Record<string, unknown>, section: SectionName): Record<string, unknown> {
-  if (section === 'default') {
-    const existing = top.default
-    if (existing === undefined) {
-      top.default = {}
-      return top.default as Record<string, unknown>
-    }
-    return existing as Record<string, unknown>
-  }
-  const agents = (top.agents ?? {}) as Record<string, unknown>
-  top.agents = agents
-  const key = storedSectionKey(agents, section)
-  const existing = agents[key]
-  if (existing === undefined) {
-    agents[key] = {}
-    return agents[key] as Record<string, unknown>
-  }
-  return existing as Record<string, unknown>
-}
 
-function nested(section: Record<string, unknown>, key: string): Record<string, unknown> {
-  const existing = section[key]
-  if (existing === undefined || typeof existing !== 'object' || existing === null || Array.isArray(existing)) {
-    section[key] = {}
-    return section[key] as Record<string, unknown>
-  }
-  return existing as Record<string, unknown>
-}
 
 function addToList(record: Record<string, unknown>, key: string, value: string): void {
   const list = record[key]
@@ -133,6 +78,22 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
     case 'preset': {
       if (value !== 'balanced' && value !== 'review') throw new PolicyFileError(`${path}: "preset" must be "balanced" or "review", not "${value}"`)
       target.preset = value
+      return
+    }
+    case 'git':
+    case 'tracing':
+    case 'clipboardImages': {
+      // The registry decides what each accepts and which values may not be a default (Git commit mode is chosen per session).
+      let parsed
+      try {
+        parsed = parseSettingValue(key, value)
+        const why = settingDef(key).notDefault(parsed)
+        if (why !== null) throw new SettingsError(why)
+      } catch (error) {
+        if (error instanceof SettingsError) throw new PolicyFileError(`${path}: "${key}": ${error.message}`)
+        throw error
+      }
+      applyRegistrySetting(top, section, key, parsed)
       return
     }
     case 'network.mode': {
@@ -204,6 +165,21 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
       nested(target, 'limits').maxProcesses = count
       return
     }
+    case 'commands.block':
+    case 'commands.allow': {
+      const effect = key === 'commands.block' ? 'block' : 'allow'
+      const other = effect === 'block' ? 'allow' : 'block'
+      const rule = parseCommandsPolicy({ [effect]: [value] }, path, `"${key}"`)[effect][0] as string
+      const commands = nested(target, 'commands')
+      // The same rule cannot be both, and setting one is how a person changes their mind about the other.
+      if (Array.isArray(commands[other])) {
+        const kept = (commands[other] as unknown[]).filter(entry => entry !== rule)
+        if (kept.length === 0) delete commands[other]
+        else commands[other] = kept
+      }
+      addToList(commands, effect, rule)
+      return
+    }
     case 'grants.read':
     case 'grants.write': {
       const kind = key === 'grants.read' ? 'read' : 'write'
@@ -216,9 +192,6 @@ function applySet(top: Record<string, unknown>, section: SectionName, key: strin
   }
 }
 
-function parseCandidate(top: Record<string, unknown>, path: string): UserConfig {
-  return parseUserConfig(top, path, process.env)
-}
 
 function applyUnset(top: Record<string, unknown>, section: SectionName, key: string, value: string | undefined, path: string): void {
   const fail = (message: string): never => { throw new PolicyFileError(`${path}: ${message}`) }
@@ -253,6 +226,8 @@ function applyUnset(top: Record<string, unknown>, section: SectionName, key: str
   switch (key) {
     case 'preset': scalarOrList(target, 'preset', true); return
     case 'git': scalarOrList(target, 'git', true); return
+    case 'tracing': scalarOrList(target, 'tracing', true); return
+    case 'clipboardImages': scalarOrList(target, 'clipboardImages', true); return
     case 'network.mode': scalarOrList(nestedExisting(target, 'network', fail), 'mode', true); return
     case 'network.preset': scalarOrList(nestedExisting(target, 'network', fail), 'presets', false); return
     case 'network.allow': scalarOrList(nestedExisting(target, 'network', fail), 'allow', false); return
@@ -267,6 +242,8 @@ function applyUnset(top: Record<string, unknown>, section: SectionName, key: str
     case 'overload.enabled': scalarOrList(nestedExisting(target, 'overload', fail), 'enabled', true); return
     case 'limits.maxDisk': scalarOrList(nestedExisting(target, 'limits', fail), 'maxDisk', true); return
     case 'limits.maxProcesses': scalarOrList(nestedExisting(target, 'limits', fail), 'maxProcesses', true); return
+    case 'commands.block': scalarOrList(nestedExisting(target, 'commands', fail), 'block', false); return
+    case 'commands.allow': scalarOrList(nestedExisting(target, 'commands', fail), 'allow', false); return
     default: fail(`unknown key "${key}"; unset accepts ${UNSET_KEYS.join(', ')}`)
   }
 }
@@ -279,47 +256,7 @@ function nestedExisting(target: Record<string, unknown>, key: string, fail: (mes
   return existing as Record<string, unknown>
 }
 
-function prune(top: Record<string, unknown>): void {
-  const pruneSection = (section: Record<string, unknown>): void => {
-    for (const key of ['network', 'env', 'grants', 'overload', 'limits']) {
-      const inner = section[key]
-      if (inner !== undefined && typeof inner === 'object' && inner !== null && !Array.isArray(inner) && Object.keys(inner).length === 0) delete section[key]
-    }
-  }
-  if (top.default !== undefined && typeof top.default === 'object' && top.default !== null) pruneSection(top.default as Record<string, unknown>)
-  const agents = top.agents as Record<string, Record<string, unknown>> | undefined
-  if (agents !== undefined) {
-    for (const name of Object.keys(agents)) {
-      pruneSection(agents[name] as Record<string, unknown>)
-      if (Object.keys(agents[name] as Record<string, unknown>).length === 0) delete agents[name]
-    }
-    if (Object.keys(agents).length === 0) delete top.agents
-  }
-}
 
-function writeCandidate(path: string, top: Record<string, unknown>): void {
-  const dir = dirname(path)
-  // A symlinked parent would redirect the atomic write into another directory, so it is refused before anything is created through it.
-  if (existsSync(dir) && lstatSync(dir).isSymbolicLink()) {
-    throw new PolicyFileError(`${path}: the configuration directory ${dir} is a symbolic link; refusing to follow it`)
-  }
-  assertDirCreatable(dir, 'the configuration directory', 'make it writable or point XDG_CONFIG_HOME at a writable directory, then run the command again')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  chmodSync(dir, 0o700)
-  if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
-    throw new PolicyFileError(`${path}: refusing to follow a symbolic link; replace the link with the real configuration file first`)
-  }
-  const temp = join(dir, `.config.json.tmp-${process.pid}`)
-  const fd = openSync(temp, 'wx', 0o600)
-  try {
-    writeSync(fd, JSON.stringify(top, null, 2) + '\n')
-  } finally {
-    closeSync(fd)
-  }
-  chmodSync(temp, 0o600)
-  renameSync(temp, path)
-  chmodSync(path, 0o600)
-}
 
 function mutate(path: string, edit: (top: Record<string, unknown>) => void, create: boolean): boolean {
   let top: Record<string, unknown>
@@ -367,6 +304,8 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   lines.push(`preset: ${preset} (source: ${from(effective?.presetSource)})`)
   if (effective?.git !== undefined) lines.push(`git: ${effective.git} (source: ${from(effective.gitSource)})`)
   else lines.push(`git: read-only (source: built-in)`)
+  lines.push(`tracing: ${effective?.tracing ?? 'exec'} (source: ${from(effective?.tracingSource)})`)
+  lines.push(`clipboardImages: ${effective?.clipboardImages === false ? 'off' : 'on'} (source: ${from(effective?.clipboardImagesSource)})`)
   const userNetwork = effective?.network
   const agentPresets = agent === 'default' ? AGENTS.flatMap(profile => [...profile.networkPresets]) : [...(AGENTS.find(profile => profile.name === agent)?.networkPresets ?? [])]
   let ecosystemPresets: string[] = []
@@ -395,6 +334,11 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   const grants = (list: { path: string; source: string }[]): string => list.length === 0 ? 'none (source: built-in)' : list.map(g => `${g.path} (source: ${g.source})`).join(', ')
   lines.push(`grants.read: ${grants(effective?.grantsRead ?? [])}`)
   lines.push(`grants.write: ${grants(effective?.grantsWrite ?? [])}`)
+  for (const effect of ['block', 'allow'] as const) {
+    const layers = (effective?.commands ?? []).filter(layer => (layer[effect]?.length ?? 0) > 0)
+    lines.push(`commands.${effect}: ${layers.length === 0 ? 'none (source: built-in)' : layers.flatMap(layer => (layer[effect] ?? []).map(rule => `${rule} (source: ${layer.source})`)).join(', ')}`)
+  }
+  lines.push(`commands.built-in: ${BUILT_IN_COMMANDS.block.join(', ')}`)
   const overload = effective?.overload
   const overloadSources = effective?.overloadSources
   lines.push(`overload.enabled: ${overload?.enabled ?? true} (source: ${from(overloadSources?.enabled)})`)

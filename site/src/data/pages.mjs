@@ -15,15 +15,15 @@ export const DOCS_PAGES = [
     slug: "quickstart",
     label: "Quickstart",
     title: "Quickstart — Vajra docs",
-    description: "Install Vajra from a checkout, run vajra doctor, take a first confined run of an agent, and read the startup lines.",
+    description: "Install Vajra from npm or a checkout, run vajra doctor, take a first confined run of an agent, and read the startup lines.",
     keywords: "doctor install first run startup lines refused host init activity show last",
   },
   {
     slug: "commands",
     label: "Commands",
     title: "Commands — Vajra docs",
-    description: "Every vajra command and its main flags: run, the agent shortcuts, shell, doctor, init, why, config, activity, status, stop, restart, undo, trust, ui, bugreport, completion and the man page.",
-    keywords: "run claude opencode codex doctor init why config activity status stop restart undo trust ui bugreport completion manpage headless cgroup",
+    description: "Every vajra command and its main flags: run, the agent shortcuts, shell, doctor, init, why, config, settings, activity, command rules, helpers, status, stop, restart, undo, trust, ui, bugreport, completion and the man page.",
+    keywords: "run claude opencode codex doctor init why config settings command rules block-command allow-command delegate helper clipboard image paste activity status stop restart undo trust ui bugreport completion manpage headless cgroup",
   },
   {
     slug: "agents",
@@ -36,8 +36,8 @@ export const DOCS_PAGES = [
     slug: "configuration",
     label: "Configuration",
     title: "Configuration — Vajra docs",
-    description: "The project policy .vajra.json, your user config.json, the precedence floor and vajra trust, grants, environment scrubbing and Git mode.",
-    keywords: "config.json .vajra.json preset env grants git commit scrubbed trust floor XDG_CONFIG_HOME caches output folders ecosystems",
+    description: "Session policy files passed with --policy, your user config.json, precedence and legacy trust, grants, environment scrubbing, Git mode, ecosystems and caches.",
+    keywords: "config.json .vajra.json --policy policy file preset env grants git commit scrubbed legacy trust precedence XDG_CONFIG_HOME caches output folders ecosystems",
   },
   {
     slug: "network",
@@ -64,14 +64,14 @@ export const DOCS_PAGES = [
     slug: "learn",
     label: "Learn mode",
     title: "Learn mode — Vajra docs",
-    description: "Learn mode: --learn and --learn-write propose .vajra.json file rights from traced attempts without loosening anything; --learn-network records the hosts a program uses.",
-    keywords: "learn learn-write learn-network tracing proposed rights exit code",
+    description: "Learn mode: --learn and --learn-write propose file rights in the policy-file grammar from traced attempts without loosening anything; --learn-network records the hosts a program uses.",
+    keywords: "learn learn-write learn-network tracing proposed rights policy file exit code",
   },
   {
     slug: "dashboard",
     label: "Dashboard",
     title: "Dashboard — Vajra docs",
-    description: "The dashboard over every session: what you see, what you can change, when it applies, and how it is protected.",
+    description: "The dashboard over every session: what you see, how the selected session\u2019s pending rules change on restart or live host change, permissions revisions, and how it is protected.",
     keywords: "dashboard ui Allow Apply restart stop token headless rules",
   },
   {
@@ -85,7 +85,7 @@ export const DOCS_PAGES = [
     slug: "troubleshooting",
     label: "Troubleshooting and FAQ",
     title: "Troubleshooting and FAQ — Vajra docs",
-    description: "Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog.",
+    description: "Requirements (kernel 6.2+, Landlock ABI 3, bubblewrap, Node 22.13), older-kernel refusal, AppArmor and user namespaces, bubblewrap resolution, common doctor findings, FAQ and the changelog.",
     keywords: "doctor requirements kernel Landlock bubblewrap VAJRA_BWRAP VAJRA_ALLOW_DEGRADED VAJRA_ALLOW_ROOT AppArmor user namespaces FAQ changelog exit code",
   },
   {
@@ -100,4 +100,4 @@ export const DOCS_PAGES = [
 // Site pages listed by llms.txt. The descriptions are the pages' meta
 // descriptions, kept here so the generated llms files have one source too.
 export const HOME_PAGE = { label: "Home", file: "index.html", description: "Vajra is a Linux command-line tool that confines a shell so an AI coding agent cannot act outside one project folder, using bubblewrap, Landlock, seccomp and a restricted network." };
-export const DOWNLOAD_PAGE = { label: "Download", file: "download.html", title: "Download Vajra", description: "Install Vajra 0.0.1, an experimental release, from npm or from source, with its checksums and SBOM." };
+export const DOWNLOAD_PAGE = { label: "Download", file: "download.html", title: "Download Vajra", description: "Install Vajra 0.0.2, an experimental release, from npm or from source, with its checksums and SBOM." };

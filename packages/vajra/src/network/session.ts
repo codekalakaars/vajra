@@ -10,6 +10,7 @@ import {
   type EgressProxy,
   type EgressProxyOptions,
   type ProxyDecision,
+  type ProxyTraffic,
   type Resolver,
 } from './proxy.js'
 import type { LoopbackEndpoint } from './forward.js'
@@ -32,6 +33,7 @@ export interface NetworkSession {
   readonly learning: boolean
   readonly learned: readonly string[]
   addAllow(entries: readonly string[]): void
+  removeAllow(entries: readonly string[]): void
   close(): Promise<void>
   closeSync(): void
 }
@@ -42,6 +44,7 @@ export interface NetworkSessionOptions {
   learned?: Set<string>
   loopbackPorts?: readonly (number | LoopbackEndpoint)[]
   onDecision?: (decision: ProxyDecision) => void
+  onTraffic?: (traffic: ProxyTraffic) => void
   resolver?: Resolver
   connector?: Connector
   write?: (line: string) => void
@@ -140,6 +143,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
       ...(options.resolver ? { resolver: options.resolver } : {}),
       ...(options.connector ? { connector: options.connector } : {}),
       onDecision: reportDenial,
+      ...(options.onTraffic ? { onTraffic: options.onTraffic } : {}),
       onUnexpectedClose: () => {
         // The shell keeps its private namespace with no route out; opening anything would turn a broken proxy into an unrestricted session, so this only reports.
         if (proxyLost || closed) return
@@ -162,7 +166,7 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
     forgetKilled()
   }
 
-  const effective = [...options.allow]
+  let effective = [...options.allow]
   return {
     socketPath,
     get allow(): readonly string[] { return [...effective] },
@@ -170,6 +174,11 @@ export async function startNetworkSession(options: NetworkSessionOptions): Promi
       if (closed) return
       proxy.addAllow(entries)
       for (const entry of entries) if (isValidLiveAllowEntry(entry) && !effective.includes(entry)) effective.push(entry)
+    },
+    removeAllow(entries: readonly string[]): void {
+      if (closed) return
+      proxy.removeAllow(entries)
+      effective = effective.filter(entry => !entries.includes(entry))
     },
     denials,
     learning: options.learn === true,
@@ -207,6 +216,12 @@ export class NetworkSessionManager {
   addAllow(entries: readonly string[]): boolean {
     if (this.session === null) return false
     this.session.addAllow(entries)
+    return true
+  }
+
+  removeAllow(entries: readonly string[]): boolean {
+    if (this.session === null) return false
+    this.session.removeAllow(entries)
     return true
   }
 

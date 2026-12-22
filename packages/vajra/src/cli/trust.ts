@@ -72,8 +72,8 @@ async function runTrust(options: TrustOptions): Promise<number> {
   if (options.revoke === true) {
     const removed = revokeProjectTrust(project)
     out(removed
-      ? `Removed the trust for ${tildePath(project, home)}. Its looser .vajra.json keys are ignored from the next start; a running session keeps its rules until it restarts.`
-      : `${tildePath(project, home)} had no trust recorded; nothing to remove.`)
+      ? `Removed the legacy trust record for ${tildePath(project, home)}. It was never used to authorise a launch (a checkout .vajra.json is not read at launch), and no session is affected.`
+      : `${tildePath(project, home)} had no legacy trust record; nothing to remove.`)
     return 0
   }
 
@@ -116,17 +116,17 @@ async function runTrust(options: TrustOptions): Promise<number> {
   out(`${POLICY_FILE} in ${where} asks for more than ${consent.loose.every(item => item.userFloor) ? 'your configuration' : 'the built-in protections'} allow${options.agent !== undefined ? ` (for ${options.agent})` : ' (for a plain vajra shell)'}:`)
   for (const line of looseKeyLines(consent)) out(line)
   if (consent.trusted) {
-    out('This exact file is already trusted for this project, so these apply. Editing the file revokes that; `vajra trust --revoke` removes it now.')
+    out('This exact file already has a legacy trust record for this project. That record is kept for legacy file management only: a checkout .vajra.json is not read at launch, so it authorises nothing. Editing the file supersedes the record; `vajra trust --revoke` removes it now.')
     return 0
   }
   if (options.yes !== true) {
     if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {
-      printWrapped('vajra: trust: no terminal is available. Nothing was trusted; review the keys above and pass --yes to apply them for this project.', process.stderr, { indent: ' '.repeat(14) })
+      printWrapped('vajra: trust: no terminal is available. Nothing was recorded; review the keys above and pass --yes to record the legacy trust for this project.', process.stderr, { indent: ' '.repeat(14) })
       return 1
     }
     const yes = await askYesNo('Apply these for this project? [y/N] ', process.stdin, process.stderr)
     if (!yes) {
-      out('Nothing trusted. The looser keys stay ignored for this project.')
+      out('Nothing recorded. A checkout .vajra.json is not read at launch either way.')
       return 0
     }
   }
@@ -135,13 +135,13 @@ async function runTrust(options: TrustOptions): Promise<number> {
   } catch (error) {
     return fail(`could not record the trust (${error instanceof Error ? error.message : String(error)}); nothing was trusted`)
   }
-  out(`Trusted this ${POLICY_FILE} for ${where}. It applies until the file changes; \`vajra trust --revoke\` removes it. A running session keeps its rules until it restarts.`)
+  out(`Recorded a legacy trust for this ${POLICY_FILE} for ${where} (until the file changes; \`vajra trust --revoke\` removes it). This is legacy file management only and authorises no launch: a checkout .vajra.json is not read at launch, and no running session changes. To apply a policy file for one run, pass --policy <path> when starting that session.`)
   return 0
 }
 
 export function trustCommand(): Command {
   return new Command('trust')
-    .description('Review and trust this project\'s .vajra.json when it asks for more than the built-in protections allow, or revoke or list that trust')
+    .description('Manage the legacy trust record for a project\'s .vajra.json (listed, reviewed or revoked here; never used to authorise a launch, because a checkout .vajra.json is not read at launch)')
     .allowExcessArguments(false)
     .option('--revoke', 'Remove the trust recorded for this project')
     .option('--list', 'List the projects whose .vajra.json is trusted')
