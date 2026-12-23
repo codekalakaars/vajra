@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 
 const cli = join(import.meta.dirname, '../dist/cli/index.js')
-const files = ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md', '.env']
+const files = ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md']
 const folders = ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills']
 const serviceDirs = ['app-server-control', 'app-server-daemon']
 const wildcard = 'custom.config.toml'
@@ -91,6 +91,7 @@ const checks = protectedFiles => `
     touch "$target/temporary"
   done
   test ! -e "$codex/history.jsonl"
+  test ! -e "$codex/.env"
   test ! -e "$codex/sessions/old"
   mkdir -p "$codex/sessions"
   echo session > "$codex/sessions/new"
@@ -99,6 +100,7 @@ const checks = protectedFiles => `
 function populate(f) {
   for (const name of [...files, wildcard, 'history.jsonl']) writeFileSync(join(f.codex, name), 'host')
   writeFileSync(join(f.codex, 'auth.json'), loginText)
+  writeFileSync(join(f.codex, '.env'), 'OPENAI_API_KEY=PRIVATE')
   for (const name of [...folders, ...serviceDirs, 'sessions']) {
     mkdirSync(join(f.codex, name))
     writeFileSync(join(f.codex, name, name === 'sessions' ? 'old' : 'host'), 'host')
@@ -209,7 +211,7 @@ test('settings stay isolated while the host atomically saves new config and auth
 
 for (const [kind, name, problem, setup] of [
   ['a symbolic link', 'config.toml', /symbolic link.*Replace it with a real file/s, path => symlinkSync('target', path)],
-  ['a dangling link', '.env', /symbolic link/, path => symlinkSync('missing', path)],
+  ['a dangling link', 'hooks.json', /symbolic link/, path => symlinkSync('missing', path)],
   ['the wrong type', 'skills', /directory/, path => writeFileSync(path, 'host')],
   ['a file with a second name', 'AGENTS.md', /second name/, path => linkSync(join(path, '../target'), path)],
 ]) {
@@ -371,6 +373,7 @@ for (const [what, codex, auth, env] of [
   ['the login in its messages', `echo ${quote(access)} >&2; ${finished('done')}`],
   ['the login in a host name', `echo 'vajra: network denied ${opaque}:443 (x)' >&2; ${finished('done')}`, JSON.stringify({ tokens: { access_token: opaque } })],
   ['a short key in its reply', finished('it is shortkey-1234567890abc'), '{"OPENAI_API_KEY":"shortkey-1234567890abc"}'],
+  ['the login in the name of a file that is refused', `ln -s /etc out/shortkey-1234567890abc; ${finished('done')}`, '{"OPENAI_API_KEY":"shortkey-1234567890abc"}'],
   ['a key from the environment in its patch', `printf %s "$OPENAI_API_KEY" > out/found; ${finished('done')}`, loginText, { OPENAI_API_KEY: variable }],
 ]) {
   test(`a helper that puts ${what} hands on nothing`, t => {

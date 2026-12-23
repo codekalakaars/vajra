@@ -787,8 +787,11 @@ Replace `your-codex-model` with a model available to your Codex installation.
 - A Codex helper gets a copy of your login without the key that renews it. If the
   login has run out, the helper does not start and says so: run Codex once
   yourself, then try again.
-- A result that contains your Codex login is refused. This finds a plain copy, not
-  one that was disguised, so give helpers only work you trust them with.
+- A result that contains your Codex login is refused. This finds a plain copy of a
+  key of 12 characters or more, not one that was disguised, and not other keys,
+  such as one in `config.toml`. Give helpers only work you trust them with.
+- The `.env` file of the Codex home is not given to a helper. Vajra does not support
+  Bedrock logins for one.
 - A Codex helper needs `bubblewrap` 0.10, or an older one with your distribution's
   2024 security update. With any other, the helper does not start.
 - **What a helper reads can come back to Claude**, including the helper's own

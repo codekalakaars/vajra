@@ -19,11 +19,25 @@ test('only the named parts of a login are kept, as text, whatever else is in the
   }
 })
 
+test('only the credential the login uses is kept', () => {
+  const all = { OPENAI_API_KEY: 'k', personal_access_token: 'p', tokens: { access_token: 'a' } }
+  const kept = auth_mode => { const { auth_mode: _mode, ...rest } = helperLogin(JSON.stringify({ ...all, auth_mode })); return rest }
+  const tokens = { tokens: { access_token: 'a', refresh_token: '' } }
+  assert.deepEqual(kept('chatgpt'), tokens)
+  assert.deepEqual(kept('chatgptAuthTokens'), tokens)
+  assert.deepEqual(kept('apikey'), { OPENAI_API_KEY: 'k' })
+  assert.deepEqual(kept('personalAccessToken'), { personal_access_token: 'p' })
+  // With none named, Codex takes the first of these that is there.
+  assert.deepEqual(kept(undefined), { personal_access_token: 'p' })
+  assert.deepEqual(helperLogin(JSON.stringify({ OPENAI_API_KEY: 'k', tokens: all.tokens })), { OPENAI_API_KEY: 'k' })
+  for (const mode of ['bedrockApiKey', 'agentIdentity', 'later', '']) assert.throws(() => kept(mode), /cannot use/, mode)
+})
+
 test('a copied key is found whole or in part, and what every token shares is not taken for one', () => {
   const signature = random(300)
   const token = jwt({ exp: 1 }, signature)
   const long = `sk-${'k9'.repeat(40)}`
-  const pieces = secretPieces([...loginSecrets(helperLogin(JSON.stringify({ OPENAI_API_KEY: long, tokens: { access_token: token } })))])
+  const pieces = secretPieces([...loginSecrets(helperLogin(JSON.stringify({ tokens: { access_token: token } }))), long])
   for (const text of [token, `x ${signature.slice(50, 113)} y`, signature.slice(-63), token.toLowerCase(), long]) {
     assert.equal(holdsSecret(text, pieces), true, text)
     assert.equal(holdsSecret(Buffer.from(`+${text}\n`), pieces), true, text)
@@ -42,20 +56,22 @@ test('only the agent\'s own variables that name a secret count as its login', ()
 
 test('a login has run out only when its own date says so', () => {
   const at = exp => ({ tokens: { access_token: jwt({ exp }, 's'), refresh_token: '' } })
-  assert.equal(loginHasRunOut(at(100), 100_000), true)
-  assert.equal(loginHasRunOut(at(101), 100_000), false)
+  // Codex renews in the last five minutes, which a helper cannot.
+  assert.equal(loginHasRunOut(at(1300), 1_000_000), true)
+  assert.equal(loginHasRunOut(at(1301), 1_000_000), false)
   for (const login of [null, {}, { tokens: { refresh_token: '' } }, { tokens: { access_token: 'opaque', refresh_token: '' } }, at('x')]) assert.equal(loginHasRunOut(login), false)
 })
 
 test('a missing login is none, and a link, a second name, a folder or a file too large is refused', t => {
   const root = mkdtempSync(join(tmpdir(), 'vajra-helper-login-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  writeFileSync(join(root, 'login'), '{"auth_mode":"x"}')
-  assert.deepEqual(readLogin(join(root, 'login')), { auth_mode: 'x' })
+  writeFileSync(join(root, 'login'), '{"OPENAI_API_KEY":"x"}')
+  assert.deepEqual(readLogin(join(root, 'login')), { OPENAI_API_KEY: 'x' })
+  writeFileSync(join(root, 'bytes'), Buffer.concat([Buffer.from('{"OPENAI_API_KEY":"'), Buffer.from([0xff]), Buffer.from('"}')]))
   assert.equal(readLogin(join(root, 'missing')), null)
   symlinkSync('login', join(root, 'link'))
   mkdirSync(join(root, 'folder'))
   writeFileSync(join(root, 'large'), `{"auth_mode":"${'x'.repeat(1024 * 1024)}"}`)
   writeFileSync(join(root, 'one'), '{}'); linkSync(join(root, 'one'), join(root, 'second'))
-  for (const [name, why] of [['link', /symbolic link/], ['folder', /regular file/], ['large', /too large/], ['second', /second name/]]) assert.throws(() => readLogin(join(root, name)), why, name)
+  for (const [name, why] of [['bytes', /not text/], ['link', /symbolic link/], ['folder', /regular file/], ['large', /too large/], ['second', /second name/]]) assert.throws(() => readLogin(join(root, name)), why, name)
 })

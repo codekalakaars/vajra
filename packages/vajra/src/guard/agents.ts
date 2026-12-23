@@ -165,7 +165,8 @@ export const AGENTS: readonly AgentProfile[] = [
     helperSettings: e => ({
       home: codexHome(e),
       login: 'auth.json',
-      files: ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md', '.env'],
+      // Without .env, which is there to hold keys.
+      files: ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
       existingFile: name => name.endsWith('.config.toml'),
       directories: ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
       serviceDirs: CODEX_SERVICE_DIRS,

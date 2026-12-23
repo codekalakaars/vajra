@@ -171,6 +171,11 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         }
       }
       const secrets = settings === undefined ? [] : secretPieces([...loginSecrets(login), ...environmentSecrets(places.env, profile?.env ?? [])])
+      const givesAway = (where: string, data: string | Buffer | null): boolean => {
+        if (data === null || !holdsSecret(data, secrets)) return false
+        options.tell(id, `the helper's ${where} holds part of your ${request.agent} login, so nothing was handed on. If you did not expect that, sign out of ${request.agent} and in again`)
+        return true
+      }
       if (loginHasRunOut(login)) return { kind: 'not-started', message: RENEW_LOGIN }
       const dir = join(options.root, id)
       const work = join(dir, 'work')
@@ -189,11 +194,6 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
           'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
         ], request.minutes * (options.minuteMs ?? 60_000), login)
-        const givesAway = (where: string, data: string | Buffer | null): boolean => {
-          if (data === null || !holdsSecret(data, secrets)) return false
-          options.tell(id, `the helper's ${where} holds part of your ${request.agent} login, so nothing was handed on. If you did not expect that, sign out of ${request.agent} and in again`)
-          return true
-        }
         // Checked before it is recorded: the hosts told to the main agent come from here too.
         if (givesAway('messages', ran.stderr)) return UNSAFE_RESULT
         if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())
@@ -221,7 +221,10 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         options.finished?.(id, { patchFile, changes })
         return { kind: 'ok', message: `${changes.length === 0 ? 'the helper finished and changed nothing' : `the helper finished and changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'}`}${network}` }
       } catch (error) {
-        options.tell(id, safe(error instanceof Error ? error.message : String(error)))
+        const why = error instanceof Error ? error.message : String(error)
+        // It can name a file the helper made.
+        if (givesAway('files', why)) return UNSAFE_RESULT
+        options.tell(id, safe(why))
         if (error instanceof ResultRefused) return UNSAFE_RESULT
         // A path of the request that is not in the commit: the agent named it, so it may hear about it.
         if (error instanceof DelegateError && cache === null) return { kind: 'not-started', message: safe(error.message).slice(0, 1000) }
