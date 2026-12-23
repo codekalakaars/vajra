@@ -1,6 +1,16 @@
 ---
 import Mark from './Mark.astro'
 import Wordmark from './Wordmark.astro'
+
+// The one list of links: the row on wide screens and the menu on narrow ones.
+const links = [
+  { href: '/docs/overview', label: 'Docs' },
+  { href: '/docs/quickstart', label: 'Quickstart' },
+  { href: '/download', label: 'Download' },
+  { href: '/changelog', label: 'Changelog' },
+  { href: 'https://github.com/codekalakaars/vajra', label: 'GitHub', target: '_blank', rel: 'noopener noreferrer' },
+]
+const path = Astro.url.pathname.replace(/\.html$/, '').replace(/\/+$/, '')
 ---
 
 <header class="site-header">
@@ -11,15 +21,41 @@ import Wordmark from './Wordmark.astro'
     </a>
     <nav class="site-nav" aria-label="Primary">
       <ul>
-        <li><a href="/docs/overview">Docs</a></li>
-        <li class="hide-narrow"><a href="/docs/quickstart">Quickstart</a></li>
-        <li><a href="/download">Download</a></li>
-        <li class="hide-medium"><a href="/changelog">Changelog</a></li>
-        <li><a target="_blank" rel="noopener noreferrer" href="https://github.com/codekalakaars/vajra">GitHub</a></li>
+        {links.map(({ label, ...link }) => <li><a {...link}>{label}</a></li>)}
       </ul>
     </nav>
+    {/* A details element, so the menu opens without JavaScript. */}
+    <details class="site-menu">
+      <summary aria-label="Menu"><span class="menu-icon" aria-hidden="true"></span></summary>
+      <nav aria-label="Primary">
+        <ul class="wrap">
+          {links.map(({ label, ...link }) => (
+            <li><a {...link} aria-current={link.href === path ? 'page' : undefined}>{label}</a></li>
+          ))}
+        </ul>
+      </nav>
+    </details>
   </div>
 </header>
+
+<script>
+  // Extras only: Escape, a tap outside, or tabbing past the last link closes the menu.
+  const menu = document.querySelector<HTMLDetailsElement>('.site-menu')
+  if (menu) {
+    const closeIfOutside = (event: Event) => {
+      if (!menu.contains(event.target as Node)) menu.open = false
+    }
+    document.addEventListener('click', closeIfOutside)
+    document.addEventListener('focusin', closeIfOutside)
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return
+      menu.open = false
+      menu.querySelector('summary')?.focus()
+    })
+    // Going back can restore the page as it was left, with the menu open.
+    window.addEventListener('pagehide', () => { menu.open = false })
+  }
+</script>
 
 <style>
   .site-header {
@@ -81,31 +117,98 @@ import Wordmark from './Wordmark.astro'
     color: var(--ink);
   }
 
-  /* No hamburger: Changelog goes first (the footer has it), then Quickstart. */
-  @media (max-width: 48rem) {
-    .hide-medium {
-      display: none;
-    }
+  .site-menu {
+    display: none;
   }
-  @media (max-width: 40rem) {
-    .hide-narrow {
+
+  @media (max-width: 48rem) {
+    .site-nav {
       display: none;
     }
-    .header-inner {
-      gap: 0.75rem;
+    .site-menu {
+      display: block;
     }
-    .brand {
-      gap: 0.6rem;
+    .site-menu summary {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      min-width: 2.75rem;
+      min-height: 2.75rem;
+      cursor: pointer;
+      list-style: none;
     }
-    .brand :global(.brand-word) {
-      width: 4.5rem;
+    .site-menu summary::-webkit-details-marker {
+      display: none;
     }
-    .site-nav ul {
-      gap: 0;
+    /* Two lines that cross when the menu is open. */
+    .menu-icon {
+      position: relative;
+      width: 1.25rem;
+      height: 1.25rem;
     }
-    .site-nav a {
-      padding-inline: 0.4rem;
-      letter-spacing: 0.04em;
+    .menu-icon::before,
+    .menu-icon::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: calc(50% - 0.5px);
+      width: 100%;
+      height: 1px;
+      background: var(--ink);
+      transition: transform 0.2s var(--ease);
+    }
+    .menu-icon::before {
+      transform: translateY(-0.2rem);
+    }
+    .menu-icon::after {
+      transform: translateY(0.2rem);
+    }
+    .site-menu[open] .menu-icon::before {
+      transform: rotate(45deg);
+    }
+    .site-menu[open] .menu-icon::after {
+      transform: rotate(-45deg);
+    }
+    /* Full width below the header; scrolls by itself on a short screen. */
+    .site-menu nav {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      max-height: calc(100vh - 5rem);
+      max-height: calc(100dvh - 5rem);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      background: var(--bg);
+      border-block: 1px solid var(--line-strong);
+    }
+    .site-menu li + li {
+      border-top: 1px solid var(--line);
+    }
+    .site-menu a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 3.5rem;
+      font-size: var(--step-1);
+      color: var(--ink-2);
+      text-decoration: none;
+    }
+    .site-menu a:hover,
+    .site-menu a[aria-current] {
+      color: var(--ink);
+    }
+    .site-menu a:focus-visible {
+      outline-offset: -2px;
+    }
+    /* The logo's diamond marks the current page, as in the docs sidebar. */
+    .site-menu a[aria-current]::after {
+      content: '';
+      width: 0.45rem;
+      height: 0.45rem;
+      margin-right: 0.4rem;
+      background: var(--ink);
+      transform: rotate(45deg);
     }
   }
 </style>
