@@ -25,7 +25,7 @@ export interface AgentProfile {
 
 export interface HelperSettings {
   home: string
-  // Which of `files` is the login: a helper gets a copy without what renews it (delegate/login.ts).
+  // Not one of `files`: whoever starts the helper reads it once and passes on a copy without what renews it (delegate/login.ts).
   login: string
   files: readonly string[]
   existingFile: (name: string) => boolean
@@ -165,7 +165,7 @@ export const AGENTS: readonly AgentProfile[] = [
     helperSettings: e => ({
       home: codexHome(e),
       login: 'auth.json',
-      files: ['auth.json', 'config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md', '.env'],
+      files: ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md', '.env'],
       existingFile: name => name.endsWith('.config.toml'),
       directories: ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
       serviceDirs: CODEX_SERVICE_DIRS,

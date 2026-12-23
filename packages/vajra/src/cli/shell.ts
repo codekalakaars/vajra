@@ -82,6 +82,7 @@ export interface SessionRunOptions {
   noConfigGrants?: boolean
   keepOut?: string[]
   lockAgentSettings?: boolean
+  agentLogin?: string
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
   gitMode?: 'commit'
@@ -376,6 +377,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
         ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
+        ...(options.agentLogin !== undefined ? { agentLogin: options.agentLogin } : {}),
         ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
         ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
         ...(options.delegation !== undefined ? { delegateDir: options.delegation.dir } : {}),

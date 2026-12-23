@@ -4,7 +4,7 @@ import { parseCount, parseSize } from '../session/guardrails.js'
 import { parseLoopbackEndpoint, parsePort, type LoopbackEndpoint } from '../network/forward.js'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readFileSync, statSync } from 'node:fs'
+import { closeSync, readFileSync, statSync } from 'node:fs'
 import type { SessionGrants } from '../session/permissions-db.js'
 import { parseSessionName } from '../activity/name.js'
 import { AGENTS, resolveAgents, type AgentName } from '../guard/agents.js'
@@ -93,6 +93,7 @@ export interface CliSessionOptions {
   stopWithParent?: boolean
   configGrants?: boolean
   lockAgentSettings?: boolean
+  agentLoginFd?: string
   keepOut?: string[]
   publish?: number[]
   maxProcesses?: number
@@ -111,6 +112,19 @@ export interface CliSessionOptions {
 }
 
 const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
+
+// Read and closed at once, so that nothing the session starts inherits it.
+function readInheritedText(value: string): string {
+  const fd = /^\d{1,4}$/.test(value) ? Number(value) : 0
+  if (fd < 3) throw new InvalidArgumentError('expected the number of an open file, 3 or higher')
+  try {
+    return readFileSync(fd, 'utf-8')
+  } catch {
+    throw new InvalidArgumentError('that open file cannot be read')
+  } finally {
+    try { closeSync(fd) } catch { /* it was not open */ }
+  }
+}
 
 export function addSessionOptions<T extends Command>(command: T): T {
   return command
@@ -174,6 +188,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--delegate <file>', 'Let Claude hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`). The file is read once, and must be outside the project')
     .addOption(new Option('--no-config-grants', 'Leave out the folders granted in the user configuration (Vajra starts a helper this way)').hideHelp())
     .addOption(new Option('--lock-agent-settings', 'Lock the agent settings (Vajra starts a helper this way)').hideHelp())
+    .addOption(new Option('--agent-login-fd <number>', 'Read the login for the locked agent from this open file (Vajra starts a helper this way)').hideHelp().argParser(readInheritedText))
     .addOption(new Option('--keep-out <path>', 'Refuse to start if the session could reach this folder; repeatable (Vajra starts a helper this way)').hideHelp().argParser((value: string, before: string[] | undefined) => [...(before ?? []), value]))
     .option('--no-clipboard-images', 'Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra-paste for other agents)')
     .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
@@ -245,6 +260,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.configGrants === false ? { noConfigGrants: true } : {}),
     ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
+    ...(options.agentLoginFd !== undefined ? { agentLogin: options.agentLoginFd } : {}),
     ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),

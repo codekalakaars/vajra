@@ -16,7 +16,7 @@ import { detectEcosystemPresets, detectProject, type InitProposal } from './init
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
 import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes, type HelperSettings } from '../guard/agents.js'
-import { readLoginFd } from '../delegate/login.js'
+import { helperLogin } from '../delegate/login.js'
 import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from '../guard/opencode-args.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
@@ -120,6 +120,8 @@ export interface SessionLaunchOptions {
   // Folders this session must not reach, checked against everything mounted for it.
   keepOut?: readonly string[]
   lockAgentSettings?: boolean
+  // The login a helper gets, already read by whoever starts it. The session never reads the user's own file.
+  agentLogin?: string
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
   sessionPolicyOrigin?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
@@ -591,7 +593,7 @@ interface HelperSettingsMount {
   entries: { fd: number; path: string }[]
 }
 
-function prepareHelperSettings(spec: HelperSettings, temp: string, index: number, fds: number[]): HelperSettingsMount {
+function prepareHelperSettings(spec: HelperSettings, temp: string, index: number, fds: number[], agentLogin: string | undefined): HelperSettingsMount {
   const host = realPathAnywhere(spec.home)
   const source = join(temp, `agent-home-${index}`)
   mkdirSync(source, { mode: 0o700 })
@@ -599,6 +601,15 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
   for (const name of spec.serviceDirs) mkdirSync(join(source, name), { mode: 0o700 })
   const entries: HelperSettingsMount['entries'] = []
   const result = { host, source, entries }
+  if (agentLogin !== undefined) {
+    // Beside the helper's home, where nothing in the session can reach it but through this mount.
+    const copy = join(temp, `agent-login-${index}`)
+    writeFileSync(copy, JSON.stringify(helperLogin(agentLogin)), { flag: 'wx', mode: 0o600 })
+    const fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW)
+    fds.push(fd)
+    writeFileSync(join(source, spec.login), '', { flag: 'wx', mode: 0o600 })
+    entries.push({ path: join(host, spec.login), fd })
+  }
   let homeFd: number
   try {
     homeFd = openSync(host, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY)
@@ -622,21 +633,10 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
       }
       // A second name could be of a file the helper must not read, such as a saved conversation.
       if (!directory && info.nlink > 1) throw new Error(`vajra: agent settings path ${path} has a second name (a hard link). Replace it with a copy`)
-      let fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
+      const fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
       fds.push(fd)
       const opened = fstatSync(fd)
       if (opened.dev !== info.dev || opened.ino !== info.ino) throw new Error(`vajra: agent settings path ${path} changed while opening it`)
-      if (name === spec.login) {
-        const login = readLoginFd(fd)
-        if (login === null) throw new Error(`vajra: ${path} is not a login file Vajra can read; refusing to start`)
-        // Beside the helper's home, where nothing in the session can reach it but through this mount.
-        const copy = join(temp, `agent-login-${index}`)
-        writeFileSync(copy, JSON.stringify(login), { flag: 'wx', mode: 0o600 })
-        // In the original's place: each entry is passed on by its position in this list.
-        closeSync(fds.pop() as number)
-        fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW)
-        fds.push(fd)
-      }
       const placeholder = join(source, name)
       if (directory) mkdirSync(placeholder, { mode: 0o700 })
       else writeFileSync(placeholder, '', { flag: 'wx', mode: 0o600 })
@@ -832,7 +832,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       if (helperHome === '/' || overlaps(projectRoot, helperHome) || helperHome === home || isUnder(helperHome, home) || overlaps(helperHome, tmpSource)) {
         throw new Error(`vajra: cannot mount a temporary agent home at ${helperHome}; refusing to start`)
       }
-      const mount = prepareHelperSettings(spec, tmpSource, index, settingsFds)
+      const mount = prepareHelperSettings(spec, tmpSource, index, settingsFds, options.agentLogin)
       helperHomes.push(mount)
       grantPolicy.readWrite = [...grantPolicy.readWrite.filter(path => !overlaps(path, mount.host)), mount.host]
       grantPolicy.readExecute = [...grantPolicy.readExecute.filter(path => path !== mount.host && !isUnder(mount.host, path)), ...mount.entries.map(entry => entry.path)]
