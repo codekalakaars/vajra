@@ -26,7 +26,7 @@ const path = Astro.url.pathname.replace(/\.html$/, '').replace(/\/+$/, '')
     </nav>
     {/* A details element, so the menu opens without JavaScript. */}
     <details class="site-menu">
-      <summary>Menu<span class="menu-icon" aria-hidden="true"></span></summary>
+      <summary aria-label="Menu"><span class="menu-icon" aria-hidden="true"></span></summary>
       <nav aria-label="Primary">
         <ul class="wrap">
           {links.map(({ label, ...link }) => (
@@ -131,13 +131,9 @@ const path = Astro.url.pathname.replace(/\.html$/, '').replace(/\/+$/, '')
     .site-menu summary {
       display: flex;
       align-items: center;
-      gap: 0.75rem;
+      justify-content: flex-end;
+      min-width: 2.75rem;
       min-height: 2.75rem;
-      padding-left: 0.75rem;
-      font-family: var(--font-mono);
-      font-size: var(--step--1);
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
       cursor: pointer;
       list-style: none;
     }
