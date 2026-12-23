@@ -25,6 +25,8 @@ export interface AgentProfile {
 
 export interface HelperSettings {
   home: string
+  // Which of `files` is the login: a helper gets a copy without what renews it (delegate/login.ts).
+  login: string
   files: readonly string[]
   existingFile: (name: string) => boolean
   directories: readonly string[]
@@ -162,6 +164,7 @@ export const AGENTS: readonly AgentProfile[] = [
     helperLoginHosts: ['auth.openai.com:443'],
     helperSettings: e => ({
       home: codexHome(e),
+      login: 'auth.json',
       files: ['auth.json', 'config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md', '.env'],
       existingFile: name => name.endsWith('.config.toml'),
       directories: ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],

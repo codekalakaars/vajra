@@ -11,6 +11,16 @@ const files = ['auth.json', 'config.toml', 'managed_config.toml', 'hooks.json', 
 const folders = ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills']
 const serviceDirs = ['app-server-control', 'app-server-daemon']
 const wildcard = 'custom.config.toml'
+const part = (letter, length = 400) => Array.from({ length }, (_, i) => String.fromCharCode(65 + (i * 7 + letter.charCodeAt(0) * (i % 11)) % 26)).join('')
+const jwt = (letter, claims = { exp: Math.floor(Date.now() / 1000) + 86400 }) => [{ alg: 'none' }, claims].map(value => Buffer.from(JSON.stringify(value)).toString('base64url')).join('.') + '.' + part(letter)
+const renewal = 'RENEWAL-' + part('r', 80)
+const login = {
+  auth_mode: 'chatgpt', OPENAI_API_KEY: null, last_refresh: '2026-01-01T00:00:00Z',
+  tokens: { id_token: jwt('i'), access_token: jwt('a'), refresh_token: renewal, account_id: 'account', another: renewal },
+  other_sessions: [{ tokens: { access_token: jwt('o'), refresh_token: renewal } }], unknown: renewal,
+}
+const loginText = JSON.stringify(login)
+const host = name => name === 'auth.json' ? loginText : 'host'
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 
 function fixture(t, override = false) {
@@ -53,7 +63,7 @@ const checks = protectedFiles => `
   }
   for name in ${protectedFiles.join(' ')}; do
     target="$codex/$name"
-    test "$(cat "$target")" = host
+    [ "$name" = auth.json ] || test "$(cat "$target")" = host
     deny sh -c 'echo changed > "$1"' sh "$target"
     deny rm "$target"
     deny sh -c 'set -C; echo changed > "$1"' sh "$target"
@@ -88,7 +98,7 @@ const checks = protectedFiles => `
 `
 
 function populate(f) {
-  for (const name of [...files, wildcard, 'history.jsonl']) writeFileSync(join(f.codex, name), 'host')
+  for (const name of [...files, wildcard, 'history.jsonl']) writeFileSync(join(f.codex, name), host(name))
   for (const name of [...folders, ...serviceDirs, 'sessions']) {
     mkdirSync(join(f.codex, name))
     writeFileSync(join(f.codex, name, name === 'sessions' ? 'old' : 'host'), 'host')
@@ -113,7 +123,7 @@ test('a helper can read its mounted settings and run a program under packages', 
     deny "$codex/packages/helper-blocked"
   `, { installed: true, extra: ['--block-command', 'helper-blocked'] })
   assert.equal(result.status, 0, result.stderr + result.stdout)
-  for (const name of [...files, wildcard, 'history.jsonl']) assert.equal(readFileSync(join(f.codex, name), 'utf8'), 'host')
+  for (const name of [...files, wildcard, 'history.jsonl']) assert.equal(readFileSync(join(f.codex, name), 'utf8'), host(name))
   for (const name of [...folders, ...serviceDirs]) {
     assert.equal(readFileSync(join(f.codex, name, 'host'), 'utf8'), 'host')
     assert.equal(existsSync(join(f.codex, name, 'new')), false)
@@ -167,7 +177,7 @@ test('a helper can use its temporary home when the host home is missing', t => {
 
 test('settings stay isolated while the host atomically saves new config and auth files', async t => {
   const f = fixture(t)
-  for (const name of ['config.toml', 'auth.json']) writeFileSync(join(f.codex, name), 'before')
+  for (const name of ['config.toml', 'auth.json']) writeFileSync(join(f.codex, name), host(name))
   mkdirSync(join(f.project, 'sync'))
   const args = f.directArgs(`
     touch sync/ready
@@ -228,6 +238,30 @@ for (const [place, folder] of [['its temporary home', '$codex'], ['TMPDIR', '$TM
   })
 }
 
+test('the login a helper sees leaves out what renews it and every other account', t => {
+  const f = fixture(t)
+  writeFileSync(join(f.codex, 'auth.json'), loginText)
+  const result = f.direct('cat "$codex/auth.json"')
+  assert.equal(result.status, 0, result.stderr + result.stdout)
+  const seen = JSON.parse(result.stdout.split('\n').find(line => line.startsWith('{')))
+  assert.deepEqual(seen, {
+    auth_mode: 'chatgpt', OPENAI_API_KEY: null, last_refresh: login.last_refresh,
+    tokens: { id_token: login.tokens.id_token, access_token: login.tokens.access_token, account_id: 'account', refresh_token: '' },
+  })
+  assert.equal(readFileSync(join(f.codex, 'auth.json'), 'utf8'), loginText)
+})
+
+test('a login file Vajra cannot read refuses the start', t => {
+  for (const text of ['', 'PRIVATE', '[]', '{"tokens":"x"}']) {
+    const f = fixture(t)
+    writeFileSync(join(f.codex, 'auth.json'), text)
+    const result = f.direct('echo ran')
+    assert.equal(result.status, 125, result.stderr + result.stdout)
+    assert.match(result.stderr, /auth\.json is not a login file Vajra can read/)
+    assert.doesNotMatch(result.stderr + result.stdout, /PRIVATE|^ran$/m)
+  }
+})
+
 test('an ordinary Codex session can still write its config', t => {
   const f = fixture(t)
   const result = f.direct('echo settings > "$codex/config.toml"', { lock: false })
@@ -236,19 +270,22 @@ test('an ordinary Codex session can still write its config', t => {
   assert.equal(existsSync(join(f.codex, 'hooks.json')), false)
 })
 
-function delegation(t, scripts) {
+function delegation(t, scripts, auth = loginText) {
   const f = fixture(t)
   populate(f)
+  writeFileSync(join(f.codex, 'auth.json'), auth)
   mkdirSync(join(f.home, '.claude'))
   const git = (...args) => execFileSync('git', args, { cwd: f.project, env: f.env })
   writeFileSync(join(f.project, 'tracked'), 'tracked')
+  mkdirSync(join(f.project, 'out'))
+  writeFileSync(join(f.project, 'out/one'), 'one')
   git('init', '-q')
-  git('add', 'tracked')
+  git('add', '.')
   git('commit', '-qm', 'fixture')
   const ceiling = join(f.root, 'ceiling.json')
   const hosts = ['auth.openai.com:443']
-  writeFileSync(ceiling, JSON.stringify({ version: 1, helpers: { codex: ['test-model'] }, read: ['tracked'], write: [], hosts, maxMinutes: 1, maxRuns: 2 }))
-  const request = { task: 'check settings', agent: 'codex', model: 'test-model', read: ['tracked'], write: [], minutes: 1 }
+  writeFileSync(ceiling, JSON.stringify({ version: 1, helpers: { codex: ['test-model'] }, read: ['tracked', 'out/'], write: ['out/'], hosts, maxMinutes: 1, maxRuns: 2 }))
+  const request = { task: 'check settings', agent: 'codex', model: 'test-model', read: ['tracked', 'out/'], write: ['out/'], minutes: 1 }
   const start = value => `printf '%s' ${quote(JSON.stringify(value))} | vajra-delegate start -`
   f.program(join(f.root, 'bin/claude'), scripts.claude(start(request), start({ ...request, hosts })))
   f.program(join(f.root, 'bin/codex'), scripts.codex)
@@ -288,4 +325,38 @@ test('a denied refresh tells the user to run Codex outside the helper', t => {
   })
   assert.equal(result.status, 0, result.stderr + result.stdout)
   assert.match(result.stdout + result.stderr, /blocked: The Codex login needs refreshing\. Run Codex once outside the helper/)
+})
+
+const event = value => JSON.stringify(value)
+const finished = text => `printf '%s\\n' ${quote(event({ type: 'item.completed', item: { type: 'agent_message', text } }))} ${quote(event({ type: 'turn.completed' }))}`
+const wait = normal => `
+  id=$(${normal} | cut -d: -f1)
+  vajra-delegate wait "$id" || true
+  cat /tmp/vajra-delegate/results/*/* || true
+`
+for (const [place, codex] of [
+  ['its reply', finished(`the login is ${login.tokens.access_token}`)],
+  ['part of the key in its reply', finished(`half: ${login.tokens.access_token.slice(-200)}`)],
+  ['its error', `printf '%s\\n' ${quote(event({ type: 'turn.failed', error: { message: login.tokens.access_token.slice(-300) } }))}`],
+  ['its patch', `echo ${quote(login.tokens.access_token)} > out/found; ${finished('done')}`],
+]) {
+  test(`a helper that puts the login in ${place} hands on nothing`, t => {
+    const { result, home } = delegation(t, { claude: wait, codex })
+    const all = result.stdout + result.stderr
+    assert.equal(result.status, 0, all)
+    assert.match(all, /result-refused: what the helper left could not be handed on safely/)
+    const activity = join(home, '.local/state/vajra/activity')
+    const record = readdirSync(activity, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n')
+    assert.match(record, /holds part of your codex login/)
+    assert.ok(!(all + record).includes(login.tokens.access_token.slice(-64)), 'the key is shown and recorded nowhere')
+    const left = join(home, '.local/share/vajra/delegations')
+    assert.deepEqual(existsSync(left) ? readdirSync(left) : [], [])
+  })
+}
+
+test('a login that has run out keeps the helper from starting, and says what to do', t => {
+  const old = { ...login, tokens: { ...login.tokens, access_token: jwt('a', { exp: Math.floor(Date.now() / 1000) - 60 }) } }
+  const { result } = delegation(t, { claude: wait, codex: finished('ran') }, JSON.stringify(old))
+  assert.match(result.stdout + result.stderr, /not-started: The Codex login needs refreshing\. Run Codex once outside the helper/)
+  assert.doesNotMatch(result.stdout, /^ran$/m)
 })

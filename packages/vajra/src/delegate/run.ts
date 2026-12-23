@@ -11,6 +11,7 @@ import { HELPER_ADAPTERS } from './adapters.js'
 import { existingRealPath } from './broker.js'
 import { DelegateError, type DelegateRequest } from './ceiling.js'
 import { makeCopy } from './copy.js'
+import { holdsLogin, loginHasRunOut, loginPieces, readLogin } from './login.js'
 import type { Helper, Outcome } from './desk.js'
 import { ResultRefused, collectResult, type Change } from './result.js'
 
@@ -19,8 +20,11 @@ import { ResultRefused, collectResult, type Change } from './result.js'
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 const KEPT_ERRORS = 64 * 1024
 const MAX_HOSTS_TOLD = 10
+const RENEW_LOGIN = 'The Codex login needs refreshing. Run Codex once outside the helper, then try again.'
 const KILL_AFTER_MS = 15_000
 const DRAIN_MS = 10_000
+
+const UNSAFE_RESULT: Outcome = { kind: 'result-refused', message: 'what the helper left could not be handed on safely; the user can see why in Vajra' }
 
 export interface RunnerOptions {
   project: string
@@ -145,6 +149,10 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         options.tell(id, `${clash.path} belongs to ${request.agent} and is inside ${clash.folder === options.project ? 'the project, where a helper must not reach' : `${clash.folder}, which it must not reach`}; move it somewhere else`)
         return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
       }
+      const settings = AGENTS.find(agent => agent.name === request.agent)?.helperSettings?.(places)
+      const currentLogin = () => settings === undefined ? null : readLogin(join(settings.home, settings.login))
+      const login = currentLogin()
+      if (loginHasRunOut(login)) return { kind: 'not-started', message: RENEW_LOGIN }
       const dir = join(options.root, id)
       const work = join(dir, 'work')
       let cache: string | null = null
@@ -170,15 +178,24 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         if (ran.code === 125 || ran.code === 127 || ran.code === null) return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
         if (ran.cut) return { kind: 'limit', message: `the helper printed more than ${MAX_OUTPUT_BYTES / 1024 / 1024} MiB, so whether it finished is not known` }
         const reply = adapter.reply(ran.stdout)
+        // Read again: the user's own agent may have renewed it between the first read and the helper's start.
+        const pieces = [...loginPieces(login), ...loginPieces(currentLogin())]
+        const givesAway = (where: string, data: string | Buffer | null): boolean => {
+          if (data === null || !holdsLogin(data, pieces)) return false
+          options.tell(id, `the helper's ${where} holds part of your ${request.agent} login, so nothing was handed on. If you did not expect that, sign out of ${request.agent} and in again`)
+          return true
+        }
+        if (givesAway('reply', reply.text) || givesAway('error', reply.error)) return UNSAFE_RESULT
         const refused = refusedHosts(ran.stderr, Infinity)
         if ((ran.code !== 0 || reply.error !== null) && loginHosts.some(host => refused.includes(host))) {
-          return { kind: 'blocked', message: 'The Codex login needs refreshing. Run Codex once outside the helper, then try again.' }
+          return { kind: 'blocked', message: RENEW_LOGIN }
         }
         const network = refused.length === 0 ? '' : `; the network refused it ${refused.slice(0, MAX_HOSTS_TOLD).join(', ')}`
         if (ran.code !== 0 || reply.error !== null) return { kind: refused.length === 0 ? 'agent-failed' : 'blocked', message: `${reply.error ?? `${request.agent} ended with exit code ${ran.code}`}${network}` }
         if (!ran.clean) return { kind: 'agent-failed', message: 'the helper\'s session did not end cleanly, so its files were not read' }
         rmSync(taskFile, { force: true })
         const { patch, changes } = await collectResult(copy, { write: request.write, hide: options.hide })
+        if (givesAway('patch', patch)) return UNSAFE_RESULT
         const patchFile = join(dir, 'changes.patch')
         writeFileSync(patchFile, patch, { mode: 0o600, flag: 'wx' })
         options.publish(id, { summary: reply.text ?? '(the helper gave no closing message)', patch })
@@ -186,7 +203,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         return { kind: 'ok', message: `${changes.length === 0 ? 'the helper finished and changed nothing' : `the helper finished and changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'}`}${network}` }
       } catch (error) {
         options.tell(id, safe(error instanceof Error ? error.message : String(error)))
-        if (error instanceof ResultRefused) return { kind: 'result-refused', message: 'what the helper left could not be handed on safely; the user can see why in Vajra' }
+        if (error instanceof ResultRefused) return UNSAFE_RESULT
         // A path of the request that is not in the commit: the agent named it, so it may hear about it.
         if (error instanceof DelegateError && cache === null) return { kind: 'not-started', message: safe(error.message).slice(0, 1000) }
         return { kind: 'not-started', message: 'the helper could not be run; the user can see why in Vajra' }

@@ -16,6 +16,7 @@ import { detectEcosystemPresets, detectProject, type InitProposal } from './init
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
 import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes, type HelperSettings } from '../guard/agents.js'
+import { readLoginFd } from '../delegate/login.js'
 import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from '../guard/opencode-args.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
@@ -621,10 +622,21 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
       }
       // A second name could be of a file the helper must not read, such as a saved conversation.
       if (!directory && info.nlink > 1) throw new Error(`vajra: agent settings path ${path} has a second name (a hard link). Replace it with a copy`)
-      const fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
+      let fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
       fds.push(fd)
       const opened = fstatSync(fd)
       if (opened.dev !== info.dev || opened.ino !== info.ino) throw new Error(`vajra: agent settings path ${path} changed while opening it`)
+      if (name === spec.login) {
+        const login = readLoginFd(fd)
+        if (login === null) throw new Error(`vajra: ${path} is not a login file Vajra can read; refusing to start`)
+        // Beside the helper's home, where nothing in the session can reach it but through this mount.
+        const copy = join(temp, `agent-login-${index}`)
+        writeFileSync(copy, JSON.stringify(login), { flag: 'wx', mode: 0o600 })
+        // In the original's place: each entry is passed on by its position in this list.
+        closeSync(fds.pop() as number)
+        fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW)
+        fds.push(fd)
+      }
       const placeholder = join(source, name)
       if (directory) mkdirSync(placeholder, { mode: 0o700 })
       else writeFileSync(placeholder, '', { flag: 'wx', mode: 0o600 })
@@ -1200,6 +1212,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const pinnedSettings = helperHomes.flatMap(mount => mount.entries).map((entry, index) => ({ ...entry, number: index + 4 }))
   let args: string[]
   try {
+    if (pinnedSettings.some(({ fd }, index) => fd !== settingsFds[index]) || pinnedSettings.length !== settingsFds.length) throw new Error('vajra: the agent settings to mount do not match the files that were checked; refusing to start')
     args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, privateServiceMounts, lockedSettings: pinnedSettings.map(({ path, number }) => ({ path, fd: number })), workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
     refuseReach(options.keepOut ?? [], args, pinnedSettings, helperHomes.map(mount => mount.host))
   } catch (error) {

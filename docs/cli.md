@@ -784,8 +784,11 @@ Replace `your-codex-model` with a model available to your Codex installation.
   and plugins are there read-only, your saved conversations are not, and what it
   saves there is removed at the end. It is not started if one of those files or
   folders is a symbolic link, or a file has a second name (a hard link).
-- A Codex helper cannot renew your login. If the login has run out, the helper
-  fails and says so: run Codex once yourself, then try again.
+- A Codex helper gets a copy of your login without the key that renews it. If the
+  login has run out, the helper does not start and says so: run Codex once
+  yourself, then try again.
+- A result that contains your Codex login is refused. This finds a plain copy, not
+  one that was disguised, so give helpers only work you trust them with.
 - A Codex helper needs `bubblewrap` 0.10, or an older one with your distribution's
   2024 security update. With any other, the helper does not start.
 - **What a helper reads can come back to Claude**, including the helper's own

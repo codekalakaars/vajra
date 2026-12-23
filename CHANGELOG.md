@@ -10,7 +10,9 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Codex can be a helper (experimental).** `vajra --delegate <file> claude` can
   now hand a task to Codex as well as OpenCode. It gets your Codex login and
-  settings read-only in a temporary Codex home, and not your saved conversations.
+  settings read-only in a temporary Codex home, without the key that renews the
+  login and without your saved conversations. A result that holds the login is
+  refused.
   Codex's own sandbox is off there, because it cannot start inside Vajra's.
 
 ### Documentation
