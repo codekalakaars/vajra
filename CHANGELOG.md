@@ -6,6 +6,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Codex can be a helper (experimental).** `vajra --delegate <file> claude` can
+  now hand a task to Codex as well as OpenCode.
+
 ### Security
 
 - **More Git setups are protected.** In four uncommon setups, a command could
@@ -51,8 +56,7 @@ behave differently:
 ### Added
 
 - **Helpers (experimental).** `vajra --delegate <file> claude` lets Claude hand a
-  task to OpenCode or Codex in a sandbox of its own, within limits you write in
-  the file.
+  task to OpenCode in a sandbox of its own, within limits you write in the file.
   A request beyond them waits for your answer in the dashboard. The helper works
   on a copy of the last commit, and you apply its patch yourself. What a helper
   reads, its own login included, can come back to Claude.
