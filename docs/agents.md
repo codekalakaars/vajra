@@ -38,7 +38,16 @@ later. See [cli.md](cli.md).
 - Only existing folders are granted. A relative override is ignored, with a
   warning.
 - OpenCode cannot edit its own settings or add plugins; Claude cannot rewrite its
-  install. Codex also runs its own sandbox inside this one.
+  install.
+- Codex's own command sandbox cannot start inside Vajra (seen with Codex
+  0.180.0): it needs namespaces, which Vajra refuses, so the commands Codex runs
+  fail. Turn it off with `vajra codex --sandbox danger-full-access`. Despite the
+  name, Vajra's limits on files, network and commands still apply; what you lose
+  is Codex's own second layer. Do not use that option outside Vajra. Vajra leaves
+  it out of the resume command it prints, so type it again when you resume.
+- Codex as a [helper](cli.md#handing-a-task-to-a-helper) is different: its own
+  sandbox is already off, and its Codex home is a temporary folder with your login
+  and settings read-only.
 - Codex's `app-server-control` and `app-server-daemon` directories are mounted
   empty in each session, so host service files stay outside and session files
   written there are temporary. Ordinary login, settings, history and session

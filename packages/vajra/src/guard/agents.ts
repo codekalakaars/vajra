@@ -169,7 +169,7 @@ export const AGENTS: readonly AgentProfile[] = [
     }),
     read: () => [],
     env: ['OPENAI_*', 'CODEX_*'],
-    note: 'it also applies a sandbox of its own, which stacks inside this one',
+    note: 'its own command sandbox cannot start inside this one (seen with 0.180.0); --sandbox danger-full-access turns it off, and this one still applies',
   },
 ]
 

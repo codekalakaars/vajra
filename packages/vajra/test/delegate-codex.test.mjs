@@ -20,7 +20,7 @@ const emit = (...events) => `printf '%s\\n' ${quote(eventLines(...events))}`
 
 test('Codex is launched with a fixed prompt naming only the task file', () => {
   assert.deepEqual(HELPER_ADAPTERS.codex.command(model, '/some path/work/VAJRA-TASK-abc.md'), [
-    'codex', 'exec', '--json', '--sandbox', 'workspace-write', '--model', model,
+    'codex', 'exec', '--json', '--sandbox', 'danger-full-access', '--model', model,
     'Read and complete the task in VAJRA-TASK-abc.md.',
   ])
 })
@@ -115,7 +115,7 @@ check "notice option" test "$1" = "-c"
 case "$2" in developer_instructions=*) ;; *) exit 1 ;; esac
 shift 2
 check "argument count" test "$#" -eq 7
-check "command and model" test "$1 $2 $3 $4 $5 $6" = "exec --json --sandbox workspace-write --model ${model}"
+check "command and model" test "$1 $2 $3 $4 $5 $6" = "exec --json --sandbox danger-full-access --model ${model}"
 set -- "$@" VAJRA-TASK-*.md
 check "one task file" test "$#" -eq 8
 check "fixed prompt" test "$7" = "Read and complete the task in $8."

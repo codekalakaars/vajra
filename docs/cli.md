@@ -744,7 +744,8 @@ this is on can read an image you have copied whenever it asks, so use
 **Experimental.** `vajra --delegate <file> claude` lets Claude ask Vajra to run
 OpenCode or Codex as a helper. The option goes before the agent's name. The ceiling
 file lists the helpers and models that can run without your approval. Codex runs
-with its workspace-write sandbox inside Vajra.
+with its own sandbox off, because it cannot start inside Vajra; Vajra's is the one
+that confines it.
 
 ```json
 {
@@ -779,8 +780,16 @@ Replace `your-codex-model` with a model available to your Codex installation.
   patch is and the command that applies it. Read it first. A patch is kept for 30
   days, then removed when a later `--delegate` session starts.
 - Claude is told which hosts a helper was refused, so it can ask for them.
+- A Codex helper gets a temporary Codex home. Your login, settings, rules, skills
+  and plugins are there read-only, your saved conversations are not, and what it
+  saves there is removed at the end. It is not started if one of those files or
+  folders is a symbolic link.
+- A Codex helper cannot renew your login. If the login has run out, the helper
+  fails and says so: run Codex once yourself, then try again.
+- A Codex helper needs `bubblewrap` 0.10, or an older one with your distribution's
+  2024 security update. With any other, the helper does not start.
 - **What a helper reads can come back to Claude**, including the helper's own
-  login and saved conversations.
+  login and, for OpenCode, its saved conversations.
 
 ## Session permissions
 
