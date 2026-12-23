@@ -11,7 +11,7 @@ env:
 jobs:
   # Decides which jobs have anything to test: "code" for the sandbox, CLI and Rust jobs, "site" for the "Site (Astro)" job.
   # This is done per job rather than with a workflow-level `paths` filter on purpose: a workflow that never starts leaves a required status check
-  # "pending" forever, while a job skipped by `if` reports as skipped, which branch protection accepts.
+  # "pending" forever. Branch protection should require only "CI passed" (the last job): a skipped matrix job never reports its four names, so requiring those blocks a website-only pull request.
   changes:
     name: Which parts changed
     runs-on: ubuntu-24.04
@@ -74,17 +74,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental }}
     # A full run takes a few minutes; a test that hangs must fail the job, not hold a runner for six hours.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: "Ubuntu 24.04, Node 24", os: ubuntu-24.04, node: 24, primary: true, experimental: false }
-          - { name: "Ubuntu 24.04, Node 22", os: ubuntu-24.04, node: 22, primary: false, experimental: true }
-          - { name: "Ubuntu 22.04, Node 24", os: ubuntu-22.04, node: 24, primary: false, experimental: true }
-          - { name: "Ubuntu 24.04 arm64, Node 24", os: ubuntu-24.04-arm, node: 24, primary: false, experimental: true }
+          - { name: "Ubuntu 24.04, Node 24", os: ubuntu-24.04, node: 24, primary: true }
+          - { name: "Ubuntu 24.04, Node 22", os: ubuntu-24.04, node: 22, primary: false }
+          - { name: "Ubuntu 22.04, Node 24", os: ubuntu-22.04, node: 24, primary: false }
+          - { name: "Ubuntu 24.04 arm64, Node 24", os: ubuntu-24.04-arm, node: 24, primary: false }
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -368,3 +367,35 @@ jobs:
           }
           console.log(lines.join('\n'))
           NODE
+
+  # The one check branch protection requires. It always runs, and accepts a skipped job only when "Which parts changed" said there was nothing for it to test.
+  # Only the pull request run uses the required name: a branch push compares with an earlier push, so it can skip tests that the pull request still needs.
+  ci-passed:
+    name: ${{ github.event_name == 'pull_request' && 'CI passed' || 'CI passed (push)' }}
+    needs: [changes, check, site]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job that had something to test passed
+        shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          CHECK: ${{ needs.check.result }}
+          SITE: ${{ needs.changes.outputs.site }}
+          SITE_CHECK: ${{ needs.site.result }}
+        run: |
+          failed=0
+          # Usage: expect <job> <has something to test: true or false> <result>
+          expect() {
+            echo "$1: to test: ${2:-unknown}, result: $3"
+            case "$2:$3" in
+              true:success|false:skipped) ;;
+              *) echo "::error::$1 did not pass"; failed=1 ;;
+            esac
+          }
+          expect "Which parts changed" true "$CHANGES"
+          expect "Code checks" "$CODE" "$CHECK"
+          expect "Site checks" "$SITE" "$SITE_CHECK"
+          exit "$failed"
