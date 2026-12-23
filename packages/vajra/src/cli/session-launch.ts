@@ -619,6 +619,8 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
       if (directory ? !info.isDirectory() : !info.isFile()) {
         throw new Error(`vajra: agent settings path ${path} must be a ${directory ? 'directory' : 'regular file'}`)
       }
+      // A second name could be of a file the helper must not read, such as a saved conversation.
+      if (!directory && info.nlink > 1) throw new Error(`vajra: agent settings path ${path} has a second name (a hard link). Replace it with a copy`)
       const fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
       fds.push(fd)
       const opened = fstatSync(fd)

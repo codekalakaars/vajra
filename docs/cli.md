@@ -783,7 +783,7 @@ Replace `your-codex-model` with a model available to your Codex installation.
 - A Codex helper gets a temporary Codex home. Your login, settings, rules, skills
   and plugins are there read-only, your saved conversations are not, and what it
   saves there is removed at the end. It is not started if one of those files or
-  folders is a symbolic link.
+  folders is a symbolic link, or a file has a second name (a hard link).
 - A Codex helper cannot renew your login. If the login has run out, the helper
   fails and says so: run Codex once yourself, then try again.
 - A Codex helper needs `bubblewrap` 0.10, or an older one with your distribution's

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -201,6 +201,7 @@ for (const [kind, name, problem, setup] of [
   ['a symbolic link', 'config.toml', /symbolic link.*Replace it with a real file/s, path => symlinkSync('target', path)],
   ['a dangling link', '.env', /symbolic link/, path => symlinkSync('missing', path)],
   ['the wrong type', 'skills', /directory/, path => writeFileSync(path, 'host')],
+  ['a file with a second name', 'AGENTS.md', /second name/, path => linkSync(join(path, '../target'), path)],
 ]) {
   test(`Codex helper refuses ${kind} without creating host paths`, t => {
     const f = fixture(t)

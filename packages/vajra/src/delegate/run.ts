@@ -70,9 +70,9 @@ function isInside(path: string, folder: string): boolean {
   return found === real || found.startsWith(`${real}/`)
 }
 
-// Every folder on PATH can be read in a session, so one inside the project (.venv/bin, node_modules/.bin) would show the helper the real project.
-export function helperEnvironment(env: NodeJS.ProcessEnv, project: string): NodeJS.ProcessEnv {
-  const outside = (entry: string): boolean => entry.startsWith('/') && !isInside(entry, project)
+// Every folder on PATH can be read in a session, so one inside the project (.venv/bin, node_modules/.bin) would show the helper the real project, and one inside the main agent's folder part of that.
+export function helperEnvironment(env: NodeJS.ProcessEnv, ...keepOut: string[]): NodeJS.ProcessEnv {
+  const outside = (entry: string): boolean => entry.startsWith('/') && !keepOut.some(folder => isInside(entry, folder))
   return { ...env, PATH: (env.PATH ?? '').split(delimiter).filter(outside).join(delimiter), VAJRA_DASHBOARD: '0' }
 }
 
@@ -80,6 +80,8 @@ interface Ran {
   code: number | null
   stdout: string
   stderr: string
+  // More was printed than is kept, so the reply may lack its end.
+  cut: boolean
   // Every process holding the session's output has gone, which is what makes its files safe to read.
   clean: boolean
 }
@@ -95,7 +97,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
 
     const session = (args: string[], limitMs: number): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: helperEnvironment(options.env ?? process.env, options.project), stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: helperEnvironment(options.env ?? process.env, options.project, ...(options.keepOut ?? [])), stdio: ['ignore', 'pipe', 'pipe'] })
       const out: Buffer[] = []
       let size = 0
       let errors = ''
@@ -121,9 +123,9 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         if (size <= MAX_OUTPUT_BYTES) out.push(chunk)
       })
       child.stderr.on('data', (chunk: Buffer) => { errors = (errors + chunk.toString('utf-8')).slice(-KEPT_ERRORS) })
-      child.on('error', error => settle({ code: null, stdout: '', stderr: error.message, clean: false }))
-      child.on('exit', code => { setTimeout(() => settle({ code, stdout: text(), stderr: errors, clean: false }), DRAIN_MS).unref() })
-      child.on('close', code => settle({ code, stdout: text(), stderr: errors, clean: true }))
+      child.on('error', error => settle({ code: null, stdout: '', stderr: error.message, cut: false, clean: false }))
+      child.on('exit', code => { setTimeout(() => settle({ code, stdout: text(), stderr: errors, cut: size > MAX_OUTPUT_BYTES, clean: false }), DRAIN_MS).unref() })
+      child.on('close', code => settle({ code, stdout: text(), stderr: errors, cut: size > MAX_OUTPUT_BYTES, clean: true }))
       if (stopped) terminate()
     })
 
@@ -135,11 +137,12 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       if (loginHost !== undefined) {
         return { kind: 'not-started', message: `${loginHost} refreshes the Codex login. Refreshing the login is disabled for helpers because their home is temporary. Run Codex once outside the helper.` }
       }
-      // The agent's own folders are open to it, some for writing, so none may be part of the project.
+      // The agent's own folders are open to it, some for writing, so none may be part of the project or of the main agent's folder.
       const places = { home: options.home, env: options.env ?? process.env }
-      const own = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)]).find(path => isInside(path, options.project))
-      if (own !== undefined) {
-        options.tell(id, `${own} belongs to ${request.agent} and is inside the project, where a helper must not reach; move it out of the project`)
+      const mine = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)])
+      const clash = [options.project, ...(options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
+      if (clash !== undefined) {
+        options.tell(id, `${clash.path} belongs to ${request.agent} and is inside ${clash.folder === options.project ? 'the project, where a helper must not reach' : `${clash.folder}, which it must not reach`}; move it somewhere else`)
         return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
       }
       const dir = join(options.root, id)
@@ -165,6 +168,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         // Vajra's own exit codes: 124 is a limit it enforced, 125 a session it would not start.
         if (ran.code === 124) return { kind: 'limit', message: 'the helper went over a memory, process or disk limit and was stopped' }
         if (ran.code === 125 || ran.code === 127 || ran.code === null) return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
+        if (ran.cut) return { kind: 'limit', message: `the helper printed more than ${MAX_OUTPUT_BYTES / 1024 / 1024} MiB, so whether it finished is not known` }
         const reply = adapter.reply(ran.stdout)
         const refused = refusedHosts(ran.stderr, Infinity)
         if ((ran.code !== 0 || reply.error !== null) && loginHosts.some(host => refused.includes(host))) {

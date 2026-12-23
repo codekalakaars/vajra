@@ -212,6 +212,33 @@ ${say('done')}`)
   assert.deepEqual(helperEnvironment({ PATH: `${f.project}/x:rel:${f.project}-other:/usr/bin` }, f.project).PATH.split(':'), [`${f.project}-other`, '/usr/bin'])
 })
 
+test('a PATH folder inside the main agent\'s own folder is not shown to a helper', options, async t => {
+  const f = await fixture(t, `cat "$HOME/.claude/tools/marker" 2>/dev/null; ${say('looked')}; [ ! -e "$HOME/.claude/tools/marker" ] || ${say('SAW IT')}`)
+  put(f.home, '.claude/tools/marker', 'x')
+  const main = join(f.home, '.claude')
+  const outcome = await f.start({}, { keepOut: [main], env: { ...f.env, PATH: `${f.env.PATH}:${join(main, 'tools')}` } }).done
+  assert.equal(outcome.kind, 'ok', f.told.join('\n'))
+  assert.equal(f.published.get('abcdefabcdef').summary, 'looked')
+})
+
+test('a helper whose own home is the main agent\'s folder is not started', options, async t => {
+  const f = await fixture(t, 'exit 0')
+  const main = join(f.home, '.claude')
+  put(f.root, 'bin/codex', '#!/bin/sh\ntouch "$CODEX_HOME/ran"\n'); chmodSync(join(f.root, 'bin/codex'), 0o755)
+  writeFileSync(join(main, 'AGENTS.md'), 'x')
+  const outcome = await f.start({ agent: 'codex' }, { keepOut: [main], env: { ...f.env, CODEX_HOME: main } }).done
+  assert.equal(outcome.kind, 'not-started')
+  assert.match(f.told.join('\n'), /belongs to codex and is inside/)
+})
+
+test('a helper that prints more than is kept is not taken for a success', options, async t => {
+  const f = await fixture(t, `${say('in progress')}; head -c 16777300 /dev/zero | tr '\\0' x; echo; echo '{"type":"error","error":{"message":"it failed"}}'`)
+  const outcome = await f.start().done
+  assert.equal(outcome.kind, 'limit')
+  assert.match(outcome.message, /printed more than 16 MiB/)
+  assert.equal(f.published.size, 0)
+})
+
 test('of the project, a helper sees only a folder its own program is in', options, async t => {
   const f = await fixture(t, 'exit 1')
   put(f.project, 'tools/opencode', `#!/bin/sh
