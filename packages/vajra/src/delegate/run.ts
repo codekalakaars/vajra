@@ -4,6 +4,7 @@ import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
 import { AGENTS } from '../guard/agents.js'
+import { effectiveAllowList } from '../guard/network-policy.js'
 import { projectCacheDir } from '../session/caches.js'
 import { removeTree } from '../session/remove-tree.js'
 import { HELPER_ADAPTERS } from './adapters.js'
@@ -41,21 +42,26 @@ export interface RunnerOptions {
 
 // Every key is stated: one left out would be filled in from the developer's own configuration.
 export function helperPolicy(request: DelegateRequest): Record<string, unknown> {
-  const presets = AGENTS.find(agent => agent.name === request.agent)?.networkPresets ?? []
+  const profile = AGENTS.find(agent => agent.name === request.agent)
+  const presets = [...(profile?.networkPresets ?? [])]
+  const loginHosts = profile?.helperLoginHosts ?? []
+  const network = loginHosts.length === 0
+    ? { presets, allow: [...request.hosts] }
+    : { presets: [], allow: effectiveAllowList({ presets, allow: [...request.hosts] }).filter(host => !loginHosts.includes(host)) }
   return {
     version: 1,
     git: 'read-only',
     default: { read: true, write: false, delete: false },
     paths: Object.fromEntries(request.write.map(path => [path, { write: true, delete: true }])),
-    network: { mode: 'restricted', presets: [...presets], allow: [...request.hosts] },
+    network: { mode: 'restricted', ...network },
     env: { mode: 'filtered' },
   }
 }
 
 // The hosts the helper's session was refused. The helper can print such a line itself, which gains it nothing: this is only ever text for the main agent, like the reply.
-export function refusedHosts(stderr: string): string[] {
+export function refusedHosts(stderr: string, maxHosts = MAX_HOSTS_TOLD): string[] {
   const hosts = [...stderr.matchAll(/^vajra: network denied ([a-z0-9.-]{1,253}:\d{1,5}) /gm)].map(match => match[1] as string)
-  return [...new Set(hosts)].slice(0, MAX_HOSTS_TOLD)
+  return [...new Set(hosts)].slice(0, maxHosts)
 }
 
 function isInside(path: string, folder: string): boolean {
@@ -124,6 +130,11 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
     const run = async (): Promise<Outcome> => {
       const adapter = HELPER_ADAPTERS[request.agent]
       if (adapter === undefined) return { kind: 'not-started', message: `${request.agent} cannot be run as a helper yet` }
+      const loginHosts = AGENTS.find(agent => agent.name === request.agent)?.helperLoginHosts ?? []
+      const loginHost = request.hosts.find(host => loginHosts.includes(host))
+      if (loginHost !== undefined) {
+        return { kind: 'not-started', message: `${loginHost} refreshes the Codex login. Refreshing the login is disabled for helpers because their home is temporary. Run Codex once outside the helper.` }
+      }
       // The agent's own folders are open to it, some for writing, so none may be part of the project.
       const places = { home: options.home, env: options.env ?? process.env }
       const own = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)]).find(path => isInside(path, options.project))
@@ -145,7 +156,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const policy = join(dir, 'policy.json')
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-config-grants', ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
         ], request.minutes * (options.minuteMs ?? 60_000))
         if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())
@@ -155,8 +166,11 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         if (ran.code === 124) return { kind: 'limit', message: 'the helper went over a memory, process or disk limit and was stopped' }
         if (ran.code === 125 || ran.code === 127 || ran.code === null) return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
         const reply = adapter.reply(ran.stdout)
-        const refused = refusedHosts(ran.stderr)
-        const network = refused.length === 0 ? '' : `; the network refused it ${refused.join(', ')}`
+        const refused = refusedHosts(ran.stderr, Infinity)
+        if ((ran.code !== 0 || reply.error !== null) && loginHosts.some(host => refused.includes(host))) {
+          return { kind: 'blocked', message: 'The Codex login needs refreshing. Run Codex once outside the helper, then try again.' }
+        }
+        const network = refused.length === 0 ? '' : `; the network refused it ${refused.slice(0, MAX_HOSTS_TOLD).join(', ')}`
         if (ran.code !== 0 || reply.error !== null) return { kind: refused.length === 0 ? 'agent-failed' : 'blocked', message: `${reply.error ?? `${request.agent} ended with exit code ${ran.code}`}${network}` }
         if (!ran.clean) return { kind: 'agent-failed', message: 'the helper\'s session did not end cleanly, so its files were not read' }
         rmSync(taskFile, { force: true })

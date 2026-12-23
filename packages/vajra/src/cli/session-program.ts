@@ -92,6 +92,7 @@ export interface CliSessionOptions {
   allowParentLoopback?: boolean
   stopWithParent?: boolean
   configGrants?: boolean
+  lockAgentSettings?: boolean
   keepOut?: string[]
   publish?: number[]
   maxProcesses?: number
@@ -172,6 +173,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
     .option('--delegate <file>', 'Let Claude hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`). The file is read once, and must be outside the project')
     .addOption(new Option('--no-config-grants', 'Leave out the folders granted in the user configuration (Vajra starts a helper this way)').hideHelp())
+    .addOption(new Option('--lock-agent-settings', 'Lock the agent settings (Vajra starts a helper this way)').hideHelp())
     .addOption(new Option('--keep-out <path>', 'Refuse to start if the session could reach this folder; repeatable (Vajra starts a helper this way)').hideHelp().argParser((value: string, before: string[] | undefined) => [...(before ?? []), value]))
     .option('--no-clipboard-images', 'Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra-paste for other agents)')
     .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
@@ -242,6 +244,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.allowParentLoopback ? { parentLoopback: true } : {}),
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.configGrants === false ? { noConfigGrants: true } : {}),
+    ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
     ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),

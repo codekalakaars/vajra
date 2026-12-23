@@ -81,6 +81,7 @@ export interface SessionRunOptions {
   // Set for a helper's session: see LaunchPolicyOptions.noConfigGrants.
   noConfigGrants?: boolean
   keepOut?: string[]
+  lockAgentSettings?: boolean
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
   gitMode?: 'commit'
@@ -209,6 +210,7 @@ interface Session {
   resolvedLimits: ResolvedLimits
   diskBaselineBytes?: number
   freeAtStartBytes?: number
+  temporaryRoot?: string
   startedAt?: number
   refreshNotice?: (allow: readonly string[]) => void
   cgroup?: SessionLaunch['cgroup']
@@ -373,6 +375,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.commands !== undefined ? { commands: options.commands } : {}),
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
+        ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
         ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
         ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
         ...(options.delegation !== undefined ? { delegateDir: options.delegation.dir } : {}),
@@ -459,7 +462,12 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
       if (resolvedLimits.maxDiskBytes !== null && measuredBaseline === null) {
         process.stderr.write('vajra: warning: the disk usage before this session could not be measured, so the disk growth cap counts from the first successful measurement instead\n')
       }
-      const child: ChildProcess = spawn(launch.command, launch.args, { stdio: launch.traceSocket === undefined ? 'inherit' : ['inherit', 'inherit', 'inherit', launch.traceSocket.innerFd], env: launch.env })
+      const child: ChildProcess = spawn(launch.command, launch.args, {
+        stdio: launch.traceSocket === undefined && launch.settingsFds === undefined
+          ? 'inherit'
+          : ['inherit', 'inherit', 'inherit', launch.traceSocket?.innerFd ?? 'ignore', ...(launch.settingsFds ?? [])],
+        env: launch.env,
+      })
       // 'spawn' is the proof a segment's command actually started; a recorded launch whose
       // command never spawned (a refused port, an exec that never got going) stays not-started.
       child.once('spawn', () => { options.permissionsRun.spawned = true })
@@ -558,7 +566,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         if (!(await waitGone(child.pid, 3000))) child.kill('SIGKILL')
       }
 
-      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, startedAt: Date.now(), finished, requestRestart, recordNetwork, recordSettings, settings: resolution.settings, ...(launch.clipboard === undefined ? {} : { clipboard: launch.clipboard }), ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
+      return { pid: child.pid ?? 0, request, applied, network: policy.network, ...(launch.refreshNotice === undefined ? {} : { refreshNotice: launch.refreshNotice }), overload: resolution.overload, resolvedLimits, ...(diskBaselineBytes !== undefined ? { diskBaselineBytes } : {}), freeAtStartBytes, ...(launch.temporaryRoot === undefined ? {} : { temporaryRoot: launch.temporaryRoot }), startedAt: Date.now(), finished, requestRestart, recordNetwork, recordSettings, settings: resolution.settings, ...(launch.clipboard === undefined ? {} : { clipboard: launch.clipboard }), ...(launch.traceZones !== undefined ? { learnZones: launch.traceZones } : {}), learnTracing: traceHandle !== null, ...(launch.cgroup === undefined ? {} : { cgroup: launch.cgroup }), ...(launch.cgroupUnavailable === undefined ? {} : { cgroupUnavailable: launch.cgroupUnavailable }) }
     } catch (error) {
       await network.close()
       throw error
@@ -926,7 +934,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       const stopWatch = startGuardrails({
         rootPid: current.pid,
         limits: pollingLimits(current.resolvedLimits.limits, current.cgroup?.limits.maxProcesses),
-        writableRoots: writableRootsFor(projectRoot),
+        writableRoots: [...writableRootsFor(projectRoot), ...(current.temporaryRoot === undefined ? [] : [current.temporaryRoot])],
         ...(testDiskPollMs !== undefined ? { diskIntervalMs: testDiskPollMs } : {}),
         ...(current.cgroup !== undefined && current.cgroup.limits.maxProcesses !== undefined ? {
           cgroupPids: {

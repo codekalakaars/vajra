@@ -19,6 +19,16 @@ export interface AgentProfile {
   concealed?: (env: AgentEnv) => readonly ConcealedFiles[]
   // Service directories covered by empty, writable mounts in the session view.
   privateServiceDirs?: (env: AgentEnv) => readonly string[]
+  helperLoginHosts?: readonly string[]
+  helperSettings?: (env: AgentEnv) => HelperSettings
+}
+
+export interface HelperSettings {
+  home: string
+  files: readonly string[]
+  existingFile: (name: string) => boolean
+  directories: readonly string[]
+  serviceDirs: readonly string[]
 }
 
 export interface ConcealedFiles {
@@ -97,6 +107,8 @@ export function relativeOverrideNotes(env: Readonly<Record<string, string | unde
   return notes
 }
 
+const CODEX_SERVICE_DIRS = ['app-server-control', 'app-server-daemon']
+
 export const AGENTS: readonly AgentProfile[] = [
   {
     name: 'claude',
@@ -146,7 +158,15 @@ export const AGENTS: readonly AgentProfile[] = [
     networkPresets: ['openai', 'chatgpt'],
     commands: ['codex'],
     write: e => [codexHome(e)],
-    privateServiceDirs: e => ['app-server-control', 'app-server-daemon'].map(name => join(codexHome(e), name)),
+    privateServiceDirs: e => CODEX_SERVICE_DIRS.map(name => join(codexHome(e), name)),
+    helperLoginHosts: ['auth.openai.com:443'],
+    helperSettings: e => ({
+      home: codexHome(e),
+      files: ['auth.json', 'config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md', '.env'],
+      existingFile: name => name.endsWith('.config.toml'),
+      directories: ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
+      serviceDirs: CODEX_SERVICE_DIRS,
+    }),
     read: () => [],
     env: ['OPENAI_*', 'CODEX_*'],
     note: 'it also applies a sandbox of its own, which stacks inside this one',
