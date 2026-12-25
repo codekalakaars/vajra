@@ -136,7 +136,7 @@ vajra why --command "npm publish --tag beta"</code></pre></div>
 <h2 id="helpers">Handing a task to a helper (experimental)</h2>
 <div class="codeblock"><pre><code>vajra --delegate limits.json claude
 vajra --delegate limits.json opencode</code></pre></div>
-<p>Lets Claude or OpenCode ask Vajra to run a helper in a sandbox of its own. Claude can have OpenCode and Codex as helpers; OpenCode can have Codex. The same agent cannot help itself, because both would use the same login and settings folder, and Claude cannot be a helper yet. The file is the most any helper may get for that session:</p>
+<p>Lets Claude or OpenCode ask Vajra to run a helper in a sandbox of its own. Claude can have OpenCode, Codex and another Claude as helpers; OpenCode can have Codex and Claude. OpenCode cannot help itself, because both would use the same login and settings folder. The file is the most any helper may get for that session:</p>
 <div class="codeblock"><pre><code>{
   "version": 1,
   "helpers": { "opencode": ["opencode-go/subq-savant-1.4-free"] },

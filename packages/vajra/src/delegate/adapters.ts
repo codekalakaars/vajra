@@ -20,9 +20,8 @@ export interface HelperAdapter {
   reply: (stdout: string) => AgentReply
   // Variables that keep the agent from handing its task on to agents of its own, which could use a model nobody allowed. This is the agent's own switch, so it does not stop a command that calls the agent again.
   env?: (own: NodeJS.ProcessEnv) => Record<string, string>
-  // The agent's own command that prints the models it can use, and the names in what it prints.
-  listModels: readonly string[]
-  models: (stdout: string) => string[]
+  // The agent's own command that prints the models it can use, and the names in what it prints. Or, for an agent without such a command, names to offer.
+  models: { command: readonly string[]; names: (stdout: string) => string[] } | { known: readonly string[] }
 }
 
 function field(value: unknown, name: string): unknown {
@@ -55,8 +54,10 @@ const opencode: HelperAdapter = {
       }),
     }
   },
-  listModels: ['opencode', 'models'],
-  models: stdout => stdout.split('\n').map(line => line.trim()).filter(line => line.includes('/') && isModelName(line)),
+  models: {
+    command: ['opencode', 'models'],
+    names: stdout => stdout.split('\n').map(line => line.trim()).filter(line => line.includes('/') && isModelName(line)),
+  },
   command: (model, taskFile) => ['opencode', 'run', '--auto', '--format', 'json', '--model', model, '--file', taskFile, 'Do the attached task'],
   reply: stdout => {
     let text: string | null = null
@@ -81,12 +82,14 @@ const opencode: HelperAdapter = {
 
 // Codex builds its own sandbox from namespaces, which Vajra refuses, so with it on every command fails. Vajra's session is what confines the helper.
 const codex: HelperAdapter = {
-  listModels: ['codex', 'debug', 'models'],
-  models: stdout => {
-    let catalog: unknown
-    try { catalog = field(JSON.parse(stdout), 'models') } catch { return [] }
-    if (!Array.isArray(catalog)) return []
-    return catalog.filter(entry => field(entry, 'visibility') !== 'hide').map(entry => field(entry, 'slug')).filter(isModelName)
+  models: {
+    command: ['codex', 'debug', 'models'],
+    names: stdout => {
+      let catalog: unknown
+      try { catalog = field(JSON.parse(stdout), 'models') } catch { return [] }
+      if (!Array.isArray(catalog)) return []
+      return catalog.filter(entry => field(entry, 'visibility') !== 'hide').map(entry => field(entry, 'slug')).filter(isModelName)
+    },
   },
   command: (model, taskFile) => [
     'codex', 'exec', '--json', '--sandbox', 'danger-full-access', '--model', model,
@@ -122,4 +125,35 @@ const codex: HelperAdapter = {
   },
 }
 
-export const HELPER_ADAPTERS: Partial<Record<AgentName, HelperAdapter>> = { opencode, codex }
+// Named one by one, so a tool added later stays out. Left out on purpose: agents and workflows of its own (they can use a model nobody allowed), web search (it runs at Anthropic, past the host list), and the tools that start agents in the cloud.
+const CLAUDE_TOOLS = ['Bash', 'Edit', 'Glob', 'Grep', 'NotebookEdit', 'Read', 'Skill', 'TaskStop', 'Write']
+// The user's account can have connectors (mail, drive), which Claude would otherwise load with the login.
+const CLAUDE_SETTINGS = { disableClaudeAiConnectors: true, env: { DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } }
+
+// Checked against Claude Code 2.1.358: one JSON object, of type "result"; a failure has is_error, whatever its subtype says. Its permission questions are off because nobody can answer them: Vajra's session is what confines the helper.
+const claude: HelperAdapter = {
+  // Claude Code 2.1.358 has no command that lists them. The first three always mean the latest of their kind.
+  models: { known: ['haiku', 'sonnet', 'opus', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2'] },
+  command: (model, taskFile) => [
+    'claude', '-p', '--output-format', 'json', '--no-session-persistence', '--dangerously-skip-permissions',
+    '--strict-mcp-config', '--settings', JSON.stringify(CLAUDE_SETTINGS), '--model', model, '--tools', CLAUDE_TOOLS.join(','),
+    '--', `Read and complete the task in ${basename(taskFile)}.`,
+  ],
+  reply: stdout => {
+    let text: string | null = null
+    let error: string | null = null
+    for (const line of stdout.split('\n')) {
+      let event: unknown
+      try { event = JSON.parse(line) } catch { continue }
+      if (field(event, 'type') !== 'result') continue
+      const said = field(event, 'result')
+      const words = typeof said === 'string' && said.trim() !== '' ? said : null
+      const failed = field(event, 'is_error') !== false
+      text = failed || words === null ? null : cut(words, MAX_SUMMARY_BYTES)
+      error = failed ? safe(words ?? 'the agent reported an error').slice(0, 1000) : null
+    }
+    return { text, error }
+  },
+}
+
+export const HELPER_ADAPTERS: Partial<Record<AgentName, HelperAdapter>> = { opencode, codex, claude }

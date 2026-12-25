@@ -1,4 +1,5 @@
-import { hostEnvironment, keepProgramsOutOf } from '../guard/host-program.js'
+import { hostEnvironment, keepProgramsOutOf, passedOver } from '../guard/host-program.js'
+import { configuredWriteGrants } from '../guard/user-config.js'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
@@ -300,7 +301,6 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
     ...policyInput,
   }))
-  keepProgramsOutOf([projectRoot, ...resolution.grantWrite])
   // Seed (first launch) or re-seed (a restart) the pending policy from the resolution's standing
   // object: exact, sans the one-run flags and grants resolved around it, so dashboard edits land
   // on the standing terms and the next resolution re-applies the one-run choices on top. A
@@ -606,7 +606,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
   })
   const projectRoot = resolved.projectRoot
-  keepProgramsOutOf([projectRoot])
+  keepProgramsOutOf([projectRoot, ...configuredWriteGrants()])
+  const otherGit = passedOver('git')
+  if (otherGit !== null) process.stderr.write(displayLine(`vajra: warning: Vajra's own checks use ${otherGit.used ?? 'no git'}, not ${otherGit.first}: it is in a folder an agent may write or in a Git checkout. If its settings differ, Vajra may miss a hook or include that only your git uses`))
   if (options.permissionsFrom !== undefined) options = { ...options, grants: reusedGrants(options.permissionsFrom, projectRoot, options.grants ?? noGrants()) }
   if (resolved.allowedHomeProject) process.stderr.write(homeProjectWarning(projectRoot))
   if (stateInsideProject(projectRoot)) {
@@ -883,13 +885,17 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   try {
     const agentOfRequest = (asked: SessionRequest): string | undefined => (asked.kind === 'command' ? asked.agent : undefined)
     const foldersOf = (resolution: ReturnType<typeof resolveNow>): { read: string[]; write: string[] } => ({ read: resolution.grantRead, write: [...resolution.grantWrite, projectCacheDir(projectRoot, resolution.home)] })
+    // Helpers saved in the dashboard are for a person at a terminal who started that agent by name. Not for a helper's own session (always headless), a script, `vajra run`, or a session whose rights came from a policy file.
+    const savedHelpersApply = options.delegate === undefined && options.namedAgent === true && !headless && process.stdin.isTTY === true && importedPolicy === null
+    // Before the agent first runs, also when helpers are switched on only for a later restart.
+    const homes = savedHelpersApply ? (await import('../delegate/run.js')).openAgentHomes({ home: process.env.HOME ?? homedir(), env: process.env }) : undefined
     const openHelpers = async (limits: Parameters<(typeof import('../delegate/session.js'))['openDelegation']>[0]['limits'], asked: SessionRequest, resolution: ReturnType<typeof resolveNow>): Promise<void> => {
       const own = resolution.policy.config
       const { openDelegation } = await import('../delegate/session.js')
       const { reserveRun, usedToday } = await import('../delegate/usage.js')
       const main = agentOfRequest(asked)
       delegation = await openDelegation({
-        limits, projectRoot, agent: main, headless, home: process.env.HOME ?? homedir(),
+        limits, projectRoot, agent: main, headless, ...(homes !== undefined ? { homes } : {}), home: process.env.HOME ?? homedir(),
         own: { default: own.default, files: own.files }, note: text => { currentActivityLog()?.note(text) },
         folders: foldersOf(resolution),
         ledger: { today: () => usedToday(activityRoot()), reserve: (job, ceiling) => reserveRun(activityRoot(), { id: job.id, main: main ?? '', project: projectRoot, request: job.request }, ceiling) },
@@ -899,8 +905,6 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
       for (const line of delegation.messages) process.stderr.write(displayLine(`vajra: ${line}`))
     }
     if (options.delegate !== undefined) await openHelpers({ file: options.delegate }, request, resolveNow(request))
-    // Helpers saved in the dashboard are for a person at a terminal who started that agent by name. Not for a helper's own session (always headless), a script, `vajra run`, or a session whose rights came from a policy file.
-    const savedHelpersApply = options.delegate === undefined && options.namedAgent === true && !headless && process.stdin.isTTY === true && importedPolicy === null
     // Looked up at every start and restart. A problem with helpers leaves them off and says so; the session itself still runs.
     const useSavedHelpers = async (asked: SessionRequest): Promise<void> => {
       const { isHelperMain, withinSession } = await import('../delegate/stored.js')

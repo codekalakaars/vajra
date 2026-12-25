@@ -381,11 +381,12 @@ tasks in a session, tasks a day and minutes a day.
   it for the project of the selected session in `vajra.db`. A project's own
   choice replaces the general one whole, and **Use the general choice again**
   clears it.
-- **Agents and models:** Claude can have OpenCode and Codex as helpers;
-  OpenCode can have Codex. Claude cannot be a helper yet, and the same agent
-  cannot help itself, because both would use the same login and settings folder.
+- **Agents and models:** Claude can have OpenCode, Codex and another Claude
+  as helpers; OpenCode can have Codex and Claude. OpenCode cannot help itself,
+  because both would use the same login and settings folder.
   **Show all models** asks the agent's own command (`opencode models` or
-  `codex debug models`) in a confined session on an empty folder. A name can
+  `codex debug models`) in a confined session on an empty folder. Claude has no
+  such command, so names Vajra knows are offered. A name can
   also be typed. An agent with no models chosen cannot help.
 - **Files:** choose **The whole project, except files that look like secrets**,
   with or without **It may propose changes, which you apply yourself**, or
@@ -557,7 +558,7 @@ login route set, and the derived secret it returned, sent as
 | `POST /api/sessions/<id>/defaults` | Body `{"scope": "project"\|"global", "name": …, "value": …\|null, "confirm": …}`; stores a default for new sessions, for the project the named session ran in or for every project, with the same checks; Git commit mode is refused. Handled by the dashboard itself, not forwarded; works for any listed session. |
 | `GET /api/helpers` | The Helpers window's answer: for `claude` and `opencode`, the helper agents and whether they are installed, the every-project and project choices, and today's runs and minutes by model. An optional `session` query names the project from that listed session. |
 | `POST /api/helpers` | Body `{"main": "claude"\|"opencode", "value": <choices>\|null, "session": "<id>", "confirm": "<sentence>"}`; saves the every-project choice in `config.json`, or with `session` the project's own choice in `vajra.db` (`null` clears it). A change that allows more answers `{"ok": false, "confirm": "<sentence>"}` until sent back as `confirm`; otherwise `{"ok": true}`. |
-| `GET /api/helpers/models?agent=<agent>` | The model names the agent's own command printed, asked in a confined session on an empty folder: `opencode` or `codex` only. |
+| `GET /api/helpers/models?agent=<agent>` | The model names the agent's own command printed, asked in a confined session on an empty folder, or for `claude` the names Vajra knows. |
 | `POST /api/sessions/<id>/control/helpers-off` | Turns helpers off for the rest of that session: stops a running helper and refuses new ones until it ends, restarts included. 409 when helpers are not on. |
 | `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed and recording a revision. |
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |

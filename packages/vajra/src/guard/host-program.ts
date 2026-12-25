@@ -1,7 +1,8 @@
 import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import { AGENTS } from './agents.js'
+import { TOOLCHAIN_HOME_NAMES } from '../ecosystems/index.js'
 
 // Finds the programs Vajra itself starts on the host by name, outside every sandbox: git, du, the clipboard tools, xdg-open.
 // The developer's PATH may name folders an agent can write, such as node_modules/.bin of a project. A program put there by one session would then run without a sandbox when Vajra looks it up, so those folders do not count here.
@@ -27,9 +28,11 @@ function writableByAgents(env: NodeJS.ProcessEnv): string[] {
   return [...session, ...AGENTS.flatMap(agent => agent.write({ home, env })), join(home, '.cache', 'vajra')].map(real)
 }
 
-// An agent works in checkouts, so a folder in any of them may hold what an earlier session made. The home folder itself may be kept in Git, and everything the developer installed is below it, so looking upwards ends before it.
+// An agent works in checkouts, so a folder in any of them may hold what an earlier session made. The home folder itself may be kept in Git, and everything the developer installed is below it, so looking upwards ends before it. Tool managers such as nvm and pyenv are installed as checkouts in it, and are not projects.
 function inCheckout(folder: string, home: string): boolean {
-  for (let at = folder; at !== home && dirname(at) !== at; at = dirname(at)) if (existsSync(join(at, '.git'))) return true
+  for (let at = folder; at !== home && dirname(at) !== at; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) return !(dirname(at) === home && TOOLCHAIN_HOME_NAMES.includes(basename(at)))
+  }
   return false
 }
 
@@ -58,6 +61,20 @@ export function hostProgram(name: string, env: NodeJS.ProcessEnv = process.env):
     } catch { /* not in this one */ }
   }
   return null
+}
+
+// The copy the developer's own shell would start, when it is another one than Vajra uses.
+export function passedOver(name: string, env: NodeJS.ProcessEnv = process.env): { first: string; used: string | null } | null {
+  const first = (env.PATH ?? '').split(delimiter).filter(isAbsolute).map(folder => join(folder, name)).find(path => {
+    try {
+      accessSync(path, constants.X_OK)
+      return statSync(path).isFile()
+    } catch {
+      return false
+    }
+  })
+  const used = hostProgram(name, env)
+  return first === undefined || (used !== null && real(first) === real(used)) ? null : { first, used }
 }
 
 // What is passed to spawn: a name with no such program stays a failure to find it, and is never looked up again by the system. Nobody can make that folder, and an error message with it says what is wrong.

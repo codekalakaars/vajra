@@ -5,7 +5,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { safe } from '../activity/sanitize.js'
 import type { ConfigView } from './shown.js'
 import { rightsBeyondSession } from './shown.js'
-import { AGENTS } from '../guard/agents.js'
+import { AGENTS, type AgentName } from '../guard/agents.js'
 import { userConfigPath } from '../guard/user-config.js'
 import { existingRealPath, startDelegateBroker, type DelegateBroker } from './broker.js'
 import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
@@ -15,7 +15,7 @@ import { PROGRAMS, protectedPlaces, standIns } from './protected.js'
 import { helpersFor, isHelperMain } from './stored.js'
 import { refuseReach } from '../cli/session-launch.js'
 import type { Change } from './result.js'
-import { createRunner } from './run.js'
+import { createRunner, type AgentHome } from './run.js'
 
 // Everything one session needs to hand tasks to helpers, made when it starts with --delegate and closed with it.
 
@@ -156,6 +156,8 @@ export async function openDelegation(options: {
   // Grants of the user configuration, and the agent's tool caches.
   folders: Folders
   ledger?: DayLedger
+  // The agents' own folders as they were before the main agent first ran, when that is earlier than now.
+  homes?: ReadonlyMap<AgentName, AgentHome>
   // False when nobody could answer: a headless session, or one the dashboard cannot control.
   canApprove: () => boolean
   note: (text: string) => void
@@ -169,10 +171,12 @@ export async function openDelegation(options: {
   const places = { home: options.home, env }
   // With the folders of Vajra's own that stand in for one of the agent's.
   const agentStateFolders = [...profile.flatMap(agent => agent.write(places)), ...(main === 'opencode' ? standIns(places) : [])]
+  // Their real places too, as they are now: the agent may be able to change a link on the way to one.
+  const realPlaces = agentStateFolders.map(existingRealPath)
   const readOnlyFolders = profile.flatMap(agent => agent.read(places))
   const limits = 'file' in options.limits ? readCeiling(options.limits.file, options.projectRoot, [...agentStateFolders, ...options.folders.write]) : { ceiling: options.limits.ceiling, hash: hashOf(options.limits.ceiling) }
   for (const agent of limits.ceiling.helpers.keys()) {
-    if (agent === main) throw new DelegateError(`--delegate: ${agent} cannot help ${main}: both would use the same login and settings folder`)
+    if (agent === main && !helpersFor(main).includes(agent)) throw new DelegateError(`--delegate: ${agent} cannot help ${main}: both would use the same login and settings folder`)
   }
   let record: DelegateRecord = { sha256: limits.hash, ...('saved' in options.limits ? { saved: options.limits.saved } : {}) }
   const data = env.XDG_DATA_HOME !== undefined && isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : join(options.home, '.local/share')
@@ -187,7 +191,7 @@ export async function openDelegation(options: {
       own: agentStateFolders, read: [...readOnlyFolders, ...folders.read], write: [options.projectRoot, ...folders.write], path: env.PATH ?? '',
     })
     if (why !== null) throw new DelegateError(why)
-    keepOut.splice(0, keepOut.length, ...agentStateFolders, ...readOnlyFolders, ...socketFolder)
+    keepOut.splice(0, keepOut.length, ...new Set([...agentStateFolders, ...realPlaces, ...readOnlyFolders, ...socketFolder]))
   }
   setFolders(options.folders)
   // Said now, rather than at the first request.
@@ -206,12 +210,12 @@ export async function openDelegation(options: {
     canApprove: options.canApprove,
     note: options.note,
     ...(options.onWaiting !== undefined ? { onWaiting: options.onWaiting } : {}),
-    start: job => createRunner({
-      project: options.projectRoot, root, hide: desk.ceiling()?.hide ?? limits.ceiling.hide, home: options.home, env, keepOut,
+    start: createRunner({
+      project: options.projectRoot, root, hide: () => desk.ceiling()?.hide ?? limits.ceiling.hide, ...(options.homes !== undefined ? { homes: options.homes } : {}), home: options.home, env, keepOut,
       publish: (id, files) => { broker?.publish(id, files) },
       tell: (id, detail) => { options.note(`delegation ${id}: ${safe(detail).slice(0, 2000)}`) },
       finished: (id, result) => { if (result.changes.length > 0) left.push(...describeChanges(id, result.patchFile, prefix, result.changes)) },
-    })(job),
+    }),
   })
   broker = startDelegateBroker({ parent: tmpdir(), desk })
   socketFolder.push(broker.dir)

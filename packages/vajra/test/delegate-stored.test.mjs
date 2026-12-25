@@ -79,7 +79,7 @@ test('a wrong value is refused while helpers are switched off', () => {
   for (const bad of [
     baseValue({ enabled: false, maxMinutes: 0 }),
     baseValue({ enabled: false, helpers: { codex: [] } }),
-    baseValue({ enabled: false, helpers: { claude: ['m'] } }),
+    baseValue({ enabled: false, helpers: { gemini: ['m'] } }),
     baseValue({ enabled: false, read: ['../x'] }),
   ]) assert.throws(() => parseHelperPolicy(bad, 'claude'), DelegateError, JSON.stringify(bad))
 })
@@ -94,13 +94,13 @@ test('enabled must be true or false, and unknown keys and version are refused', 
   assert.throws(() => parseHelperPolicy([], 'claude'), DelegateError)
 })
 
-test('a helper must be a different agent that is allowed to help the main agent', () => {
+test('any agent may help another, and itself only when its helpers get a folder of their own', () => {
   const withHelper = agent => baseValue({ helpers: { [agent]: ['m'] } })
   assert.doesNotThrow(() => parseHelperPolicy(withHelper('opencode'), 'claude'))
   assert.doesNotThrow(() => parseHelperPolicy(withHelper('codex'), 'claude'))
   assert.doesNotThrow(() => parseHelperPolicy(withHelper('codex'), 'opencode'))
-  assert.throws(() => parseHelperPolicy(withHelper('claude'), 'claude'), DelegateError)
-  assert.throws(() => parseHelperPolicy(withHelper('claude'), 'opencode'), DelegateError)
+  assert.doesNotThrow(() => parseHelperPolicy(withHelper('claude'), 'claude'))
+  assert.doesNotThrow(() => parseHelperPolicy(withHelper('claude'), 'opencode'))
   assert.throws(() => parseHelperPolicy(withHelper('opencode'), 'opencode'), DelegateError)
 })
 
@@ -320,7 +320,7 @@ test('setGlobalHelpers writes nothing when the value is refused', t => {
   assert.equal(existsSync(fx.configFile), false)
   fx.writeConfig({ version: 1, default: { tracing: 'off' } })
   const before = readFileSync(fx.configFile, 'utf-8')
-  assert.throws(() => setGlobalHelpers('claude', baseValue({ helpers: { claude: ['m'] } }), fx.configFile), /cannot help claude/)
+  assert.throws(() => setGlobalHelpers('opencode', baseValue({ helpers: { opencode: ['m'] } }), fx.configFile), /cannot help opencode/)
   assert.equal(readFileSync(fx.configFile, 'utf-8'), before)
 })
 

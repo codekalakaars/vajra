@@ -338,7 +338,6 @@ test('a wrong value, main or missing value answers 400 and writes nothing', asyn
   const ui = await fx.startDashboard()
   const invalid = [
     ['unknown helper agent', { main: 'claude', value: choice({ helpers: { gemini: ['m'] } }) }],
-    ['claude helping claude', { main: 'claude', value: choice({ helpers: { claude: ['m'] } }) }],
     ['opencode helping opencode', { main: 'opencode', value: choice({ helpers: { opencode: ['m'] } }) }],
     ['bad model name', { main: 'claude', value: choice({ helpers: { opencode: ['--bad'] } }) }],
     ['model name with a space', { main: 'claude', value: choice({ helpers: { opencode: ['bad model'] } }) }],
@@ -433,10 +432,21 @@ test('the model list starts the agent once for two requests made together', { sk
   assert.deepEqual(fx.modelDirs(), [], 'a vajra-models- folder was left behind in the home cache')
 })
 
+test('Claude, which cannot list its models, is offered by the names Vajra knows, and is not started', async t => {
+  const fx = fixture(t)
+  fx.addScript('claude', `touch ${join(fx.root, 'claude-ran')}`)
+  const ui = await fx.startDashboard()
+  const { models } = await (await ui.call('/api/helpers/models?agent=claude')).json()
+  assert.ok(models.includes('haiku'))
+  assert.equal(new Set(models).size, models.length)
+  assert.equal(existsSync(join(fx.root, 'claude-ran')), false)
+  assert.deepEqual(fx.modelDirs(), [])
+})
+
 test('a model list for an agent that cannot be a helper is refused and starts nothing', async t => {
   const fx = fixture(t)
   const ui = await fx.startDashboard()
-  for (const query of ['agent=claude', 'agent=gemini', 'agent=', '']) {
+  for (const query of ['agent=made-up', 'agent=gemini', 'agent=', '']) {
     const res = await ui.call(`/api/helpers/models${query === '' ? '' : `?${query}`}`)
     assert.equal(res.status, 400, query)
     assert.match((await res.json()).error, /cannot be a helper/)

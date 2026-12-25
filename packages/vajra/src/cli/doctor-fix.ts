@@ -1,4 +1,5 @@
-import { hostCommand, hostEnvironment } from '../guard/host-program.js'
+import { hostCommand, hostEnvironment, keepProgramsOutOf } from '../guard/host-program.js'
+import { configuredWriteGrants } from '../guard/user-config.js'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { findExecutable } from '../guard/launch.js'
@@ -247,6 +248,7 @@ export async function guideFixes(problems: Problem[], io: FixIO): Promise<boolea
 
 export function runCommand(command: Command): number {
   const [program, ...args] = command.sudo ? ['sudo', ...command.argv] : command.argv
+  keepProgramsOutOf(configuredWriteGrants())
   const result = spawnSync(hostCommand(program as string), args, {
     env: hostEnvironment(),
     input: command.input,

@@ -86,6 +86,8 @@ const listed = new Map<AgentName, { at: number; models: Promise<string[]> }>()
 function askForModels(agent: AgentName): Promise<string[]> {
   const adapter = HELPER_ADAPTERS[agent]
   if (adapter === undefined) return Promise.reject(new DelegateError(`${agent} cannot be a helper`))
+  const { models } = adapter
+  if ('known' in models) return Promise.resolve([...models.known])
   const home = process.env.HOME ?? homedir()
   const cache = join(home, '.cache')
   mkdirSync(cache, { recursive: true, mode: 0o700 })
@@ -96,7 +98,7 @@ function askForModels(agent: AgentName): Promise<string[]> {
   const toolCache = projectCacheDir(project, home)
   const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
   return new Promise<string[]>((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--project', project, '--agent', agent, '--', ...adapter.listModels], {
+    const child = spawn(process.execPath, [cli, 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--project', project, '--agent', agent, '--', ...models.command], {
       cwd: '/', env: { ...process.env, XDG_STATE_HOME: join(dir, 'state'), VAJRA_DASHBOARD: '0' }, stdio: ['ignore', 'pipe', 'pipe'],
     })
     const out: Buffer[] = []
@@ -112,8 +114,8 @@ function askForModels(agent: AgentName): Promise<string[]> {
     child.on('error', error => { clearTimeout(timer); reject(new DelegateError(error.message)) })
     child.on('close', code => {
       clearTimeout(timer)
-      const models = code === 0 && size <= MAX_LIST_BYTES ? adapter.models(Buffer.concat(out).toString('utf-8')) : []
-      if (models.length > 0) return resolve([...new Set(models)].slice(0, MAX_MODELS))
+      const names = code === 0 && size <= MAX_LIST_BYTES ? models.names(Buffer.concat(out).toString('utf-8')) : []
+      if (names.length > 0) return resolve([...new Set(names)].slice(0, MAX_MODELS))
       const why = safe(errors.trim().split('\n').at(-1) ?? '').slice(0, 300)
       reject(new DelegateError(`${agent} gave no list of models${why === '' ? '' : `: ${why}`}. Type the names instead`))
     })

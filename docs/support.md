@@ -26,8 +26,8 @@ Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 
 These may change or be removed without notice.
 
-- **Helpers.** Claude hands a task to OpenCode or Codex, or OpenCode to Codex, in a
-  sandbox of its own, within limits you choose in the
+- **Helpers.** Claude hands a task to OpenCode, Codex or another Claude, or OpenCode
+  to Codex or Claude, in a sandbox of its own, within limits you choose in the
   [dashboard](dashboard.md#helpers) or with [`--delegate`](cli.md#handing-a-task-to-a-helper).
 - **cgroup2 kernel limits.** Automatic where your machine delegates a cgroup to
   you (usual on systemd; `vajra doctor` reports it), or with `--cgroup-dir`.

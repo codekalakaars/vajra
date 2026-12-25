@@ -1,6 +1,6 @@
 import { describeValue } from '../guard/policy-error.js'
 import { safe } from '../activity/sanitize.js'
-import type { AgentName } from '../guard/agents.js'
+import { helpsItsOwnKind, type AgentName } from '../guard/agents.js'
 import { HELPER_ADAPTERS } from './adapters.js'
 import { DelegateError, covers, isHidden, parseCeiling, type Ceiling } from './ceiling.js'
 import type { ConfigView } from './shown.js'
@@ -15,9 +15,9 @@ export function isHelperMain(value: unknown): value is HelperMain {
   return (HELPER_MAINS as readonly unknown[]).includes(value)
 }
 
-// An agent of the same kind would share the main agent's own login and settings folder, writable by both.
+// An agent of the same kind would share the main agent's own login and settings folder, writable by both, unless its helpers get a folder of their own.
 export function helpersFor(main: HelperMain): AgentName[] {
-  return (Object.keys(HELPER_ADAPTERS) as AgentName[]).filter(agent => agent !== main)
+  return (Object.keys(HELPER_ADAPTERS) as AgentName[]).filter(agent => agent !== main || helpsItsOwnKind(agent))
 }
 
 // `ceiling` is null while helpers are off. `kept` is the value as stored, so switching off does not lose the choices.

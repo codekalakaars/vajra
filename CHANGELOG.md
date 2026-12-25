@@ -12,7 +12,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   agents may help `vajra claude` and `vajra opencode`, with which models and
   files, and how much: minutes for each task, tasks in a session, and tasks and
   minutes a day. It is saved for every project or for one, and is off until you
-  allow it. OpenCode can now hand out tasks too, to Codex. A running session can
+  allow it. OpenCode can now hand out tasks too, to Codex and
+  Claude. A running session can
   turn its helpers off at once.
 - **Codex can be a helper (experimental).** `vajra --delegate <file> claude` can
   now hand a task to Codex as well as OpenCode. It gets your Codex login and
@@ -20,6 +21,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   login and without your saved conversations. A result that holds the login is
   refused.
   Codex's own sandbox is off there, because it cannot start inside Vajra's.
+- **Claude can be a helper too (experimental).** Claude can hand a task to a second
+  Claude, for example one with a smaller model. It gets a copy of your login that
+  cannot be renewed, in a temporary folder, and none of your settings,
+  instructions, skills or saved conversations. It has no agents of its own, no web
+  search, and no access to your account's connectors.
 
 ### Documentation
 

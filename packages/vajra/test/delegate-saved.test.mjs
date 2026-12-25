@@ -137,6 +137,24 @@ test('`vajra opencode` can have helpers too, but never another OpenCode', option
   assert.match(refused.out, /opencode cannot help opencode/)
 })
 
+test('Claude can help Claude, also when helpers are switched on only for a restart', options, async t => {
+  const asked = { ...request, agent: 'claude', model: 'haiku' }
+  const f = fixture(t, `case " $* " in *" -p "*)
+  echo two >> src/a.txt; printf '%s\\n' '{"type":"result","is_error":false,"result":"added it"}'; exit 0 ;; esac
+if [ ! -e "$HOME/.claude/again" ]; then touch "$HOME/.claude/again"; sleep 60; exit 0; fi
+${ask(asked)}`, '', {})
+  const token = `sk-ant-oat01-${'abcdefghij'.repeat(9)}`
+  put(f.home, '.claude/.credentials.json', JSON.stringify({ claudeAiOauth: { accessToken: token, refreshToken: 'x', expiresAt: Date.now() + 3_600_000, scopes: ['user:inference'] } }))
+  for (const name of Object.keys(f.env)) if (/^(ANTHROPIC|CLAUDE)/.test(name)) delete f.env[name]
+  const pty = f.terminal(['claude'])
+  await pty.waitFor(() => existsSync(join(f.home, '.claude/again')), 'the first start')
+  f.configure({ claude: { helpers: saved({ helpers: { claude: ['haiku'] } }) } })
+  const { listSessions } = await load('activity/log.js')
+  process.kill(listSessions(f.activity).find(session => session.meta.agent === 'claude').meta.pid, 'SIGUSR2')
+  await pty.waitExit(60_000)
+  assert.match(pty.output(), /ok: the helper finished and changed 1 file/)
+})
+
 test('turning helpers off stops the running one at once, and a restart does not bring them back', options, async t => {
   const f = fixture(t, `if [ -e "$HOME/.claude/again" ]; then ${looksForHelpers}; exit 0; fi
 printf '%s' '${JSON.stringify(request)}' | vajra-delegate start - > "$TMPDIR/id"

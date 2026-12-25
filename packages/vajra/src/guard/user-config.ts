@@ -371,6 +371,16 @@ export function loadUserConfig(path: string = userConfigPath(), env: Readonly<Re
   return parseUserConfig(raw, path, env)
 }
 
+// Every folder outside a project the developer lets some agent write, whichever it is. A file that cannot be used names none here: a session refuses it with its own message.
+export function configuredWriteGrants(env: Readonly<Record<string, string | undefined>> = process.env): string[] {
+  try {
+    const config = loadUserConfig(userConfigPath(env), env)
+    return config === null ? [] : [config.default, ...Object.values(config.agents)].flatMap(section => section.grants.write)
+  } catch {
+    return []
+  }
+}
+
 export function effectiveUserSettings(config: UserConfig, agent: AgentName | null): EffectiveUserSettings {
   const base = config.default
   const over = agent === null ? undefined : config.agents[agent]

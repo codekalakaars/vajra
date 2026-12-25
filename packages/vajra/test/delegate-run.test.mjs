@@ -146,7 +146,7 @@ test('a helper that runs too long, or is stopped, ends and hands on nothing', op
 test('what cannot start says so without running anything', options, async t => {
   const f = await fixture(t, `touch src/ran`)
   assert.match((await f.start({ read: ['nope/'], write: [] }).done).message, /nope/)
-  assert.deepEqual(await f.start({ agent: 'claude' }).done, { kind: 'not-started', message: 'claude cannot be run as a helper yet' })
+  assert.deepEqual(await f.start({ agent: 'other' }).done, { kind: 'not-started', message: 'other cannot be run as a helper yet' })
 })
 
 test('the policy states every key that would otherwise come from the developer\'s configuration', () => {

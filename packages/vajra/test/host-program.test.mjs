@@ -36,9 +36,18 @@ test('an ordinary session starts no program an earlier one could have planted on
   writeFileSync(join(f.home, '.config/vajra/config.json'), JSON.stringify({ version: 1, default: { grants: { write: [join(f.root, 'granted')] } } }), { mode: 0o600 })
   const env = { ...process.env, HOME: f.home, TMPDIR: f.root, VAJRA_DASHBOARD: '0', VAJRA_DISK_POLL_MS: '100', PATH: `${places.map(place => join(f.root, place)).join(':')}:${process.env.PATH}` }
   for (const key of ['XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'VAJRA_GUARD', 'CLAUDE_CONFIG_DIR']) delete env[key]
-  const ran = spawnSync(process.execPath, [join(dist, 'cli/index.js'), 'run', '--headless', '--max-disk', '1G', '--', 'sleep', '1'], { cwd: f.project, env, encoding: 'utf-8', timeout: 50_000 })
-  assert.equal(ran.status, 0, ran.stdout + ran.stderr)
-  assert.equal(existsSync(seen) ? readFileSync(seen, 'utf-8') : '', '')
+  // And with helpers, whose first use of git comes before the session itself is set up.
+  f.program('bin/claude', 'sleep 1')
+  // First, so that the real program is never the one that starts.
+  env.PATH = `${join(f.root, 'bin')}:${env.PATH}`
+  writeFileSync(join(f.root, 'limits.json'), JSON.stringify({ version: 1, helpers: { codex: ['m'] }, read: ['a'], maxMinutes: 1, maxRuns: 1 }))
+  git(f.project, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one')
+  for (const args of [['run', '--headless', '--max-disk', '1G', '--', 'sleep', '1'], ['--headless', '--max-disk', '1G', '--delegate', join(f.root, 'limits.json'), 'claude']]) {
+    const ran = spawnSync(process.execPath, [join(dist, 'cli/index.js'), ...args], { cwd: f.project, env, encoding: 'utf-8', timeout: 50_000 })
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+    assert.equal(existsSync(seen) ? readFileSync(seen, 'utf-8') : '', '', args.join(' '))
+    assert.match(ran.stderr, /warning: Vajra's own checks use \/\S*git, not \S*project\/node_modules\/\.bin\/git/)
+  }
 })
 
 test('a folder on PATH counts only when no agent could have written there', async t => {
@@ -58,10 +67,27 @@ test('a folder on PATH counts only when no agent could have written there', asyn
     assert.equal(hostProgram('tool', env(place)), null, place)
     assert.equal(hostProgram('tool', env(place, 'safe')), join(f.root, 'safe/tool'), `${place}, then a safe one`)
   }
+  mkdirSync(join(f.home, '.pyenv/.git'), { recursive: true })
+  f.program('home/.pyenv/shims/tool')
+  assert.equal(hostProgram('tool', env('home/.pyenv/shims')), join(f.home, '.pyenv/shims/tool'), 'a tool manager is installed as a checkout, and is no project')
   assert.equal(hostProgram('tool', env('home/.local/bin', 'safe')), join(f.home, '.local/bin/tool'), 'the developer\'s own order is kept')
   assert.equal(hostProgram('tool', { HOME: f.home, PATH: 'relative::.' }), null)
   assert.match(hostProgram('sh', env('project/bin')), /^\/(usr\/)?bin\/sh$/, 'the system\'s folders make up for the ones left out')
   assert.equal(hostProgram('sh', { HOME: f.home, PATH: '' }), null)
+})
+
+test('another copy than the developer\'s own is told apart, and the same one by another name is not', async t => {
+  const { passedOver, keepProgramsOutOf } = await load('guard/host-program.js')
+  const f = fixture(t)
+  for (const place of ['project/bin', 'safe']) f.program(`${place}/tool`)
+  mkdirSync(join(f.root, 'again'))
+  symlinkSync(join(f.root, 'safe/tool'), join(f.root, 'again/tool'))
+  t.after(() => keepProgramsOutOf([]))
+  keepProgramsOutOf([f.project])
+  const over = (...dirs) => passedOver('tool', { HOME: f.home, PATH: dirs.map(dir => join(f.root, dir)).join(':') })
+  assert.deepEqual(over('project/bin', 'safe'), { first: join(f.project, 'bin/tool'), used: join(f.root, 'safe/tool') })
+  assert.deepEqual(over('project/bin'), { first: join(f.project, 'bin/tool'), used: null })
+  for (const same of [['safe'], ['again', 'safe'], ['nothing-here']]) assert.equal(over(...same), null, same.join())
 })
 
 test('a program Vajra starts looks for others only in the same folders', async t => {
