@@ -1,0 +1,71 @@
+import { after, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { checkProject, findExecutable, findPrograms, findUsable, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
+
+const root = mkdtempSync(join(tmpdir(), 'vajra-desktop-'))
+after(() => rmSync(root, { recursive: true, force: true }))
+const folder = (...parts) => { const path = join(root, ...parts); mkdirSync(path, { recursive: true }); return path }
+const program = (path, text = '#!/bin/sh\n') => { writeFileSync(path, text); chmodSync(path, 0o755); return path }
+
+const project = folder('a project; $(touch nothing)')
+const inside = folder('a project; $(touch nothing)', 'node_modules', '.bin')
+const outside = folder('tools')
+const vajra = program(join(outside, 'vajra'))
+const node = program(join(outside, 'node'))
+const app = folder('app')
+
+test('only the four kinds of session start, each with --stop-with-parent and no right granted', () => {
+  assert.deepEqual(launchArgs('shell'), ['--stop-with-parent'])
+  for (const agent of ['claude', 'opencode', 'codex']) assert.deepEqual(launchArgs(agent), ['--stop-with-parent', agent])
+  for (const bad of ['run', '--network', 'claude; rm -rf /', undefined]) assert.throws(() => launchArgs(bad))
+})
+
+test('PATH loses empty, relative and in-project entries, also through a link', () => {
+  const link = join(root, 'link-into-project')
+  symlinkSync(inside, link)
+  assert.equal(safePath(['', '.', 'bin', inside, link, project, outside].join(':'), [project]), outside)
+})
+
+test('a session gets no dashboard tab, no app variables and no in-project PATH', () => {
+  const env = sessionEnv({ PATH: `${inside}:${outside}`, HOME: '/h', ELECTRON_RUN_AS_NODE: '1', npm_config_x: '1', VAJRA_DESKTOP_VAJRA: vajra, VAJRA_DASHBOARD: '1' }, { vajra, node }, project, app)
+  assert.equal(env.VAJRA_DASHBOARD, '0')
+  assert.equal(env.PATH, `${outside}:${outside}`)
+  assert.equal(env.HOME, '/h')
+  assert.deepEqual(Object.keys(env).filter(name => /^(ELECTRON_|npm_|VAJRA_DESKTOP_)/.test(name)), [])
+})
+
+test('the dashboard works in no project, so only the app and unsafe entries leave its PATH', () => {
+  const env = sessionEnv({ PATH: `.:${inside}:${app}:${outside}` }, { vajra, node }, null, app)
+  assert.equal(env.PATH, `${outside}:${inside}:${outside}`)
+})
+
+test('vajra is found by absolute PATH entries only', async () => {
+  assert.equal(findExecutable('vajra', `.:${outside}`), vajra)
+  assert.equal(findExecutable('vajra', '.'), null)
+  assert.deepEqual(await findPrograms({ PATH: outside, SHELL: '/bin/false' }), { vajra, node })
+  assert.equal(programsFrom('vajra', node), null)
+  const script = program(join(folder('alone'), 'vajra'), '#!/usr/bin/env node\n')
+  assert.equal(programsFrom(script, null), null, 'a node script with no node cannot be started')
+})
+
+test('an old or unreadable vajra is not used', async () => {
+  for (const good of ['0.0.2', '0.0.10', '0.1.0', '1.0.0\n']) assert.equal(versionProblem(good), null, good)
+  for (const bad of ['0.0.1', '', 'command not found']) assert.notEqual(versionProblem(bad), null, bad)
+  const old = folder('old')
+  program(join(old, 'vajra'), '#!/bin/sh\necho 0.0.1\n')
+  program(join(old, 'node'))
+  const found = await findUsable({ PATH: old, SHELL: '/bin/false' })
+  assert.equal(found.programs, null)
+  assert.match(found.problem, /is 0\.0\.1; the app needs 0\.0\.2/)
+})
+
+test('a folder is resolved, and one holding Vajra itself is refused', () => {
+  assert.equal(checkProject(project, { vajra, node }), project)
+  assert.throws(() => checkProject('relative', { vajra, node }))
+  assert.throws(() => checkProject(join(root, 'nothing'), { vajra, node }))
+  assert.throws(() => checkProject(vajra, { vajra, node }))
+  assert.throws(() => checkProject(root, { vajra, node }), /inside this project/)
+})

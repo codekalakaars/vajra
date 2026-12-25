@@ -1,0 +1,154 @@
+// Finding the installed vajra and saying exactly how it is started. The app holds no copy of Vajra.
+
+import { execFile } from 'node:child_process'
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+
+export const AGENTS = ['shell', 'claude', 'opencode', 'codex'] as const
+export type Agent = (typeof AGENTS)[number]
+
+export function isAgent(value: unknown): value is Agent {
+  return typeof value === 'string' && (AGENTS as readonly string[]).includes(value)
+}
+
+export interface Programs {
+  vajra: string
+  node: string
+}
+
+/** The only command lines the app starts in a terminal. Nothing here grants a right. */
+export function launchArgs(agent: Agent): string[] {
+  if (!isAgent(agent)) throw new Error('unknown kind of session')
+  return ['--stop-with-parent', ...(agent === 'shell' ? [] : [agent])]
+}
+
+function real(path: string): string {
+  try { return realpathSync(path) } catch { return resolve(path) }
+}
+
+export function isInside(child: string, parent: string): boolean {
+  const inner = real(child)
+  const outer = real(parent)
+  return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep)
+}
+
+/** PATH without empty or relative entries, and without any folder an agent working in `keepOut` could write. */
+export function safePath(path: string, keepOut: readonly string[]): string {
+  return path
+    .split(delimiter)
+    .filter(entry => isAbsolute(entry) && !keepOut.some(folder => isInside(entry, folder)))
+    .join(delimiter)
+}
+
+/** `project` is null for the dashboard, which works in no project: its PATH keeps the person's own tools. */
+export function sessionEnv(env: NodeJS.ProcessEnv, programs: Programs, project: string | null, appRoot: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [name, value] of Object.entries(env)) {
+    // What the app's own runtime and `npm start` added is no part of the person's session.
+    if (value === undefined || /^(ELECTRON_|npm_|VAJRA_DESKTOP_)/.test(name)) continue
+    out[name] = value
+  }
+  const path = safePath(env.PATH ?? '', project === null ? [appRoot] : [project, appRoot])
+  // vajra starts with `#!/usr/bin/env node`, and a desktop launcher's PATH often lacks it.
+  out.PATH = [dirname(programs.node), path].filter(part => part !== '').join(delimiter)
+  out.TERM = 'xterm-256color'
+  out.COLORTERM = 'truecolor'
+  // The app shows the dashboard itself, so a session must not open a browser tab.
+  out.VAJRA_DASHBOARD = '0'
+  return out
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+export function findExecutable(name: string, path: string): string | null {
+  for (const dir of path.split(delimiter)) {
+    if (!isAbsolute(dir)) continue
+    const candidate = join(dir, name)
+    if (isExecutableFile(candidate)) return candidate
+  }
+  return null
+}
+
+/** A shell script such as `vajra-local` runs node itself; anything else is run by the node found beside it. */
+function needsNode(path: string): boolean {
+  try { return /^#!.*\bnode\b/.test(readFileSync(path, 'utf-8').slice(0, 200)) } catch { return false }
+}
+
+export function programsFrom(vajra: string, node: string | null): Programs | null {
+  if (!isAbsolute(vajra) || !isExecutableFile(vajra)) return null
+  if (node !== null && isAbsolute(node) && isExecutableFile(node)) return { vajra, node }
+  if (needsNode(vajra)) return null
+  // A wrapper script brings its own node; its folder is only a harmless placeholder.
+  return { vajra, node: vajra }
+}
+
+function loginShellPath(env: NodeJS.ProcessEnv): Promise<string> {
+  const shell = env.SHELL !== undefined && isAbsolute(env.SHELL) ? env.SHELL : '/bin/bash'
+  return new Promise(done => {
+    execFile(shell, ['-ilc', 'printf "\\nVAJRA_PATH=%s\\n" "$PATH"'], { env, timeout: 8000 }, (_error, stdout) => {
+      done(/^VAJRA_PATH=(.*)$/m.exec(String(stdout))?.[1] ?? '')
+    })
+  })
+}
+
+/** `VAJRA_DESKTOP_VAJRA` names one explicitly; otherwise PATH, then the login shell's PATH (nvm lives there). */
+export async function findPrograms(env: NodeJS.ProcessEnv): Promise<Programs | null> {
+  const look = (path: string): Programs | null => {
+    const vajra = env.VAJRA_DESKTOP_VAJRA ?? findExecutable('vajra', path)
+    return vajra === null ? null : programsFrom(vajra, findExecutable('node', path))
+  }
+  return look(env.PATH ?? '') ?? look(await loginShellPath(env))
+}
+
+/** The oldest release the app works with: 0.0.1's terminal reset writes over a command's output. */
+export const OLDEST = [0, 0, 2] as const
+
+/** Why this version cannot be used, in words for the person, or null. */
+export function versionProblem(output: string): string | null {
+  const found = /^(\d+)\.(\d+)\.(\d+)/.exec(output.trim())
+  if (found === null) return 'The installed vajra did not give its version. Install it again with "npm install -g @codekalakaars/vajra".'
+  const have = found.slice(1, 4).map(Number)
+  const at = have.findIndex((part, index) => part !== OLDEST[index])
+  if (at === -1 || have[at]! > OLDEST[at]!) return null
+  return `The installed vajra is ${found[0]}; the app needs ${OLDEST.join('.')} or later. Update it with "npm install -g @codekalakaars/vajra".`
+}
+
+export interface Usable {
+  programs: Programs | null
+  /** Set exactly when `programs` is null. */
+  problem: string | null
+}
+
+export async function findUsable(env: NodeJS.ProcessEnv): Promise<Usable> {
+  const programs = await findPrograms(env)
+  if (programs === null) return { programs, problem: 'Vajra was not found on this machine. Install it with "npm install -g @codekalakaars/vajra", then start the app again.' }
+  const path = [dirname(programs.node), env.PATH ?? ''].join(delimiter)
+  const output = await new Promise<string>(done => {
+    execFile(programs.vajra, ['--version'], { env: { ...env, PATH: path }, timeout: 15_000 }, (_error, stdout) => done(String(stdout)))
+  })
+  const problem = versionProblem(output)
+  return { programs: problem === null ? programs : null, problem }
+}
+
+/** The folder a session works in, resolved, or an error in words for the person. */
+export function checkProject(folder: string, programs: Programs): string {
+  if (!isAbsolute(folder)) throw new Error('The folder must be a full path.')
+  let project: string
+  try {
+    project = realpathSync(folder)
+    if (!statSync(project).isDirectory()) throw new Error('not a folder')
+  } catch {
+    throw new Error(`That folder cannot be opened: ${folder}`)
+  }
+  for (const program of [programs.vajra, programs.node]) {
+    if (isInside(program, project)) throw new Error(`Vajra or Node is installed inside this project (${program}), where an agent could change it. Install it outside the project.`)
+  }
+  return project
+}

@@ -1,0 +1,228 @@
+// End to end with a real window engine, a real `vajra` and a real confined shell. Nothing is shown on
+// the screen and the person's clipboard, state and configuration are not touched.
+//   VAJRA_DESKTOP_VAJRA=$(command -v vajra) npm run smoke
+// Started by run.mjs.
+import { app, clipboard } from 'electron'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { prepare, startApp } from '../../dist/main/app.js'
+import { findUsable, sessionEnv } from '../../dist/main/vajra.js'
+
+// The folder is made and removed by run.mjs: the window engine writes into it while it exits.
+const root = process.env.VAJRA_SMOKE_ROOT
+if (root === undefined) throw new Error('use "npm run smoke"')
+for (const name of ['state', 'config', 'data', 'project']) mkdirSync(join(root, name), { recursive: true })
+const project = join(root, 'project')
+writeFileSync(join(project, 'hello.txt'), 'hello\n')
+const env = { ...process.env, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
+
+// With a display to reach, this run would open windows on it and write over the person's clipboard.
+if (process.env.DISPLAY !== undefined || process.env.WAYLAND_DISPLAY !== undefined) {
+  process.stdout.write('refusing to run with a display: use "npm run smoke"\n')
+  app.exit(2)
+  throw new Error('a display is set')
+}
+app.setPath('userData', join(root, 'data'))
+prepare()
+
+const results = []
+const check = (name, passed, detail = '') => {
+  results.push(passed)
+  process.stdout.write(`${passed ? 'ok  ' : 'FAIL'} ${name}${passed || detail === '' ? '' : `  [${detail}]`}\n`)
+}
+const sleep = ms => new Promise(done => setTimeout(done, ms))
+async function until(read, wanted, ms = 30_000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const value = await read().catch(() => undefined)
+    if (value !== undefined && wanted(value)) return value
+    if (Date.now() > end) return value
+    await sleep(200)
+  }
+}
+/** Live processes whose command line names this run's folder. */
+const leftovers = () => readdirSync('/proc').filter(name => /^\d+$/.test(name) && Number(name) !== process.pid).flatMap(pid => {
+  try {
+    const line = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replaceAll('\0', ' ')
+    return line.includes(project) ? [`${pid} ${line.slice(0, 120)}`] : []
+  } catch { return [] }
+})
+const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+const sandboxed = contents => {
+  const status = readFileSync(`/proc/${contents.getOSProcessId()}/status`, 'utf-8')
+  return /^Seccomp:\s+2$/m.test(status) && /^NoNewPrivs:\s+1$/m.test(status)
+}
+const run = (contents, code) => contents.executeJavaScript(code, true)
+
+function type(contents, text) {
+  for (const char of text) {
+    const keyCode = char === '\r' ? 'Enter' : char
+    const modifiers = /[A-Z]/.test(char) ? ['shift'] : []
+    contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+    contents.sendInputEvent({ type: 'char', keyCode: char, modifiers })
+    contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
+  }
+}
+function press(contents, keyCode, modifiers) {
+  contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+  contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
+}
+
+async function main() {
+  const { programs, problem } = await findUsable(env)
+  if (programs === null) throw new Error(`${problem} Or set VAJRA_DESKTOP_VAJRA.`)
+  const asked = []
+  let answer = true
+  const running = await startApp({
+    programs, problem, env, appRoot: fileURLToPath(new URL('../..', import.meta.url)), show: true, pollMs: 700,
+    chooseFolder: async () => project,
+    confirm: async (_window, message) => { asked.push(message); return answer },
+    tell: (_window, message) => process.stdout.write(`app said: ${message}\n`),
+    notify: () => {},
+  })
+  const { bar, dashboard } = running
+
+  if (process.env.VAJRA_SMOKE_HOLD === '1') {
+    await running.newSession('shell')
+    const held = [...running.terminals.keys()][0]
+    await until(() => run(running.terminals.get(held).view.webContents, 'window.vajraScreen()'), text => /[$#>] ?$/m.test(text))
+    process.stdout.write(`holding ${JSON.stringify({ root, pid: running.sessions.pid(held), project })}\n`)
+    await new Promise(() => {})
+  }
+
+  try {
+    const page = await until(() => run(dashboard.webContents, 'document.body.innerText'), text => /No sessions yet|Sessions/.test(text))
+    check('the dashboard loads in the app', /Sessions/.test(page ?? ''), String(page).slice(0, 80))
+    check('the dashboard signed in and left no token in its address', await until(() => run(dashboard.webContents, 'location.hash + "|" + document.body.innerText'), text => text.startsWith('|') && !/sign-in|fresh sign/i.test(text)) !== undefined)
+    check('the bar view is sandboxed', sandboxed(bar.webContents))
+    check('the dashboard view is sandboxed', sandboxed(dashboard.webContents))
+
+    const key = await run(bar.webContents, 'window.vajraBar.start("shell")').then(() => until(async () => [...running.terminals.keys()][0], found => found !== undefined))
+    check('the bar starts a shell', key !== undefined)
+    const terminal = running.terminals.get(key).view.webContents
+    const screen = () => run(terminal, 'window.vajraScreen()')
+    const pid = running.sessions.pid(key)
+    // Only a loaded view has its process, so wait for the prompt before looking at it.
+    await until(screen, text => /[$#>] ?$/m.test(text))
+    check('the terminal view is sandboxed', sandboxed(terminal))
+    terminal.focus()
+    await sleep(500)
+
+    type(terminal, 'echo guard=${VAJRA_GUARD:+yes} dash=$VAJRA_DASHBOARD sum=$((6*7))\r')
+    const echoed = await until(screen, text => /sum=42/.test(text.replace(/echo guard[^\n]*/g, '')))
+    check('typing reaches a shell confined by Vajra, and its output comes back', /guard=yes dash=\d? ?sum=42|guard=yes .*sum=42/.test(echoed), echoed.slice(-200))
+    type(terminal, 'ls -d ~/.ssh >/dev/null 2>&1 && echo ssh=seen || echo ssh=hidden-$((1+1))\r')
+    check('the home directory outside the project stays hidden', /ssh=hidden-2/.test(await until(screen, text => /ssh=(seen|hidden-2)\b/.test(text.replace(/ls -d[^\n]*/g, '')))))
+
+    const listed = await until(async () => { await running.poll(); return running.state() }, () => true)
+    const seen = await until(() => run(dashboard.webContents, 'document.body.innerText'), text => /project/.test(text))
+    check('the session appears in the dashboard', /project/.test(seen ?? ''), String(seen).slice(0, 120))
+    check('the app can match the session to its terminal', await until(async () => {
+      await running.poll()
+      const address = running.address()
+      const body = await fetch(`${address.origin}/api/sessions`, { headers: { authorization: `Bearer ${address.token}` } }).then(res => res.json())
+      return body.sessions.map(one => one.pid)
+    }, pids => pids.includes(pid)).then(pids => pids?.includes(pid) === true), `terminal pid ${pid}`)
+    check('nothing is counted as waiting', listed.waiting === 0)
+
+    // Ctrl+V must reach the program as its own byte (agents read pasted images with it).
+    type(terminal, 'stty raw -echo; printf "raw-%s " ready; head -c1 | od -An -tx1; stty sane\r')
+    await until(screen, text => /raw-ready/.test(text))
+    await run(terminal, 'window.seen = []; for (const t of ["keydown","paste"]) document.addEventListener(t, e => window.seen.push(t + ":" + e.key + ":" + e.keyCode + ":" + e.ctrlKey), true); 1')
+    press(terminal, 'V', ['control'])
+    const byte = await until(screen, text => /raw-ready\s+[0-9a-f]{2}/.test(text), 8000)
+    check('Ctrl+V reaches the program as a key', /raw-ready\s+16/.test(byte), await run(terminal, 'window.seen.join()') + ' | ' + byte.trim().slice(-120))
+
+    await clipboard.writeText('echo pasted-$((2+3))')
+    press(terminal, 'V', ['control', 'shift'])
+    await sleep(500)
+    type(terminal, '\r')
+    check('Ctrl+Shift+V pastes the clipboard', /pasted-5/.test(await until(screen, text => /pasted-5/.test(text), 8000)))
+    const before = asked.length
+    answer = false
+    await clipboard.writeText('echo no-$((1+1))\necho no-$((2+2))\n')
+    press(terminal, 'V', ['control', 'shift'])
+    await sleep(1200)
+    check('a paste of several lines is asked about, and refusing sends nothing', asked.length === before + 1 && !/no-2|no-4/.test(await screen()))
+    answer = true
+
+    // What the program in the terminal prints must not reach the clipboard or open anything.
+    await clipboard.writeText('untouched')
+    type(terminal, 'printf "\\033]52;c;%s\\007\\033]0;fake title\\007osc-%s\\n" ZXZpbA== done\r')
+    await until(screen, text => /osc-done/.test(text))
+    await sleep(300)
+    check('a program cannot write the clipboard from the terminal', await clipboard.readText() === 'untouched')
+
+    // As if the terminal view itself were taken over.
+    const reach = await run(terminal, `(async () => ({
+      node: typeof require + ' ' + typeof process,
+      bar: typeof window.vajraBar,
+      bridge: Object.keys(window.vajraTerminal).sort().join(),
+      opened: String(window.open('https://example.com')),
+      fetched: await fetch(${JSON.stringify(running.address().origin)} + '/api/sessions').then(() => 'reached', () => 'blocked'),
+    }))()`)
+    check('a terminal view has no Node, no bar bridge and no new windows', reach.node === 'undefined undefined' && reach.bar === 'undefined' && reach.opened === 'null', JSON.stringify(reach))
+    check('a terminal view has only its own five requests', reach.bridge === 'ack,input,onData,onExit,onPaste,ready,resize', reach.bridge)
+    check('a terminal view cannot call the dashboard', reach.fetched === 'blocked')
+    await run(terminal, 'location.href = "https://example.com/"; 1')
+    await sleep(700)
+    check('a terminal view cannot be navigated away', terminal.getURL() === `vajra-app://term-${key}/`, terminal.getURL())
+
+    const inside = await run(dashboard.webContents, 'typeof require + " " + typeof window.vajraBar + " " + typeof window.vajraTerminal + " " + String(window.open("https://example.com"))')
+    check('the dashboard view has no bridge into the app and opens no window', inside === 'undefined undefined undefined null', inside)
+    const home = dashboard.webContents.getURL()
+    await run(dashboard.webContents, 'location.href = "https://example.com/"; 1')
+    await sleep(700)
+    check('the dashboard view cannot leave the dashboard', dashboard.webContents.getURL() === home, dashboard.webContents.getURL())
+
+    const size = async () => {
+      type(terminal, 'clear; stty size\r')
+      await sleep(700)
+      return /^(\d+) (\d+)$/m.exec(await screen())?.slice(1).map(Number)
+    }
+    running.window.setSize(1500, 800)
+    await sleep(800)
+    const wide = await size()
+    running.window.setSize(900, 550)
+    await sleep(800)
+    const narrow = await size()
+    check('a resized window resizes the terminal', wide !== undefined && narrow !== undefined && narrow[0] < wide[0] && narrow[1] < wide[1], `${wide} then ${narrow}`)
+
+    type(terminal, 'seq 1 400000; echo flood-$((3+4))\r')
+    check('heavy output arrives in full without stalling', /flood-7/.test(await until(screen, text => /flood-7/.test(text), 90_000)))
+
+    // A restart from the dashboard replaces what is inside; the terminal and its process stay.
+    const address = running.address()
+    const auth = { authorization: `Bearer ${address.token}` }
+    const id = (await fetch(`${address.origin}/api/sessions`, { headers: auth }).then(res => res.json())).sessions.find(one => one.pid === pid).id
+    type(terminal, 'export BEFORE=restart\r')
+    await sleep(500)
+    const restarted = await fetch(`${address.origin}/api/sessions/${id}/restart`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{}' })
+    await sleep(3000)
+    type(terminal, 'clear; echo again-$((4+5)) before=${BEFORE:-gone}\r')
+    const after = await until(screen, text => /again-9 before=/.test(text), 20_000)
+    check('a restart from the dashboard keeps the same terminal working', restarted.ok && /again-9 before=gone/.test(after) && alive(pid), `${restarted.status} ${after.trim().slice(-160)}`)
+
+    await running.closeSession(key, false)
+    check('closing a terminal ends its session', await until(async () => !alive(pid) && leftovers().length === 0, done => done === true, 15_000) === true, leftovers().join(' ; '))
+
+    await running.newSession('shell')
+    const second = [...running.terminals.keys()][0]
+    const secondPid = running.sessions.pid(second)
+    await until(() => run(running.terminals.get(second).view.webContents, 'window.vajraScreen()'), text => /[$#>] ?$/m.test(text))
+    await running.shutdown()
+    check('quitting ends every session', await until(async () => !alive(secondPid) && leftovers().length === 0, done => done === true, 15_000) === true, leftovers().join(' ; '))
+  } finally {
+    await running.shutdown()
+    try { execFileSync(programs.vajra, ['ui', '--stop'], { env: sessionEnv(env, programs, homedir(), root), stdio: 'ignore' }) } catch {}
+  }
+}
+
+app.whenReady().then(main).then(
+  () => app.exit(results.every(Boolean) ? 0 : 1),
+  error => { process.stdout.write(`smoke failed: ${error.stack}\n`); app.exit(1) },
+)
+app.on('window-all-closed', () => {})

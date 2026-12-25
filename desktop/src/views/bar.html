@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vajra</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="bar">
+<header>
+  <strong>Vajra</strong>
+  <span class="new">
+    <span>New:</span>
+    <button type="button" data-agent="shell">Shell</button>
+    <button type="button" data-agent="claude">Claude Code</button>
+    <button type="button" data-agent="opencode">OpenCode</button>
+    <button type="button" data-agent="codex">Codex</button>
+  </span>
+  <nav id="tabs" aria-label="Terminals"></nav>
+  <span id="attention" role="status"></span>
+  <button type="button" id="dashboard">Dashboard</button>
+</header>
+<main>
+  <p id="problem" role="alert" hidden></p>
+  <p>Pick <b>Shell</b> or an agent above, then the folder it may work in.</p>
+</main>
+<script src="/bar.js"></script>
+</body>
+</html>

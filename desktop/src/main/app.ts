@@ -1,0 +1,340 @@
+// The window: a bar, one view for each terminal and one for the dashboard. Each is a separate,
+// sandboxed web page with its own origin, so what an agent prints in a terminal cannot reach the
+// buttons that change what agents may do.
+
+import { app, BaseWindow, clipboard, Menu, protocol, session as electronSession, WebContentsView, type Session, type WebContents } from 'electron'
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { ViewRegistry, type Channel } from './access.js'
+import { ALERTS, Attention, fetchSessions, openDashboard, type Address, type Watched } from './dashboard.js'
+import { Sessions, type Spawn } from './sessions.js'
+import { checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
+
+const require = createRequire(import.meta.url)
+const pty = require('node-pty') as { spawn: Spawn }
+
+const DIST = fileURLToPath(new URL('..', import.meta.url))
+const SCHEME = 'vajra-app'
+const BAR_HEIGHT = 44
+const DASHBOARD_PARTITION = 'vajra-dashboard'
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+const FILES: Record<string, [string, string]> = {
+  '/bar.js': ['views/bar.js', 'text/javascript'],
+  '/terminal.js': ['views/terminal.js', 'text/javascript'],
+  '/style.css': ['views/style.css', 'text/css'],
+  '/vendor/xterm.js': ['views/vendor/xterm.js', 'text/javascript'],
+  '/vendor/addon-fit.js': ['views/vendor/addon-fit.js', 'text/javascript'],
+  '/vendor/xterm.css': ['views/vendor/xterm.css', 'text/css'],
+}
+
+/** Must run before Electron is ready. */
+export function prepare(): void {
+  if (app.commandLine.hasSwitch('no-sandbox') || process.env.ELECTRON_DISABLE_SANDBOX !== undefined) {
+    throw new Error('Vajra will not run with the sandbox of its window engine turned off.')
+  }
+  app.enableSandbox()
+  protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }])
+}
+
+export interface AppHost extends Usable {
+  env: NodeJS.ProcessEnv
+  appRoot: string
+  chooseFolder(window: BaseWindow): Promise<string | null>
+  confirm(window: BaseWindow, message: string, action: string): Promise<boolean>
+  tell(window: BaseWindow, message: string): void
+  notify(title: string, body: string, clicked: () => void): void
+  show: boolean
+  pollMs: number
+}
+
+interface Terminal {
+  view: WebContentsView
+  label: string
+  exited: number | null
+}
+
+export interface BarState {
+  problem: string | null
+  sessions: { key: number; label: string; exited: number | null; waiting: boolean; selected: boolean }[]
+  dashboard: boolean
+  waiting: number
+  overloaded: number
+}
+
+function webPreferences(extra: Electron.WebPreferences): Electron.WebPreferences {
+  return { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false, devTools: process.env.VAJRA_DESKTOP_DEVTOOLS === '1', ...extra }
+}
+
+/** No new windows, and no leaving `allowed`: a page that could navigate could become another page. */
+function lockDown(contents: WebContents, allowed: () => string | null): void {
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const hold = (event: { preventDefault(): void; url: string }): void => {
+    const prefix = allowed()
+    if (prefix === null || !event.url.startsWith(prefix)) event.preventDefault()
+  }
+  contents.on('will-navigate', hold)
+  contents.on('will-redirect', hold)
+  contents.on('will-frame-navigate', hold)
+  contents.on('will-attach-webview', event => event.preventDefault())
+}
+
+function denyPermissions(session: Session, allow: (permission: string, origin: string) => boolean): void {
+  const originOf = (url: string): string => { try { return new URL(url).origin } catch { return '' } }
+  session.setPermissionRequestHandler((_contents, permission, done, details) => done(allow(permission, originOf(details.requestingUrl))))
+  session.setPermissionCheckHandler((_contents, permission, origin) => allow(permission, originOf(origin)))
+}
+
+export async function startApp(host: AppHost) {
+  const registry = new ViewRegistry()
+  const terminals = new Map<number, Terminal>()
+  const attention = new Attention()
+  const sessions = new Sessions(pty.spawn, (key, code) => {
+    const terminal = terminals.get(key)
+    if (terminal !== undefined) terminal.exited = code
+    publish()
+  })
+  let selected: number | null = null
+  let dashboardShown = true
+  let address: Address | null = null
+  let watched: Watched[] = []
+  let counts = { waiting: 0, overloaded: 0 }
+  let starting = false
+  let closed = false
+
+  protocol.handle(SCHEME, async request => {
+    const url = new URL(request.url)
+    const page = url.hostname === 'bar' ? 'bar' : /^term-\d+$/.test(url.hostname) ? 'terminal' : null
+    const file: [string, string] | undefined = page === null ? undefined : url.pathname === '/' ? [`views/${page}.html`, 'text/html'] : FILES[url.pathname]
+    if (file === undefined) return new Response('not found', { status: 404 })
+    return new Response(await readFile(join(DIST, file[0])), { headers: { 'content-type': `${file[1]}; charset=utf-8`, 'content-security-policy': CSP } })
+  })
+
+  // The app's own pages load nothing from any network, and the dashboard view only the dashboard.
+  const webRequests = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }
+  electronSession.defaultSession.webRequest.onBeforeRequest(webRequests, (_details, done) => done({ cancel: true }))
+  denyPermissions(electronSession.defaultSession, () => false)
+  const dashboardSession = electronSession.fromPartition(DASHBOARD_PARTITION)
+  dashboardSession.webRequest.onBeforeRequest(webRequests, (details, done) => done({ cancel: address === null || !details.url.startsWith(`${address.origin}/`) }))
+  // The page's copy buttons write the clipboard. Nothing else is granted.
+  denyPermissions(dashboardSession, (permission, origin) => permission === 'clipboard-sanitized-write' && origin === address?.origin)
+
+  Menu.setApplicationMenu(null)
+  const window = new BaseWindow({ width: 1400, height: 900, minWidth: 800, minHeight: 500, title: 'Vajra', show: host.show, backgroundColor: '#101214' })
+
+  const bar = new WebContentsView({ webPreferences: webPreferences({ preload: join(DIST, 'preload', 'bar.cjs') }) })
+  const barUrl = `${SCHEME}://bar/`
+  lockDown(bar.webContents, () => null)
+  registry.set(bar.webContents.id, { kind: 'bar', url: barUrl })
+  window.contentView.addChildView(bar)
+
+  const dashboard = new WebContentsView({ webPreferences: webPreferences({ partition: DASHBOARD_PARTITION }) })
+  lockDown(dashboard.webContents, () => address === null ? null : `${address.origin}/`)
+  dashboard.webContents.on('did-finish-load', () => {
+    // Stopping the dashboard from inside the app would only blank this panel.
+    void dashboard.webContents.insertCSS('#dashboard-stop-box{display:none!important}')
+  })
+  dashboard.setVisible(false)
+  window.contentView.addChildView(dashboard)
+
+  function layout(): void {
+    if (closed) return
+    const [width = 0, height = 0] = window.getContentSize()
+    const body = Math.max(0, height - BAR_HEIGHT)
+    const showDashboard = address !== null && (dashboardShown || terminals.size === 0)
+    // With nothing below it, the bar fills the window and says how to start.
+    bar.setBounds({ x: 0, y: 0, width, height: terminals.size === 0 && !showDashboard ? height : BAR_HEIGHT })
+    const side = !showDashboard ? 0 : terminals.size === 0 ? width : Math.min(Math.max(420, Math.round(width * 0.45)), Math.max(0, width - 360))
+    dashboard.setVisible(showDashboard)
+    dashboard.setBounds({ x: width - side, y: BAR_HEIGHT, width: side, height: body })
+    for (const [key, terminal] of terminals) {
+      terminal.view.setVisible(key === selected)
+      terminal.view.setBounds({ x: 0, y: BAR_HEIGHT, width: width - side, height: body })
+    }
+  }
+
+  function state(): BarState {
+    return {
+      problem: host.problem,
+      sessions: [...terminals].map(([key, terminal]) => {
+        // A restart keeps the process the app started, so its id names the same session throughout.
+        const pid = sessions.pid(key)
+        return { key, label: terminal.label, exited: terminal.exited, waiting: terminal.exited === null && watched.some(one => one.pid === pid && one.waiting), selected: key === selected }
+      }),
+      dashboard: dashboardShown,
+      ...counts,
+    }
+  }
+
+  function publish(): void {
+    if (!closed) bar.webContents.send('bar:update', state())
+  }
+
+  function select(key: number | null): void {
+    selected = key !== null && terminals.has(key) ? key : terminals.keys().next().value ?? null
+    layout()
+    publish()
+    if (selected !== null) terminals.get(selected)!.view.webContents.focus()
+  }
+
+  async function paste(contents: WebContents): Promise<void> {
+    const text = await clipboard.readText()
+    if (text === '') return
+    const lines = text.split(/\r\n|\r|\n/).length
+    if (lines > 1 && !await host.confirm(window, `Paste ${lines} lines into the terminal? Each line may run as it arrives.`, 'Paste')) return
+    if (!contents.isDestroyed()) contents.send('term:paste', text)
+  }
+
+  async function addTerminal(key: number, label: string): Promise<void> {
+    const view = new WebContentsView({ webPreferences: webPreferences({ preload: join(DIST, 'preload', 'terminal.cjs') }) })
+    const contents = view.webContents
+    const url = `${SCHEME}://term-${key}/`
+    lockDown(contents, () => null)
+    registry.set(contents.id, { kind: 'terminal', url, session: key })
+    terminals.set(key, { view, label, exited: null })
+
+    // Every terminal request goes through the registry, and acts on the session recorded for this view.
+    const on = (channel: Channel, run: (session: number, ...args: unknown[]) => void): void => {
+      contents.ipc.on(channel, (event, ...args) => {
+        const entry = registry.authorize(channel, { id: event.sender.id, isMainFrame: event.senderFrame === event.sender.mainFrame, url: event.senderFrame?.url ?? '' })
+        if (entry?.session !== undefined) run(entry.session, ...args)
+      })
+    }
+    on('term:ready', session => sessions.attach(session, {
+      data: data => { if (!contents.isDestroyed()) contents.send('term:data', data) },
+      exit: code => { if (!contents.isDestroyed()) contents.send('term:exit', code) },
+    }))
+    on('term:input', (session, data) => sessions.input(session, data))
+    on('term:resize', (session, cols, rows) => sessions.resize(session, cols, rows))
+    on('term:ack', (session, length) => sessions.ack(session, length))
+
+    // Copy and paste are decided here, on the person's own key press: the page never reads the clipboard.
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return
+      if (input.control && input.shift && input.code === 'KeyC') { event.preventDefault(); contents.copy() }
+      else if ((input.control && input.shift && input.code === 'KeyV') || (input.shift && input.code === 'Insert')) { event.preventDefault(); void paste(contents) }
+    })
+    window.contentView.addChildView(view)
+    await contents.loadURL(url)
+  }
+
+  async function newSession(agent: Agent): Promise<number | null> {
+    const programs = host.programs
+    if (starting || closed || !isAgent(agent)) return null
+    if (programs === null) {
+      host.tell(window, host.problem ?? 'Vajra cannot be used.')
+      return null
+    }
+    starting = true
+    try {
+      const folder = await host.chooseFolder(window)
+      if (folder === null || closed) return null
+      const project = checkProject(folder, programs)
+      const key = sessions.start(programs.vajra, launchArgs(agent), project, sessionEnv(host.env, programs, project, host.appRoot))
+      await addTerminal(key, `${agent} · ${basename(project) || project}`)
+      select(key)
+      return key
+    } catch (error) {
+      host.tell(window, error instanceof Error ? error.message : String(error))
+      return null
+    } finally {
+      starting = false
+    }
+  }
+
+  async function closeSession(key: number, ask = true): Promise<void> {
+    const terminal = terminals.get(key)
+    if (terminal === undefined) return
+    if (ask && terminal.exited === null && !await host.confirm(window, `Stop the session "${terminal.label}"?`, 'Stop')) return
+    await sessions.close(key)
+    if (closed || !terminals.delete(key)) return
+    registry.delete(terminal.view.webContents.id)
+    window.contentView.removeChildView(terminal.view)
+    terminal.view.webContents.close()
+    select(selected === key ? null : selected)
+  }
+
+  async function connectDashboard(): Promise<void> {
+    if (host.programs === null || closed) return
+    const found = await openDashboard(host.programs, sessionEnv(host.env, host.programs, null, host.appRoot), homedir())
+    address = found
+    // A change of fragment alone would not load the page again, and the page signs in only as it loads.
+    await dashboard.webContents.loadURL('about:blank')
+    // The reason is not passed on: it would repeat the address, token and all.
+    await dashboard.webContents.loadURL(found.url).catch(() => { throw new Error('the dashboard page did not load') })
+    layout()
+  }
+
+  let polling = false
+  async function poll(): Promise<void> {
+    if (polling || closed) return
+    polling = true
+    try {
+      if (address === null) await connectDashboard()
+      if (address === null) return
+      watched = await fetchSessions(address)
+      const seen = attention.update(watched)
+      counts = { waiting: seen.waiting, overloaded: seen.overloaded }
+      for (const alert of seen.fresh) {
+        host.notify(ALERTS[alert].title, ALERTS[alert].body, () => {
+          dashboardShown = true
+          window.show()
+          layout()
+          publish()
+        })
+      }
+      publish()
+    } catch {
+      // Stopped or restarted: ask vajra for it again at the next turn.
+      address = null
+      layout()
+    } finally {
+      polling = false
+    }
+  }
+
+  const handle = (channel: Channel, run: (...args: unknown[]) => unknown): void => {
+    bar.webContents.ipc.handle(channel, (event, ...args) => {
+      const entry = registry.authorize(channel, { id: event.sender.id, isMainFrame: event.senderFrame === event.sender.mainFrame, url: event.senderFrame?.url ?? '' })
+      if (entry === null) throw new Error('not allowed')
+      return run(...args)
+    })
+  }
+  handle('bar:state', () => state())
+  handle('bar:new', agent => { if (isAgent(agent)) void newSession(agent) })
+  handle('bar:select', key => { if (typeof key === 'number') select(key) })
+  handle('bar:close', key => { if (typeof key === 'number') void closeSession(key) })
+  handle('bar:dashboard', () => { dashboardShown = !dashboardShown; layout(); publish() })
+
+  async function shutdown(): Promise<void> {
+    if (closed) return
+    closed = true
+    clearInterval(timer)
+    await sessions.closeAll()
+    window.destroy()
+  }
+
+  let asking = false
+  window.on('close', event => {
+    if (closed) return
+    event.preventDefault()
+    if (asking) return
+    asking = true
+    const count = sessions.running().length
+    void (count === 0 ? Promise.resolve(true) : host.confirm(window, `Quit and stop ${count} running session${count === 1 ? '' : 's'}?`, 'Quit'))
+      .then(async yes => { if (yes) { await shutdown(); app.quit() } })
+      .finally(() => { asking = false })
+  })
+  window.on('resize', layout)
+
+  layout()
+  await bar.webContents.loadURL(barUrl)
+  publish()
+  const timer = setInterval(() => void poll(), host.pollMs)
+  void poll()
+
+  return { window, bar, dashboard, terminals, sessions, newSession, closeSession, select, poll, state, shutdown, paste, address: () => address }
+}

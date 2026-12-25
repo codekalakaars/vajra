@@ -1,0 +1,28 @@
+{
+  "name": "vajra-desktop",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Desktop app for Vajra: confined agent terminals and the dashboard in one window",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "dist/main/index.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "smoke": "npm run build && node test/smoke/run.mjs"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "node-pty": "1.2.0-beta.19"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "electron": "45.8.2",
+    "typescript": "5.9.3"
+  }
+}
