@@ -1,15 +1,23 @@
 import { app, dialog, Notification } from 'electron'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from './app.js'
 import { findUsable } from './vajra.js'
 
-prepare()
+try {
+  prepare()
+} catch (error) {
+  // Left uncaught, Electron would show the error and keep the program running.
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+  process.exit(1)
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   void app.whenReady().then(async () => {
-    const appRoot = fileURLToPath(new URL('../..', import.meta.url))
+    // Installed, the app is the whole folder around its program, not only the archive its code is in.
+    const appRoot = app.isPackaged ? dirname(process.execPath) : fileURLToPath(new URL('../..', import.meta.url))
     const running = await startApp({
       ...await findUsable(process.env),
       env: process.env,

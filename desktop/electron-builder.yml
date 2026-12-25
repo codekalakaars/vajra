@@ -1,0 +1,57 @@
+# The Debian package. No AppImage: on Ubuntu 24.04 and later one either fails to start or runs with
+# the window engine's sandbox off. A .deb installs the AppArmor profile that lets the sandbox work.
+appId: sh.vajra.desktop
+productName: Vajra
+directories:
+  output: dist-packages
+  buildResources: assets
+# Compiled code and node-pty only; the terminal library is copied into dist/ by the build.
+files:
+  - dist/**
+  - package.json
+  - "!node_modules/node-pty/{src,deps,third_party,scripts,binding.gyp}"
+  - "!node_modules/node-pty/prebuilds/{darwin-*,win32-*,linux-arm64}"
+  - "!node_modules/node-pty/**/*.map"
+  - "!node_modules/node-addon-api"
+asar: true
+asarUnpack:
+  - node_modules/node-pty/prebuilds/**
+# node-pty ships its Linux binary.
+npmRebuild: false
+publish: null
+# What the packaged program will not do, whatever its environment or command line says.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+linux:
+  target:
+    - target: deb
+      arch: [x64]
+  executableName: vajra-desktop
+  syncDesktopName: true
+  icon: assets/icon.png
+  category: Development
+  synopsis: Confined AI agent terminals and the Vajra dashboard
+  description: Runs Claude Code, OpenCode and Codex confined by the vajra command, with the dashboard beside them. Needs vajra 0.0.2 or later (npm install -g @codekalakaars/vajra).
+  maintainer: The Vajra project (https://github.com/codekalakaars/vajra)
+  vendor: Vajra
+deb:
+  artifactName: vajra-desktop_${version}_${arch}.deb
+  packageCategory: devel
+  priority: optional
+  depends:
+    - bubblewrap
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libgbm1
+    - libasound2t64 | libasound2
+  recommends: []
