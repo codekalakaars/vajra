@@ -2,7 +2,7 @@
 // sandboxed web page with its own origin, so what an agent prints in a terminal cannot reach the
 // buttons that change what agents may do.
 
-import { app, BaseWindow, clipboard, Menu, protocol, session as electronSession, WebContentsView, type Session, type WebContents } from 'electron'
+import { app, BaseWindow, clipboard, Menu, nativeTheme, protocol, session as electronSession, WebContentsView, type Session, type WebContents } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -123,6 +123,8 @@ export async function startApp(host: AppHost) {
   denyPermissions(dashboardSession, (permission, origin) => permission === 'clipboard-sanitized-write' && origin === address?.origin)
 
   Menu.setApplicationMenu(null)
+  // The dashboard follows the system's colours; the rest of the app is dark.
+  nativeTheme.themeSource = 'dark'
   const window = new BaseWindow({ width: 1400, height: 900, minWidth: 800, minHeight: 500, title: 'Vajra', show: host.show, backgroundColor: '#101214' })
 
   const bar = new WebContentsView({ webPreferences: webPreferences({ preload: join(DIST, 'preload', 'bar.cjs') }) })
