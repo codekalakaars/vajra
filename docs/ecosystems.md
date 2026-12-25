@@ -160,6 +160,15 @@ prints the refused hosts; a host the tool really needs goes in the table above a
 - Missing tools are skipped. `COMPOSER_PHAR=/path` gives Composer as a phar.
 - A registry that answers `429 Too Many Requests` (after one retry) is reported
   as skipped: that preset was not verified in that run.
+- `cabal` can catch Hackage's index while it changes ("Invalid hash for
+  <repo>/snapshot.json"). It is tried up to three times, 75 seconds apart, because
+  Hackage's servers keep each file for 60 seconds. After that it fails. The same
+  holds when Maven Central says that a package it has does not exist.
+- Some GitHub-hosted machines send `api.github.com` to a proxy of GitHub's at
+  `127.0.0.2` ([report](https://github.com/actions/runner-images/issues/15583)),
+  which Vajra refuses as it should. `scripts/ci-public-dns.sh` switches such a
+  machine to its ordinary DNS. If that does not help, the preset is reported as
+  skipped, with the address.
 - CI's `registry-presets` job runs it, informationally.
 - Passed here on 2026-12-10: npm, pypi, go, crates, maven, gradle (core plugin),
   packagist, jsr.
