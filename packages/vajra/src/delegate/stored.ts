@@ -76,7 +76,9 @@ export function widening(before: Ceiling | null, after: Ceiling | null): string[
 export function wideningSentence(main: HelperMain, project: string | null, before: Ceiling | null, after: Ceiling | null): string | null {
   const parts = widening(before, after)
   if (parts.length === 0) return null
-  return `Allow helpers for ${main} in ${project === null ? 'every project' : `the project ${safe(JSON.stringify(project))}`}: ${parts.join('; ')}. What a helper reads goes to its model's provider and can come back to ${main}, its own login and saved conversations included.`
+  // Said too, because a choice that hides less is another choice: otherwise one confirmed with these hidden could save one without.
+  const hidden = after === null || after.hide.length === 0 ? '' : ` Never shown to them: ${after.hide.map(entry => JSON.stringify(entry)).join(', ')}.`
+  return `Allow helpers for ${main} in ${project === null ? 'every project' : `the project ${safe(JSON.stringify(project))}`}: ${parts.join('; ')}.${hidden} What a helper reads goes to its model's provider and can come back to ${main}, its own login and saved conversations included.`
 }
 
 // Saved limits are for every session, also one the developer gave less: a helper then gets no more than the session itself. (A --delegate file is written for one session and may go beyond it, which is said at the start.)

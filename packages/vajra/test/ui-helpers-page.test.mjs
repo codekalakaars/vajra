@@ -607,6 +607,7 @@ test('opening and saving a choice sends back exactly what was saved', async () =
     helperPolicy({ read: ['./', 'src/'], write: ['./'] }),
     helperPolicy({ read: ['./'], write: [] }),
     helperPolicy({ read: ['src/', 'a b.txt'], write: ['src/'], maxRunsPerDay: 3, maxMinutesPerDay: 9 }),
+    helperPolicy({ read: [' odd name ', 'src/'], write: [], hide: ['src/ends with a space '] }),
   ]
   for (const kept of same) {
     const h = boot({ helpers: helperView({ claude: kept }) })

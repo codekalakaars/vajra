@@ -261,7 +261,7 @@ test('wideningSentence is null exactly when widening is empty', () => {
 test('the confirmation names the project, and tells different choices apart', () => {
   const on = over => ceiling(over)
   const say = (project, over) => wideningSentence('claude', project, null, on(over))
-  const all = [say(null, {}), say('/a', {}), say('/b', {}), say(null, { read: ['./'], write: [] }), say(null, { read: ['the whole project'], write: [] }), say(null, { read: ['a, b'], write: [] }), say(null, { read: ['a', 'b'], write: [] })]
+  const all = [say(null, {}), say('/a', {}), say('/b', {}), say(null, { read: ['./'], write: [] }), say(null, { read: ['the whole project'], write: [] }), say(null, { read: ['a, b'], write: [] }), say(null, { read: ['a', 'b'], write: [] }), say(null, { hide: ['src/private/'] })]
   assert.equal(new Set(all).size, all.length)
   assert.match(all[1], /for claude in the project "\/a":/)
 })

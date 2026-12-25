@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 import type { Ceiling } from './ceiling.js'
@@ -34,7 +34,7 @@ export interface DelegateBroker {
 }
 
 function ceilingAnswer(ceiling: Ceiling | null): Answer {
-  if (ceiling === null) return { ok: false, error: 'the user has turned helpers off for this session' }
+  if (ceiling === null) return { ok: false, error: 'helpers are off in this session' }
   const { helpers, ...rest } = ceiling
   return { ok: true, ceiling: { helpers: Object.fromEntries(helpers), ...rest } }
 }
@@ -111,12 +111,17 @@ export function startDelegateBroker(options: { parent: string; desk: Desk }): De
       if (!ID.test(id)) throw new Error('not a helper id')
       const folder = join(results, id)
       mkdirSync(folder, { mode: 0o700 })
-      writeFileSync(join(folder, 'summary.txt'), files.summary, { mode: 0o600, flag: 'wx' })
-      writeFileSync(join(folder, 'changes.patch'), files.patch, { mode: 0o600, flag: 'wx' })
+      try {
+        writeFileSync(join(folder, 'summary.txt'), files.summary, { mode: 0o600, flag: 'wx' })
+        writeFileSync(join(folder, 'changes.patch'), files.patch, { mode: 0o600, flag: 'wx' })
+      } catch (error) {
+        rmSync(folder, { recursive: true, force: true })
+        throw error
+      }
       published.add(id)
     },
     forget: () => {
-      for (const id of published) rmSync(join(results, id), { recursive: true, force: true })
+      for (const id of readdirSync(results)) rmSync(join(results, id), { recursive: true, force: true })
       published.clear()
     },
     close: () => {

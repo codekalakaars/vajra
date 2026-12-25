@@ -69,6 +69,7 @@ export const helpersScript = `
     if (choice) choice.options.forEach(function (option) { models[option.agent] = ((from.helpers || {})[option.agent] || []).slice(); });
     helpersDraft = {
       enabled: from.enabled === true,
+      saved: [].concat(read, write, from.hide || []),
       models: models,
       search: Object.create(null),
       typed: Object.create(null),
@@ -87,7 +88,9 @@ export const helpersScript = `
   }
   function helpersValue() {
     var draft = helpersDraft;
-    var entries = function (text) { return text.split('\\n').map(function (item) { return item.trim(); }).filter(function (item) { return item !== ''; }); };
+    // A saved name keeps its spaces; what is typed is trimmed.
+    var known = helpersDraft.saved;
+    var entries = function (text) { return text.split('\\n').map(function (item) { return known.indexOf(item) >= 0 ? item : item.trim(); }).filter(function (item) { return item !== ''; }); };
     var helpers = {};
     Object.keys(draft.models).forEach(function (agent) { if (draft.models[agent].length) helpers[agent] = draft.models[agent].slice(); });
     // Off with nothing chosen is only "off"; the rest would be refused as unfinished.

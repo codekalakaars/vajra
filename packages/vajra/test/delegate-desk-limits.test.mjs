@@ -232,6 +232,19 @@ test('an approval covers only what it showed: a daily limit used up meanwhile st
   }
 })
 
+test('answers from before a change of limits are gone, also the words of an error', async () => {
+  for (const change of [d => d.revoke(), d => d.setCeiling(limits({ maxMinutes: 4 }))]) {
+    const d = desk()
+    const { id } = await d.submit(inside)
+    d.started[0].finish({ kind: 'agent-failed', message: 'private words' })
+    assert.equal((await d.wait(id, 1000)).outcome.message, 'private words')
+    change(d)
+    const { outcome: left } = await d.wait(id, 0)
+    assert.equal(left.kind, 'agent-failed')
+    assert.doesNotMatch(left.message, /private/)
+  }
+})
+
 test('when today throws, the request is refused and nothing starts', async () => {
   let reserves = 0
   const d = desk({

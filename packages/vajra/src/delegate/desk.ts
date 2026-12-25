@@ -141,7 +141,7 @@ export function createDesk(options: DeskOptions): Desk {
   const submit = async (value: unknown): Promise<Submitted> => {
     if (closed) return { refused: 'the session is ending' }
     if (open !== null) return { refused: 'another helper is running or waiting for approval; one is handled at a time' }
-    if (ceiling === null) return { refused: 'the user has turned helpers off for this session' }
+    if (ceiling === null) return { refused: 'helpers are off in this session' }
     let today: DayUse
     try {
       today = options.ledger?.today() ?? { runs: 0, minutes: 0 }
@@ -210,6 +210,10 @@ export function createDesk(options: DeskOptions): Desk {
 
   const setCeiling = (next: Ceiling | null): void => {
     ceiling = revoked ? null : next
+    // What an earlier helper had to say can quote what it read, an error included.
+    for (const job of jobs.values()) {
+      if (job.state.state === 'ended') job.state = { state: 'ended', outcome: { kind: job.state.outcome.kind, message: 'the user has changed what helpers may do since, so this answer is gone' } }
+    }
     if (open === null || open === 'arriving') return
     if (open.pending !== null) end(open, { kind: 'stopped', message: 'the user changed what helpers may do before this was answered' })
     else stop(open.id)

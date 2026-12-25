@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -176,4 +176,15 @@ test('a wait ends with its connection', async t => {
   client.destroy()
   for (let i = 0; i < 50 && ended.length === 0; i++) await delay(10)
   assert.deepEqual(ended, [id])
+})
+
+test('a reply that could not be written whole is not left behind, and forgetting takes every reply away', async t => {
+  const { broker } = await session(t)
+  const id = 'a'.repeat(12)
+  // The patch cannot be written: a number is not data.
+  assert.throws(() => broker.publish(id, { summary: 'half a reply', patch: 7 }))
+  assert.deepEqual(readdirSync(join(broker.dir, 'results')), [])
+  broker.publish(id, { summary: 'whole', patch: Buffer.from('patch') })
+  broker.forget()
+  assert.deepEqual(readdirSync(join(broker.dir, 'results')), [])
 })

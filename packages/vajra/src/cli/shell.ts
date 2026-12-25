@@ -81,6 +81,7 @@ export interface SessionRunOptions {
   // Set for a helper's session: see LaunchPolicyOptions.noConfigGrants.
   noConfigGrants?: boolean
   keepOut?: string[]
+  keepUnchanged?: string[]
   lockAgentSettings?: boolean
   agentLogin?: string
   publishPorts?: number[]
@@ -103,7 +104,7 @@ export interface SessionRunOptions {
   delegate?: string
   // Started as `vajra claude` or `vajra opencode`, not through `vajra run`.
   namedAgent?: boolean
-  delegation?: { dir: string; record: import('../delegate/session.js').DelegateRecord }
+  delegation?: { dir: string; record: import('../delegate/session.js').DelegateRecord; check: (mounts: readonly string[]) => string | null }
   cgroupDir?: string
   cgroupMode?: CgroupMode
 }
@@ -381,6 +382,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
         ...(options.agentLogin !== undefined ? { agentLogin: options.agentLogin } : {}),
         ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
+        ...(options.keepUnchanged !== undefined ? { keepUnchanged: options.keepUnchanged } : {}),
         ...(options.clipboardBroker !== undefined ? { clipboardBroker: options.clipboardBroker } : {}),
         ...(options.delegation !== undefined ? { delegateDir: options.delegation.dir } : {}),
         ...policyInput,
@@ -391,6 +393,9 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         cgroup: { mode: cgroupMode, limits: cgroupLimits, ...(options.cgroupDir !== undefined ? { parentDir: options.cgroupDir } : {}) },
         workingDir: options.workingDir,
       }))
+      // With the finished mounts in hand: a session that could reach what decides about its helpers has none. The command is there and says so.
+      const helpersOff = options.delegation?.check(launch.args) ?? null
+      if (helpersOff !== null) launch.messages.push(`vajra: helpers are off in this session: ${helpersOff}`)
       for (const line of launch.messages) process.stderr.write(displayLine(line))
       if (options.permissionsRun.id === null || currentActivityLog() !== null) startRecording(projectRoot, request, options, resolution)
       // A restart can turn recording on that the first start left off (the Settings tab changes it). The record's sources only ever widen: events already recorded stay visible when a later restart records less.
@@ -409,7 +414,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         name: options.name ?? currentActivityLog()?.name ?? defaultSessionName(knownAgent, projectRoot),
         agent: currentActivityLog()?.agent ?? knownAgent,
         command: request.kind === 'command' ? redactArgv(request.command) : null,
-        ...(options.delegation !== undefined ? { delegate: options.delegation.record } : {}),
+        ...(options.delegation !== undefined && helpersOff === null ? { delegate: options.delegation.record } : {}),
         overrides: { ...(options.grants ?? noGrants()), from: options.permissionsFrom ?? null, network: options.networkMode ?? null, git: options.gitMode ?? null },
       }
       // Each revision starts from the one before it: a settings change must not bring back a host removed since the start, nor a network change an old setting.
@@ -778,7 +783,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           pending: () => delegation?.desk.pending() ?? null,
           decide: (id, digest, allow) => delegation?.desk.decide(id, digest, allow) ?? false,
           ceiling: () => delegation?.desk.ceiling() ?? null,
-          revoke: () => { delegation?.desk.revoke() },
+          revoke: () => { delegation?.revoke() },
         },
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
@@ -932,7 +937,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         }
       }
       if (savedHelpersApply) await useSavedHelpers(next)
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, ...(headless ? {} : { clipboardBroker: ensureClipboardBroker }), ...(delegationNow() !== null ? { delegation: { dir: delegationNow()!.broker.dir, record: delegationNow()!.record() } } : {}), workingDir: resolved.workingDir, policyState, permissionsRun, settingsState, ...(learnCollector !== null ? { learnCollector } : {}) })
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, ...(headless ? {} : { clipboardBroker: ensureClipboardBroker }), ...(delegationNow() !== null ? { delegation: { dir: delegationNow()!.broker.dir, record: delegationNow()!.record(), check: delegationNow()!.check } } : {}), workingDir: resolved.workingDir, policyState, permissionsRun, settingsState, ...(learnCollector !== null ? { learnCollector } : {}) })
       controlsReady = true
       learnSessionStarted = true
       control ??= await startControlOnce()

@@ -14,6 +14,7 @@ import { DelegateError, type DelegateRequest } from './ceiling.js'
 import { makeCopy } from './copy.js'
 import { LoginError, environmentSecrets, holdsSecret, loginHasRunOut, loginSecrets, readLogin, secretPieces, type HelperLogin } from './login.js'
 import type { Helper, Outcome } from './desk.js'
+import { protectedPlaces } from './protected.js'
 import { ResultRefused, collectResult, type Change } from './result.js'
 
 // Runs one approved helper from start to end, on the host: its copy, its own ordinary Vajra session, and the patch from what it left.
@@ -190,8 +191,10 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         writeFileSync(taskFile, request.task, { mode: 0o400, flag: 'wx' })
         const policy = join(dir, 'policy.json')
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
+        // The helper's own folder is one of those beside the patches, so a name next to it stands for them all: only a mount that holds every helper's folder holds this.
+        const kept = protectedPlaces(join(options.root, 'patches'), places.env)
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
         ], request.minutes * (options.minuteMs ?? 60_000), login)
         // Checked before it is recorded: the hosts told to the main agent come from here too.

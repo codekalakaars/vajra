@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -206,6 +206,62 @@ test('Vajra\'s own configuration or program inside the project turns helpers off
   assert.match(result.out, /helpers are off in this session: .*configuration/)
 })
 
+const offNow = ({ out }, why) => {
+  assert.match(out, /helpers are off in this session: /, out)
+  assert.match(out, why, out)
+  assert.match(out, /^ceiling 1$/m, 'and the command says so')
+}
+const asksCeiling = 'vajra-delegate ceiling; echo "ceiling $?"'
+
+test('a session that could reach the record of limits or approve its own requests gets no helpers', options, async t => {
+  const f = fixture(t, asksCeiling)
+  f.env.XDG_STATE_HOME = join(f.home, '.claude')
+  offNow(await f.atTerminal(['claude']), /\.claude\/vajra/)
+})
+
+test('a folder granted because of a PATH entry beside it counts as reachable', options, async t => {
+  const f = fixture(t, asksCeiling)
+  mkdirSync(join(f.home, '.local/share/bin'), { recursive: true })
+  f.env.PATH += `:${join(f.home, '.local/share/bin')}`
+  offNow(await f.atTerminal(['claude']), /\.local\/share/)
+})
+
+test('a helper that could change Vajra\'s configuration, record or program is not started', options, async t => {
+  for (const what of ['config', 'state']) {
+    const f = fixture(t, ask(), `touch "$HOME/.cache/opencode/vajra/marker"\n${addsLine}`)
+    const inside = join(f.home, '.cache/opencode')
+    mkdirSync(inside, { recursive: true })
+    if (what === 'config') {
+      put(inside, 'vajra/config.json', JSON.stringify({ version: 1, agents: { claude: { helpers: saved() } } }))
+      chmodSync(join(inside, 'vajra'), 0o700)
+      f.env.XDG_CONFIG_HOME = inside
+    } else f.env.XDG_STATE_HOME = inside
+    const { out } = await f.atTerminal(['claude'])
+    assert.match(out, /not-started/, `${what}: ${out}`)
+    assert.equal(existsSync(join(inside, 'vajra/marker')), false, what)
+  }
+})
+
+test('turning helpers off, and a restart with other limits, take earlier answers away', options, async t => {
+  const f = fixture(t, `if [ -e "$HOME/.claude/id" ]; then vajra-delegate wait "$(cat "$HOME/.claude/id")"; exit 0; fi
+${ask()}; echo "$id" > "$HOME/.claude/id"
+${ask()}; touch "$HOME/.claude/ready"; sleep 60`, `case "$(ls "$HOME/.local/share/opencode")" in *first*) ${said('PRIVATE REPLY')} ;; *) touch "$HOME/.local/share/opencode/first"; echo '{"type":"error","error":{"message":"PRIVATE ERROR"}}' ;; esac`)
+  const pty = f.terminal(['claude'])
+  await pty.waitFor(() => existsSync(join(f.home, '.claude/ready')), 'both helpers to end')
+  const { listSessions } = await load('activity/log.js')
+  const { pid } = listSessions(f.activity).find(session => session.meta.agent === 'claude').meta
+  const folder = readdirSync(join(f.root, 'tmp')).find(name => name.startsWith('vajra-delegate-'))
+  const replies = () => readdirSync(join(f.root, 'tmp', folder, 'results'))
+  assert.equal(replies().length, 1)
+  assert.equal((await controlCall(controlSocketPath(pid, f.env), '/api/helpers-off', { method: 'POST', body: {} })).status, 200)
+  assert.deepEqual(replies(), [])
+  assert.equal(readdirSync(join(f.home, '.local/share/vajra/delegations')).length, 1, 'the developer keeps the patch')
+  const mark = pty.mark()
+  process.kill(pid, 'SIGUSR2')
+  await pty.waitExit(60_000)
+  assert.doesNotMatch(pty.textSince(mark), /PRIVATE/)
+})
+
 test('a project without a commit gets no helpers, and still runs', options, async t => {
   const f = fixture(t, looksForHelpers)
   rmSync(join(f.project, '.git'), { recursive: true }); f.git('init', '-q')
@@ -278,4 +334,12 @@ test('an OpenCode helper cannot hand its task on, whatever the user or the proje
     assert.equal(made.experimental.subagent_depth, 0)
   }
   assert.equal(settings(JSON.stringify({ theme: 'x' })).theme, 'x')
+})
+
+test('a mount that could change what runs outside the sandbox is refused, and one that only reads it is not', async () => {
+  const { refuseReach } = await load('cli/session-launch.js')
+  const check = (...mount) => () => refuseReach([], [...mount, '--', 'sh'], [], [], ['/opt/vajra', '/opt/node/bin/node'])
+  for (const source of ['/opt/vajra', '/opt/vajra/dist', '/opt', '/opt/node/bin']) assert.throws(check('--bind', source, source), /could change/, source)
+  for (const source of ['/opt/vajra', '/opt', '/usr']) assert.doesNotThrow(check('--ro-bind', source, source), source)
+  assert.doesNotThrow(check('--bind', '/opt/vajra-other', '/opt/vajra-other'))
 })

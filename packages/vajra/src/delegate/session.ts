@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
 import type { ConfigView } from './shown.js'
 import { rightsBeyondSession } from './shown.js'
@@ -13,7 +12,9 @@ import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
 import { lastCommit, projectPrefix } from './copy.js'
 import { createDesk, type DayLedger, type Desk } from './desk.js'
 import { keepGitOutOf } from './git.js'
+import { PROGRAMS, protectedPlaces, standIns } from './protected.js'
 import { helpersFor, isHelperMain } from './stored.js'
+import { refuseReach } from '../cli/session-launch.js'
 import type { Change } from './result.js'
 import { createRunner } from './run.js'
 
@@ -41,6 +42,10 @@ export interface DelegationSession {
   broker: DelegateBroker
   // What the permissions record says about the limits now in force.
   record: () => DelegateRecord
+  // Looks at the mounts the session is about to get. If they reach what decides about helpers, turns helpers off and says why.
+  check: (mounts: readonly string[]) => string | null
+  // Off for the rest of the session, with everything earlier helpers said.
+  revoke: () => void
   // For a restart: the limits and folders of the next segment. Null limits mean helpers are off in it.
   update: (limits: { ceiling: Ceiling; saved: SavedFrom } | null, folders: Folders) => void
   // Said before the agent starts: what is allowed, and what helpers may have that this session does not.
@@ -164,7 +169,7 @@ export async function openDelegation(options: {
   const profile = AGENTS.filter(agent => agent.name === main)
   const places = { home: options.home, env }
   // With the folders of Vajra's own that stand in for one of the agent's.
-  const agentStateFolders = profile.flatMap(agent => [...agent.write(places), ...(agent.concealed?.(places) ?? []).flatMap(folder => (folder.writable && folder.redirectSource !== undefined ? [folder.redirectSource(places)] : []))])
+  const agentStateFolders = [...profile.flatMap(agent => agent.write(places)), ...(main === 'opencode' ? standIns(places) : [])]
   const readOnlyFolders = profile.flatMap(agent => agent.read(places))
   const limits = 'file' in options.limits ? readCeiling(options.limits.file, options.projectRoot, [...agentStateFolders, ...options.folders.write]) : { ceiling: options.limits.ceiling, hash: hashOf(options.limits.ceiling) }
   for (const agent of limits.ceiling.helpers.keys()) {
@@ -179,7 +184,7 @@ export async function openDelegation(options: {
   const setFolders = (folders: Folders): void => {
     if (inside(existingRealPath(root), realpathSync(options.projectRoot))) throw new DelegateError('the folder for helpers\' copies is inside the project; set XDG_DATA_HOME to a folder outside it')
     const why = reachable({
-      root, config: dirname(userConfigPath(env)), programs: [fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, ''), process.execPath],
+      root, config: dirname(userConfigPath(env)), programs: PROGRAMS,
       own: agentStateFolders, read: [...readOnlyFolders, ...folders.read], write: [options.projectRoot, ...folders.write], path: env.PATH ?? '',
     })
     if (why !== null) throw new DelegateError(why)
@@ -244,6 +249,21 @@ export async function openDelegation(options: {
       }
       record = { sha256: hashOf(next.ceiling), saved: next.saved }
       if (!same) desk.setCeiling(next.ceiling)
+    },
+    revoke: () => {
+      desk.revoke()
+      made.forget()
+    },
+    check: mounts => {
+      const { keepOut: kept, unchanged } = protectedPlaces(root, env)
+      try {
+        refuseReach(kept, mounts, [], [], unchanged)
+        return null
+      } catch (error) {
+        desk.setCeiling(null)
+        made.forget()
+        return (error instanceof Error ? error.message : String(error)).replace(/^vajra: /, '').replace(/; refusing to start$/, '')
+      }
     },
     messages: say(limits.ceiling, options.own),
     close: async () => {
