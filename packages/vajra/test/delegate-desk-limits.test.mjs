@@ -128,14 +128,13 @@ test('setCeiling closes a waiting request and applies the new limits to the next
   assert.deepEqual(d.pending().beyond, [{ what: 'minutes', value: '5' }])
 })
 
-test('setCeiling leaves a running helper alone and keeps runs counted toward maxRuns', async () => {
+test('setCeiling stops a running helper, whose result was made under the old limits, and keeps runs counted toward maxRuns', async () => {
   const d = desk()
   const first = await d.submit(inside)
   d.setCeiling(limits({ maxRuns: 2 }))
-  assert.equal(d.started[0].stops, 0)
-  assert.deepEqual(await d.wait(first.id, 0), { state: 'running' })
+  assert.equal(d.started[0].stops, 1)
   d.started[0].finish(ok)
-  assert.equal(await outcome(d, first.id), 'ok')
+  assert.equal(await outcome(d, first.id), 'stopped')
   const second = await d.submit(inside)
   assert.equal(second.state, 'running')
   d.started[1].finish(ok)
@@ -156,7 +155,7 @@ test('setCeiling(null) refuses requests until a ceiling is set again', async () 
   assert.equal((await d.submit(inside)).state, 'running')
 })
 
-test('reserve is called once before start with the ceiling for a fit and with null for an approval, never for a refusal or denial', async () => {
+test('reserve is called once before start with the limits that still hold, never for a refusal or denial', async () => {
   const cap = limits()
   const events = []
   const booked = ledger({ reserve: () => { events.push('reserve'); return true } })
@@ -175,7 +174,7 @@ test('reserve is called once before start with the ceiling for a fit and with nu
   assert.equal(booked.calls.length, 1)
   assert.ok(d.decide(waiting.id, d.pending().digest, true))
   assert.equal(booked.calls.length, 2)
-  assert.equal(booked.calls[1].ceiling, null)
+  assert.equal(booked.calls[1].ceiling.maxRunsPerDay, cap.maxRunsPerDay)
   assert.deepEqual(events, ['reserve', 'start', 'reserve', 'start'])
   d.started[1].finish(ok)
   assert.equal(await outcome(d, waiting.id), 'ok')
@@ -211,6 +210,25 @@ test('when reserve returns false or throws, the helper does not start, the outco
     const second = await d.submit(inside)
     assert.equal(second.state, 'running', mode)
     assert.equal(d.started.length, 1, mode)
+  }
+})
+
+test('an approval covers only what it showed: a daily limit used up meanwhile stops the run', async () => {
+  const cap = limits({ maxRunsPerDay: 5, maxMinutesPerDay: 50 })
+  const cases = [
+    [outside, { runs: 0, minutes: 0 }, { maxRunsPerDay: 5, maxMinutesPerDay: 50 }],
+    [inside, { runs: 5, minutes: 0 }, { maxRunsPerDay: undefined, maxMinutesPerDay: 50 }],
+    [inside, { runs: 0, minutes: 50 }, { maxRunsPerDay: 5, maxMinutesPerDay: undefined }],
+  ]
+  for (const [request, today, still] of cases) {
+    const book = ledger({ today, reserve: () => false })
+    const d = desk({ ceiling: cap, ledger: book })
+    const { id } = await d.submit(request)
+    assert.ok(d.decide(id, d.pending().digest, true))
+    assert.equal(await outcome(d, id), 'not-started')
+    assert.equal(d.started.length, 0)
+    const { maxRunsPerDay, maxMinutesPerDay } = book.calls[0].ceiling
+    assert.deepEqual({ maxRunsPerDay, maxMinutesPerDay }, still)
   }
 })
 

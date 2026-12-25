@@ -44,6 +44,8 @@ export const helpersScript = `
   var helpersBusy = false;
   var helperModels = Object.create(null);
   var WHOLE_PROJECT = './';
+  // Goes up each time the window opens or a new answer is awaited: an answer to an earlier question is dropped.
+  var helpersTurn = 0;
 
   function helperChoice() {
     if (!helpersData) return null;
@@ -58,7 +60,11 @@ export const helpersScript = `
   function startHelpersDraft() {
     var choice = helperChoice();
     var from = savedHelpers() || (choice && choice.everywhere) || {};
-    var whole = !from.read || from.read.indexOf(WHOLE_PROJECT) >= 0;
+    // A choice with limits is a full one, and what it leaves out it does not allow. The two ticks for the whole project are used only when they say exactly the same.
+    var full = from.maxMinutes !== undefined;
+    var read = from.read || [];
+    var write = from.write || [];
+    var whole = !full || (read.length === 1 && read[0] === WHOLE_PROJECT && (!write.length || (write.length === 1 && write[0] === WHOLE_PROJECT)));
     var models = Object.create(null);
     if (choice) choice.options.forEach(function (option) { models[option.agent] = ((from.helpers || {})[option.agent] || []).slice(); });
     helpersDraft = {
@@ -67,9 +73,9 @@ export const helpersScript = `
       search: Object.create(null),
       typed: Object.create(null),
       whole: whole,
-      read: whole ? '' : lines(from.read),
-      write: whole ? '' : lines(from.write),
-      changes: !from.read || (from.write || []).length > 0,
+      read: whole ? '' : lines(read),
+      write: whole ? '' : lines(write),
+      changes: !full || write.length > 0,
       hide: lines(from.hide),
       hosts: lines(from.hosts),
       maxMinutes: String(from.maxMinutes || 20),
@@ -102,12 +108,15 @@ export const helpersScript = `
   }
   function helpersQuery() { return '/api/helpers' + (helpersSession ? '?session=' + encodeURIComponent(helpersSession) : ''); }
   function loadHelpers() {
+    var turn = ++helpersTurn;
     return api(helpersQuery()).then(function (data) {
+      if (turn !== helpersTurn) return;
       helpersData = data;
       if (!data.project) helpersForProject = false;
       startHelpersDraft();
       renderHelpers();
     }, function (error) {
+      if (turn !== helpersTurn) return;
       helpersData = null;
       helpersMessage = { text: error.message, bad: true };
       renderHelpers();
@@ -126,12 +135,15 @@ export const helpersScript = `
     var body = { main: helpersMain, value: value };
     if (helpersForProject) body.session = helpersSession;
     if (confirm) body.confirm = confirm;
+    var turn = ++helpersTurn;
     api('/api/helpers', body).then(function (answer) {
+      if (turn !== helpersTurn) return;
       helpersBusy = false;
       if (!answer.ok) { helpersConfirm = { text: answer.confirm, value: value }; renderHelpers(); return; }
       helpersMessage = { text: 'Saved. It applies to sessions you start from now on, and to a running one at its next restart.', bad: false };
       return loadHelpers();
     }, function (error) {
+      if (turn !== helpersTurn) return;
       helpersBusy = false;
       helpersConfirm = null;
       helpersMessage = { text: error.message, bad: true };
@@ -354,6 +366,8 @@ export const helpersScript = `
     helpersForProject = false;
     helpersMessage = null;
     helpersData = null;
+    helpersConfirm = null;
+    helpersBusy = false;
     renderHelpers();
     if (typeof helpersDialog.showModal === 'function') { if (!helpersDialog.open) helpersDialog.showModal(); } else helpersDialog.setAttribute('open', '');
     helpersToggle.setAttribute('aria-expanded', 'true');

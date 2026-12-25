@@ -577,6 +577,53 @@ test('switched off with nothing chosen sends only enabled false', async () => {
   assert.deepEqual(Object.keys(posts[0].body.value), ['enabled'])
 })
 
+test('an answer that comes after the window was opened again changes nothing in it', async () => {
+  const project = '/tmp/proj'
+  const answers = []
+  const h = boot({
+    sessions: [sessionSummary('sess-1', { project })],
+    detail: sessionDetail('sess-1'),
+    helpers: () => helperView({ project, claude: helperPolicy() }),
+    save: () => new Promise(resolve => answers.push(resolve)),
+  })
+  await h.flush()
+  await openHelpers(h)
+  h.click(buttonIn(h.byId('helpers-body'), 'Only ' + project))
+  await h.flush()
+  h.click(buttonIn(h.byId('helpers-body'), 'Save'))
+  await h.flush()
+  h.click(h.byId('helpers-close'))
+  await openHelpers(h)
+  answers[0]({ ok: false, confirm: 'Allow it for one project?' })
+  await h.flush()
+  assert.equal(confirmBoxes(h.byId('helpers-body')).length, 0)
+  assert.equal(buttonIn(h.byId('helpers-body'), 'Save').disabled, false)
+})
+
+test('opening and saving a choice sends back exactly what was saved', async () => {
+  const same = [
+    helperPolicy({ read: ['./'], write: ['src/'] }),
+    helperPolicy({ read: [], write: [] }),
+    helperPolicy({ read: ['./', 'src/'], write: ['./'] }),
+    helperPolicy({ read: ['./'], write: [] }),
+    helperPolicy({ read: ['src/', 'a b.txt'], write: ['src/'], maxRunsPerDay: 3, maxMinutesPerDay: 9 }),
+  ]
+  for (const kept of same) {
+    const h = boot({ helpers: helperView({ claude: kept }) })
+    await h.flush()
+    await openHelpers(h)
+    await clickSave(h)
+    assert.deepEqual(helperPosts(h)[0].body.value, kept)
+  }
+  const { read, write, ...unsaid } = helperPolicy()
+  const h = boot({ helpers: helperView({ claude: unsaid }) })
+  await h.flush()
+  await openHelpers(h)
+  await clickSave(h)
+  assert.deepEqual(helperPosts(h)[0].body.value.read, [])
+  assert.deepEqual(helperPosts(h)[0].body.value.write, [])
+})
+
 test('an error answer is shown and the form keeps what was entered', async () => {
   const h = boot({
     helpers: helperView({ claude: helperPolicy() }),

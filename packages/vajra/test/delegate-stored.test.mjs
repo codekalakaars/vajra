@@ -149,9 +149,9 @@ test('widening names every new agent, model, path, host, shown hidden path and e
   assert.deepEqual(widening(before, after), [
     'opencode may help with m2',
     'codex may help with c',
-    'helpers may read docs/',
-    'helpers may propose changes to docs/gen/',
-    'no longer hidden: src/keys/',
+    'helpers may read "docs/"',
+    'helpers may propose changes to "docs/gen/"',
+    'no longer hidden: "src/keys/"',
     'helpers may reach example.com:443',
     'up to 20 minutes for each run',
     'up to 8 runs in a session',
@@ -236,7 +236,7 @@ test('going from helpers off to on lists everything', () => {
     'opencode may help with m',
     'codex may help with c',
     'helpers may read the whole project',
-    'helpers may propose changes to src/',
+    'helpers may propose changes to "src/"',
     'helpers may reach example.com:443',
     'up to 20 minutes for each run',
     'up to 10 runs in a session',
@@ -251,11 +251,19 @@ test('wideningSentence is null exactly when widening is empty', () => {
   const none = ceiling({ hosts: [] })
   for (const [a, b] of [[before, before], [after, before], [before, none], [before, null]]) {
     assert.deepEqual(widening(a, b), [])
-    assert.equal(wideningSentence('claude', a, b), null)
+    assert.equal(wideningSentence('claude', null, a, b), null)
   }
   const parts = widening(before, after)
   assert.deepEqual(parts, ['helpers may reach example.com:443'])
-  assert.equal(wideningSentence('claude', before, after), `Allow helpers for claude: ${parts.join('; ')}. What a helper reads goes to its model's provider and can come back to claude, its own login and saved conversations included.`)
+  assert.equal(wideningSentence('claude', null, before, after), `Allow helpers for claude in every project: ${parts.join('; ')}. What a helper reads goes to its model's provider and can come back to claude, its own login and saved conversations included.`)
+})
+
+test('the confirmation names the project, and tells different choices apart', () => {
+  const on = over => ceiling(over)
+  const say = (project, over) => wideningSentence('claude', project, null, on(over))
+  const all = [say(null, {}), say('/a', {}), say('/b', {}), say(null, { read: ['./'], write: [] }), say(null, { read: ['the whole project'], write: [] }), say(null, { read: ['a, b'], write: [] }), say(null, { read: ['a', 'b'], write: [] })]
+  assert.equal(new Set(all).size, all.length)
+  assert.match(all[1], /for claude in the project "\/a":/)
 })
 
 test('withinSession hides every path the session may not read, and is null when the session reads nothing by default', () => {

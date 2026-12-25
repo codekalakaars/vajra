@@ -174,7 +174,7 @@ test('switching helpers on asks for its exact sentence, writes nothing before it
   assert.equal(asked.status, 200)
   const ask = await asked.json()
   assert.equal(ask.ok, false)
-  assert.match(ask.confirm, /^Allow helpers for claude: /)
+  assert.match(ask.confirm, /^Allow helpers for claude in every project: /)
   assert.match(ask.confirm, /opencode may help with anthropic\/claude-sonnet-4/)
   assert.match(ask.confirm, /up to 5 minutes for each run/)
   assert.equal(fx.readConfig(), null, 'asking wrote the configuration')
@@ -202,6 +202,20 @@ test('switching helpers on asks for its exact sentence, writes nothing before it
   const accepted = await ui.call('/api/helpers', { method: 'POST', body: { ...wider, confirm: askedAgain.confirm } })
   assert.deepEqual(await accepted.json(), { ok: true })
   assert.equal(fx.readConfig().agents.claude.helpers.maxRuns, 4)
+})
+
+test('a sentence confirmed for every project does not save the choice for one, or the other way round', async t => {
+  const fx = fixture(t)
+  const id = fx.record('20260101-015000-abcd')
+  const ui = await fx.startDashboard()
+  const post = async body => (await ui.call('/api/helpers', { method: 'POST', body: { main: 'claude', value: choice(), ...body } })).json()
+  const everywhere = (await post({})).confirm
+  const project = (await post({ session: id })).confirm
+  assert.ok(project.includes(JSON.stringify(fx.project)))
+  assert.equal((await post({ session: id, confirm: everywhere })).ok, false)
+  assert.equal((await post({ confirm: project })).ok, false)
+  assert.equal(fx.readConfig(), null)
+  assert.equal(fx.projectChoice(), null)
 })
 
 test('a change that only takes away is saved at once', async t => {
@@ -375,6 +389,8 @@ test('the model list returns the names the agents print and drops lines that are
   assert.equal(codex.status, 200)
   assert.deepEqual(await codex.json(), { models: ['gpt-5', 'gpt-5.1-codex'] })
   assert.deepEqual(fx.modelDirs(), [], 'a vajra-models- folder was left behind in the home cache')
+  const caches = join(fx.home, '.cache', 'vajra', 'projects')
+  assert.deepEqual(existsSync(caches) ? readdirSync(caches) : [], [], 'the cache of a listing was left behind')
 })
 
 test('the model list gives an error with a reason when the agent command fails and leaves no cache folder', { skip: skipModels }, async t => {

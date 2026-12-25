@@ -28,6 +28,8 @@ export interface DelegateBroker {
   dir: string
   // Puts a helper's reply where the main agent can read it. Called before the helper's outcome is known to the agent.
   publish: (id: string, files: { summary: string; patch: Buffer }) => void
+  // Takes earlier replies away from the main agent. The patches kept for the developer are elsewhere and stay.
+  forget: () => void
   close: () => void
 }
 
@@ -112,6 +114,10 @@ export function startDelegateBroker(options: { parent: string; desk: Desk }): De
       writeFileSync(join(folder, 'summary.txt'), files.summary, { mode: 0o600, flag: 'wx' })
       writeFileSync(join(folder, 'changes.patch'), files.patch, { mode: 0o600, flag: 'wx' })
       published.add(id)
+    },
+    forget: () => {
+      for (const id of published) rmSync(join(results, id), { recursive: true, force: true })
+      published.clear()
     },
     close: () => {
       server.close()

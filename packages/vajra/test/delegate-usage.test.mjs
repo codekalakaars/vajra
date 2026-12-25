@@ -113,6 +113,23 @@ test('runs of a later day still count after the clock is set back a day', t => {
   assert.deepEqual(usedToday(fx.activity, back), { runs: 1, minutes: 5 })
 })
 
+test('a clock set back over midnight and forward again gives no run back', t => {
+  const fx = fixture(t)
+  const midnight = Date.UTC(2026, 0, 2)
+  const c = ceiling({ maxRunsPerDay: 2 })
+  assert.equal(reserveRun(fx.activity, makeRun('a'), c, midnight + 10), true)
+  assert.equal(reserveRun(fx.activity, makeRun('b'), c, midnight - 10), true)
+  assert.equal(reserveRun(fx.activity, makeRun('c'), c, midnight + 20), false)
+  assert.equal(usedToday(fx.activity, midnight + 20).runs, 2)
+})
+
+test('one start with a clock far in the future does not use up every later day', t => {
+  const fx = fixture(t)
+  assert.equal(reserveRun(fx.activity, makeRun('future'), null, Date.UTC(2099, 0, 1)), true)
+  assert.equal(reserveRun(fx.activity, makeRun('today'), ceiling({ maxRunsPerDay: 2 }), noon), true)
+  assert.equal(reserveRun(fx.activity, makeRun('tomorrow'), ceiling({ maxRunsPerDay: 2 }), noon + 86_400_000), true)
+})
+
 test('the same run id twice throws and counts once', t => {
   const fx = fixture(t)
   assert.equal(reserveRun(fx.activity, makeRun('same', 5), null, noon), true)

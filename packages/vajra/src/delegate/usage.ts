@@ -23,6 +23,15 @@ export function usageDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10)
 }
 
+const DAY_MS = 86_400_000
+
+// The day a run is charged to: a later one that already has runs when the clock was set back a little, or the run would drop out of the count as that day comes round again. A day further off is from a clock that was far wrong, and must not use up every day until then.
+function chargedDay(db: Db, now: number): string {
+  const today = usageDay(now)
+  const row = db.prepare('SELECT MAX(day) AS day FROM helper_runs WHERE day > ? AND day <= ?').get(today, usageDay(now + 2 * DAY_MS))
+  return typeof row?.day === 'string' ? row.day : today
+}
+
 // Later days count as well: a clock that was set back must not open a day again.
 function use(db: Db, now: number): DayUse {
   const row = db.prepare('SELECT COUNT(*) AS runs, COALESCE(SUM(minutes), 0) AS minutes FROM helper_runs WHERE day >= ?').get(usageDay(now))
@@ -52,7 +61,7 @@ export function reserveRun(activityDir: string, run: HelperRun, ceiling: Ceiling
       const fits = ceiling === null || overDay(ceiling, use(db, now), run.request.minutes).length === 0
       if (fits) {
         db.prepare('INSERT INTO helper_runs (id, day, started_at, main, project, agent, model, minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(run.id, usageDay(now), now, run.main, run.project, run.request.agent, run.request.model, run.request.minutes)
+          .run(run.id, chargedDay(db, now), now, run.main, run.project, run.request.agent, run.request.model, run.request.minutes)
       }
       db.exec('COMMIT')
       return fits

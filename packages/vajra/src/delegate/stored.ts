@@ -1,4 +1,5 @@
 import { describeValue } from '../guard/policy-error.js'
+import { safe } from '../activity/sanitize.js'
 import type { AgentName } from '../guard/agents.js'
 import { HELPER_ADAPTERS } from './adapters.js'
 import { DelegateError, covers, isHidden, parseCeiling, type Ceiling } from './ceiling.js'
@@ -48,14 +49,16 @@ export function widening(before: Ceiling | null, after: Ceiling | null): string[
     const added = models.filter(model => !had.includes(model))
     if (added.length > 0) out.push(`${agent} may help with ${added.join(', ')}`)
   }
+  // Quoted, so that a name with a comma in it, or one that reads like these words, is not taken for something else.
+  const named = (entries: readonly string[]): string => entries.map(entry => (entry === './' ? 'the whole project' : JSON.stringify(entry))).join(', ')
   const more = (what: string, now: readonly string[], had: readonly string[]): void => {
     const added = now.filter(entry => !had.some(have => covers(have, entry)))
-    if (added.length > 0) out.push(`${what} ${added.map(entry => (entry === './' ? 'the whole project' : entry)).join(', ')}`)
+    if (added.length > 0) out.push(`${what} ${named(added)}`)
   }
   more('helpers may read', after.read, before?.read ?? [])
   more('helpers may propose changes to', after.write, before?.write ?? [])
   const shown = (before?.hide ?? []).filter(entry => !isHidden(after.hide, entry))
-  if (shown.length > 0) out.push(`no longer hidden: ${shown.join(', ')}`)
+  if (shown.length > 0) out.push(`no longer hidden: ${named(shown)}`)
   const hosts = after.hosts.filter(host => !(before?.hosts ?? []).includes(host))
   if (hosts.length > 0) out.push(`helpers may reach ${hosts.join(', ')}`)
   const limit = (what: string, now: number | undefined, had: number | undefined): void => {
@@ -69,11 +72,11 @@ export function widening(before: Ceiling | null, after: Ceiling | null): string[
   return out
 }
 
-// The sentence the developer must confirm, the same words on the page and in the check behind it. Null when nothing gets wider.
-export function wideningSentence(main: HelperMain, before: Ceiling | null, after: Ceiling | null): string | null {
+// The sentence the developer must confirm, the same words on the page and in the check behind it. Null when nothing gets wider. It names where the choice applies, so a sentence confirmed for one project never saves it for another or for all.
+export function wideningSentence(main: HelperMain, project: string | null, before: Ceiling | null, after: Ceiling | null): string | null {
   const parts = widening(before, after)
   if (parts.length === 0) return null
-  return `Allow helpers for ${main}: ${parts.join('; ')}. What a helper reads goes to its model's provider and can come back to ${main}, its own login and saved conversations included.`
+  return `Allow helpers for ${main} in ${project === null ? 'every project' : `the project ${safe(JSON.stringify(project))}`}: ${parts.join('; ')}. What a helper reads goes to its model's provider and can come back to ${main}, its own login and saved conversations included.`
 }
 
 // Saved limits are for every session, also one the developer gave less: a helper then gets no more than the session itself. (A --delegate file is written for one session and may go beyond it, which is said at the start.)

@@ -160,6 +160,22 @@ vajra-delegate ceiling; echo "ceiling $?"; sleep 60`, 'echo up > "$HOME/.local/s
   noHelpers({ out: pty.textSince(before).replaceAll('\r\n', '\n') })
 })
 
+test('a restart with narrower choices stops the running helper and takes earlier results away', options, async t => {
+  const f = fixture(t, `if [ -e "$HOME/.claude/again" ]; then ls /tmp/vajra-delegate/results; echo "left $(ls /tmp/vajra-delegate/results | wc -l)"; exit 0; fi
+${ask()}
+printf '%s' '${JSON.stringify({ ...request, task: 'slow' })}' | vajra-delegate start -; touch "$HOME/.claude/again"; sleep 60`, `case "$(cat VAJRA-TASK-*.md)" in slow) echo up > "$HOME/.local/share/opencode/up"; sleep 3; touch "$HOME/.local/share/opencode/late";; esac
+${addsLine}`)
+  const pty = f.terminal(['claude'])
+  await pty.waitFor(() => existsSync(join(f.home, '.local/share/opencode/up')), 'the slow helper to start')
+  await pty.waitFor(() => existsSync(join(f.home, '.claude/again')), 'the agent to be ready')
+  f.configure({ claude: { helpers: saved({ read: ['docs/'], write: [] }) } })
+  const { listSessions } = await load('activity/log.js')
+  process.kill(listSessions(f.activity).find(session => session.meta.agent === 'claude').meta.pid, 'SIGUSR2')
+  await pty.waitExit(60_000)
+  assert.match(pty.output(), /left 0/)
+  assert.equal(existsSync(join(f.home, '.local/share/opencode/late')), false, 'the slow helper was stopped')
+})
+
 test('a daily limit that is used up makes the next request wait for the developer', options, async t => {
   const f = fixture(t, `${ask()}\nvajra-delegate start "$TMPDIR/r.json"; vajra-delegate stop "$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1)"`, addsLine, { claude: saved({ maxRunsPerDay: 1 }) })
   const { out } = await f.atTerminal(['claude'])
@@ -180,6 +196,16 @@ test('a session that can reach the folder of helpers\' patches gets no helpers, 
   }
 })
 
+test('Vajra\'s own configuration or program inside the project turns helpers off, and the session still runs', options, async t => {
+  const f = fixture(t, looksForHelpers)
+  put(f.project, '.config/vajra/config.json', JSON.stringify({ version: 1, agents: { claude: { helpers: saved() } } }))
+  chmodSync(join(f.project, '.config/vajra'), 0o700)
+  f.env.XDG_CONFIG_HOME = join(f.project, '.config')
+  const result = await f.atTerminal(['claude'])
+  noHelpers(result)
+  assert.match(result.out, /helpers are off in this session: .*configuration/)
+})
+
 test('a project without a commit gets no helpers, and still runs', options, async t => {
   const f = fixture(t, looksForHelpers)
   rmSync(join(f.project, '.git'), { recursive: true }); f.git('init', '-q')
@@ -197,6 +223,33 @@ test('a `git` planted in the project or a folder the agent can write never runs 
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...f.env, PATH: `${join(f.project, 'bin')}:${shared}:/nowhere` } }).toString()
   assert.equal(out, f.git('rev-parse', 'HEAD').trim())
   assert.equal(existsSync(join(f.root, 'planted-ran')), false)
+})
+
+test('what the agent could change is never trusted for a delegation', async t => {
+  const { reachable } = await load('delegate/session.js')
+  const f = fixture(t, '')
+  const at = path => join(f.home, path)
+  const base = { root: at('.local/share/vajra/delegations'), config: at('.config/vajra'), programs: ['/usr/lib/vajra/index.js', '/usr/bin/node'], own: [at('.claude')], read: [], write: [f.project], path: '/usr/bin:/bin' }
+  assert.equal(reachable(base), null)
+  for (const [what, over] of [
+    [/patches/, { read: [at('.local/share')] }],
+    [/patches/, { write: [f.project, at('.local/share/vajra/delegations/x')] }],
+    [/patches/, { path: `/usr/bin:${at('.local/share/vajra')}` }],
+    [/configuration/, { write: [f.project, at('.config')] }],
+    [/configuration/, { config: join(f.project, 'conf/vajra') }],
+    [/program/, { programs: [join(f.project, 'dist/index.js')] }],
+    [/program/, { write: [f.project, '/usr/lib/vajra'] }],
+  ]) assert.match(reachable({ ...base, ...over }) ?? 'nothing', what)
+  assert.equal(reachable({ ...base, read: ['/usr/lib', at('.config')] }), null, 'reading a program or the configuration changes neither')
+})
+
+test('a --delegate file in OpenCode\'s own state, where OpenCode can write, is refused', options, async t => {
+  const f = fixture(t, '', 'echo ran')
+  const place = '.local/state/vajra/opencode-state'
+  put(f.home, `${place}/limits.json`, JSON.stringify({ version: 1, helpers: { codex: ['m'] }, read: ['src/'], maxMinutes: 1, maxRuns: 1 }))
+  const { code, out } = await f.atTerminal(['--delegate', join(f.home, place, 'limits.json'), 'opencode'])
+  assert.equal(code, 125, out)
+  assert.match(out, /a folder the agent can write/)
 })
 
 test('git is looked up in system folders first, then on PATH outside every folder the agent can write', t => {

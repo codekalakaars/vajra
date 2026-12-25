@@ -403,8 +403,10 @@ tasks in a session, tasks a day and minutes a day.
 - **Network:** extra hosts besides the helper's own model service.
 
 Saving a choice that allows more asks you to confirm a sentence naming what it
-adds. Allowing less needs no confirmation. The saved choice applies to sessions
-started later, and to a running one at its next restart. It applies only to
+adds and where it applies. Allowing less needs no confirmation. The saved choice
+applies to sessions started later, and to a running one at its next restart; if
+it changed, that restart stops a running helper and takes earlier replies away
+from the main agent. The patches stay for you. It applies only to
 `vajra claude` and `vajra opencode` typed at a terminal: not `--headless`, a
 script without a terminal, `vajra run`, a shell, a session started with
 `--policy`, or a helper itself. `--delegate <file>` replaces it whole for one
@@ -412,8 +414,10 @@ session.
 
 Vajra starts a helper with a chosen model and turns off the agent's own
 sub-agents. It cannot stop a misled helper from calling its provider with your
-login in another way. The project needs at least one commit. If helpers cannot
-be used, the session says why and runs without them.
+login in another way. The project needs at least one commit, and helpers stay off
+while the session could change Vajra's configuration or its own program, such as
+a build of Vajra inside the project. If helpers cannot be used, the session says
+why and runs without them.
 
 In a running session's **Settings** tab, **Turn off helpers now** stops a
 running helper and refuses new ones until that session ends, restarts included.

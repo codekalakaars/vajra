@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,8 @@ import type { AgentName } from '../guard/agents.js'
 import { findExecutable } from '../guard/launch.js'
 import { loadUserConfig } from '../guard/user-config.js'
 import { setGlobalHelpers } from '../guard/user-config-write.js'
+import { projectCacheDir } from '../session/caches.js'
+import { removeTree } from '../session/remove-tree.js'
 import { readProjectHelpers, writeProjectHelpers } from '../session/settings-db.js'
 
 // The dashboard's Helpers window: which agents may help `vajra claude` and `vajra opencode`, with which models and how much. It runs in the dashboard's own process, outside any session, so the agent has no way in.
@@ -66,7 +68,7 @@ export function saveHelpers(choice: { main: HelperMain; project: string | null; 
     if (own !== null) before = own.ceiling
     if (next === null) after = everywhere?.ceiling ?? null
   }
-  const sentence = wideningSentence(main, before, after)
+  const sentence = wideningSentence(main, project, before, after)
   if (sentence !== null && choice.confirm !== sentence) return sentence
   if (project === null) setGlobalHelpers(main, next?.kept ?? null)
   else writeProjectHelpers(activityRoot(), project, main, next?.kept ?? null)
@@ -84,11 +86,14 @@ const listed = new Map<AgentName, { at: number; models: Promise<string[]> }>()
 function askForModels(agent: AgentName): Promise<string[]> {
   const adapter = HELPER_ADAPTERS[agent]
   if (adapter === undefined) return Promise.reject(new DelegateError(`${agent} cannot be a helper`))
-  const cache = join(process.env.HOME ?? homedir(), '.cache')
+  const home = process.env.HOME ?? homedir()
+  const cache = join(home, '.cache')
   mkdirSync(cache, { recursive: true, mode: 0o700 })
   const dir = mkdtempSync(join(cache, 'vajra-models-'))
   const project = join(dir, 'project')
   mkdirSync(project, { mode: 0o700 })
+  // Worked out now: it goes by the folder's real path, which is gone at the end.
+  const toolCache = projectCacheDir(project, home)
   const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
   return new Promise<string[]>((resolve, reject) => {
     const child = spawn(process.execPath, [cli, 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--project', project, '--agent', agent, '--', ...adapter.listModels], {
@@ -112,7 +117,7 @@ function askForModels(agent: AgentName): Promise<string[]> {
       const why = safe(errors.trim().split('\n').at(-1) ?? '').slice(0, 300)
       reject(new DelegateError(`${agent} gave no list of models${why === '' ? '' : `: ${why}`}. Type the names instead`))
     })
-  }).finally(() => { rmSync(dir, { recursive: true, force: true }) })
+  }).finally(() => { for (const path of [dir, toolCache]) removeTree(path) })
 }
 
 // Only ever suggestions: a name counts once the developer picks it.

@@ -37,8 +37,8 @@ export interface Pending {
 // What this user's sessions started today, kept outside every session (usage.ts).
 export interface DayLedger {
   today: () => DayUse
-  // Counts a run before it starts. False when `ceiling` has a daily limit that another session used up meanwhile; null counts it whatever the limit, for a run the developer approved.
-  reserve: (job: { id: string; request: DelegateRequest }, ceiling: Ceiling | null) => boolean
+  // Counts a run before it starts. False when `ceiling` has a daily limit that another session used up meanwhile.
+  reserve: (job: { id: string; request: DelegateRequest }, ceiling: Ceiling) => boolean
 }
 
 export interface DeskOptions {
@@ -60,7 +60,7 @@ export interface DeskOptions {
 export interface Desk {
   // What requests are measured against now, or null while helpers are off.
   ceiling: () => Ceiling | null
-  // For a restart: replaces the limits. A question still open was asked under the old ones, so it is closed. What this session has used so far stays counted.
+  // For a restart: replaces the limits. A question still open was asked under the old ones, and a helper still running was given what they allowed, so both end. What this session has used so far stays counted.
   setCeiling: (ceiling: Ceiling | null) => void
   // Turns helpers off at once and for the rest of the session, restarts included: nothing more is accepted, a waiting request is closed and a running helper stopped.
   revoke: () => void
@@ -112,14 +112,14 @@ export function createDesk(options: DeskOptions): Desk {
     move(job, { state: 'ended', outcome })
   }
 
-  const run = (job: Job, request: DelegateRequest, commit: string, limits: Ceiling | null): void => {
+  const run = (job: Job, request: DelegateRequest, commit: string, limits: Ceiling): void => {
     let counted = false
     try {
       counted = options.ledger?.reserve({ id: job.id, request }, limits) ?? true
     } catch {
       return end(job, { kind: 'not-started', message: 'today\'s use of helpers could not be recorded, so the helper was not started' })
     }
-    if (!counted) return end(job, { kind: 'not-started', message: 'another session used up today\'s limit for helpers' })
+    if (!counted) return end(job, { kind: 'not-started', message: 'another session used up today\'s limit for helpers in the meantime; ask again to have the user decide' })
     runs += 1
     answered(job)
     options.note(`delegation ${job.id}: started ${request.agent} (${request.model})`)
@@ -210,7 +210,9 @@ export function createDesk(options: DeskOptions): Desk {
 
   const setCeiling = (next: Ceiling | null): void => {
     ceiling = revoked ? null : next
-    if (open !== null && open !== 'arriving' && open.pending !== null) end(open, { kind: 'stopped', message: 'the user changed what helpers may do before this was answered' })
+    if (open === null || open === 'arriving') return
+    if (open.pending !== null) end(open, { kind: 'stopped', message: 'the user changed what helpers may do before this was answered' })
+    else stop(open.id)
   }
 
   return {
@@ -223,15 +225,23 @@ export function createDesk(options: DeskOptions): Desk {
       options.note('delegation: helpers were turned off by the developer')
       revoked = true
       setCeiling(null)
-      if (open !== null && open !== 'arriving') stop(open.id)
     },
     pending: () => (open !== null && open !== 'arriving' ? structuredClone(open.pending) : null),
     decide: (id, digest, allow) => {
       const job = jobs.get(id)
       if (closed || job === undefined || job.pending === null || job.pending.digest !== digest) return false
-      const { request, commit } = job.pending
+      const { request, commit, beyond } = job.pending
       options.note(`delegation ${id}: ${allow ? 'allowed once' : 'denied'} by the developer`)
-      if (allow) run(job, request, commit, null)
+      if (allow && ceiling !== null) {
+        // The answer is about what was shown. A daily limit that was not over then still holds, however long the question waited.
+        const { maxRunsPerDay, maxMinutesPerDay, ...rest } = ceiling
+        const over = (what: Beyond['what']): boolean => beyond.some(entry => entry.what === what)
+        run(job, request, commit, {
+          ...rest,
+          ...(maxRunsPerDay === undefined || over('day-runs') ? {} : { maxRunsPerDay }),
+          ...(maxMinutesPerDay === undefined || over('day-minutes') ? {} : { maxMinutesPerDay }),
+        })
+      }
       else turnAway(job, { kind: 'denied', message: 'the developer did not allow this request' })
       return true
     },

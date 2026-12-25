@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
 import type { ConfigView } from './shown.js'
 import { rightsBeyondSession } from './shown.js'
 import { AGENTS } from '../guard/agents.js'
+import { userConfigPath } from '../guard/user-config.js'
 import { existingRealPath, startDelegateBroker, type DelegateBroker } from './broker.js'
 import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
 import { lastCommit, projectPrefix } from './copy.js'
@@ -49,6 +51,27 @@ export interface DelegationSession {
 
 function inside(path: string, folder: string): boolean {
   return path === folder || path.startsWith(`${folder}/`)
+}
+
+// What this session's agent can reach that would let it get round its limits, or null. `own` and `write` are the folders it can change, `read` and PATH those it can only read.
+export function reachable(options: { root: string; config: string; programs: readonly string[]; own: readonly string[]; read: readonly string[]; write: readonly string[]; path: string }): string | null {
+  const overlap = (folders: readonly string[], place: string): string | undefined => {
+    const real = existingRealPath(place)
+    return folders.find(folder => {
+      const at = existingRealPath(folder)
+      return inside(real, at) || inside(at, real)
+    })
+  }
+  const changes = [...options.own, ...options.write]
+  // A patch waits here for the developer to apply it, and a helper's copy may hold files this session was not given.
+  const patches = overlap([...changes, ...options.read, ...options.path.split(delimiter).filter(isAbsolute)], options.root)
+  if (patches !== undefined) return `this session can reach ${safe(patches)}, which holds helpers' copies and patches; take that grant or PATH folder away, or set XDG_DATA_HOME to another folder`
+  const config = overlap(changes, options.config)
+  if (config !== undefined) return `this session can change ${safe(config)}, which holds Vajra's configuration, helpers included`
+  // Vajra starts itself again, outside the sandbox, for each helper.
+  const program = options.programs.map(place => overlap(changes, place)).find(found => found !== undefined)
+  if (program !== undefined) return `this session can change ${safe(program)}, which holds Vajra's own program or Node, and those run outside the sandbox for each helper`
+  return null
 }
 
 // Read once. The file must be somewhere the agent cannot write, or it could widen the ceiling of the next session.
@@ -139,8 +162,10 @@ export async function openDelegation(options: {
   const main = options.agent
   if (!isHelperMain(main)) throw new DelegateError('--delegate works with `vajra --delegate <file> claude` and `vajra --delegate <file> opencode` only')
   const profile = AGENTS.filter(agent => agent.name === main)
-  const agentStateFolders = profile.flatMap(agent => agent.write({ home: options.home, env }))
-  const ownFolders = [...agentStateFolders, ...profile.flatMap(agent => agent.read({ home: options.home, env }))]
+  const places = { home: options.home, env }
+  // With the folders of Vajra's own that stand in for one of the agent's.
+  const agentStateFolders = profile.flatMap(agent => [...agent.write(places), ...(agent.concealed?.(places) ?? []).flatMap(folder => (folder.writable && folder.redirectSource !== undefined ? [folder.redirectSource(places)] : []))])
+  const readOnlyFolders = profile.flatMap(agent => agent.read(places))
   const limits = 'file' in options.limits ? readCeiling(options.limits.file, options.projectRoot, [...agentStateFolders, ...options.folders.write]) : { ceiling: options.limits.ceiling, hash: hashOf(options.limits.ceiling) }
   for (const agent of limits.ceiling.helpers.keys()) {
     if (agent === main) throw new DelegateError(`--delegate: ${agent} cannot help ${main}: both would use the same login and settings folder`)
@@ -153,11 +178,13 @@ export async function openDelegation(options: {
   const socketFolder: string[] = []
   const setFolders = (folders: Folders): void => {
     if (inside(existingRealPath(root), realpathSync(options.projectRoot))) throw new DelegateError('the folder for helpers\' copies is inside the project; set XDG_DATA_HOME to a folder outside it')
-    // A patch waits here for the developer to apply it, and must be the one the helper's result was checked as.
-    const open = [...ownFolders, ...folders.read, ...folders.write].find(folder => inside(existingRealPath(root), existingRealPath(folder)) || inside(existingRealPath(folder), existingRealPath(root)))
-    if (open !== undefined) throw new DelegateError(`this session can reach ${safe(open)}, which holds helpers' copies and patches; take that grant away, or set XDG_DATA_HOME to another folder`)
+    const why = reachable({
+      root, config: dirname(userConfigPath(env)), programs: [fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, ''), process.execPath],
+      own: agentStateFolders, read: [...readOnlyFolders, ...folders.read], write: [options.projectRoot, ...folders.write], path: env.PATH ?? '',
+    })
+    if (why !== null) throw new DelegateError(why)
     keepGitOutOf([options.projectRoot, ...agentStateFolders, ...folders.write])
-    keepOut.splice(0, keepOut.length, ...ownFolders, ...socketFolder)
+    keepOut.splice(0, keepOut.length, ...agentStateFolders, ...readOnlyFolders, ...socketFolder)
   }
   setFolders(options.folders)
   // Said now, rather than at the first request.
@@ -201,11 +228,22 @@ export async function openDelegation(options: {
     desk, broker: made,
     record: () => record,
     update: (next, folders) => {
-      desk.setCeiling(null)
+      // The same limits, and what the session itself may not read is part of them: a helper may go on, and what it made was made under them.
+      const same = next !== null && desk.ceiling() !== null && hashOf(next.ceiling) === record.sha256
+      if (!same) {
+        desk.setCeiling(null)
+        made.forget()
+      }
       if (next === null) return
-      setFolders(folders)
+      try {
+        setFolders(folders)
+      } catch (error) {
+        desk.setCeiling(null)
+        made.forget()
+        throw error
+      }
       record = { sha256: hashOf(next.ceiling), saved: next.saved }
-      desk.setCeiling(next.ceiling)
+      if (!same) desk.setCeiling(next.ceiling)
     },
     messages: say(limits.ceiling, options.own),
     close: async () => {
