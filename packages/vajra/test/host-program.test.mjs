@@ -74,6 +74,7 @@ test('a folder on PATH counts only when no agent could have written there', asyn
   assert.equal(hostProgram('tool', { HOME: f.home, PATH: 'relative::.' }), null)
   assert.match(hostProgram('sh', env('project/bin')), /^\/(usr\/)?bin\/sh$/, 'the system\'s folders make up for the ones left out')
   assert.equal(hostProgram('sh', { HOME: f.home, PATH: '' }), null)
+  assert.equal(hostProgram('sh', env('project/not-there')), null, 'a folder that is not there was not left out')
 })
 
 test('another copy than the developer\'s own is told apart, and the same one by another name is not', async t => {

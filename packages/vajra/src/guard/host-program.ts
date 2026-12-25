@@ -44,7 +44,7 @@ function trustedFolders(env: NodeJS.ProcessEnv): { folders: string[]; suspect: s
   const suspect = writableByAgents(env)
   const home = real(env.HOME ?? homedir())
   // In the developer's own order: the git they use is the one whose settings matter.
-  const listed = (env.PATH ?? '').split(delimiter).filter(isAbsolute)
+  const listed = (env.PATH ?? '').split(delimiter).filter(folder => isAbsolute(folder) && existsSync(folder))
   const kept = listed.filter(folder => trusted(folder, suspect, home))
   // The system's folders stand in for one left out. A PATH that never had a program still does not have it.
   return { folders: [...new Set([...kept, ...(kept.length < listed.length ? SYSTEM_DIRS : [])])], suspect, home }
