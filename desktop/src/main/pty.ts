@@ -1,0 +1,85 @@
+// A terminal whose unread input is bounded. node-pty queues input without limit and, while a program
+// reads none, retries without pause, so a program that makes its terminal answer thousands of
+// questions could stall the whole app.
+
+import { write as fsWrite } from 'node:fs'
+import { createRequire } from 'node:module'
+import type { Pty, Spawn } from './sessions.js'
+
+const require = createRequire(import.meta.url)
+const library = require('node-pty') as { spawn: (...args: Parameters<Spawn>) => Pty & { readonly fd: number } }
+
+export const MAX_QUEUED = 4 * 1024 * 1024
+const RETRY_MS = 10
+
+type Write = (fd: number, buffer: Buffer, offset: number, length: number, position: null, done: (error: NodeJS.ErrnoException | null, written: number) => void) => void
+
+export class InputWriter {
+  queued = 0
+  private waiting = ''
+  private current: Buffer | null = null
+  private offset = 0
+  private busy = false
+  private stopped = false
+
+  constructor(private readonly fd: number, private readonly write: Write = fsWrite as Write) {}
+
+  /** False when it was dropped: the terminal has ended, or too much is still unread. */
+  push(data: string): boolean {
+    const bytes = Buffer.byteLength(data)
+    if (this.stopped || this.queued + bytes > MAX_QUEUED) return false
+    this.queued += bytes
+    this.waiting += data
+    if (!this.busy) this.next()
+    return true
+  }
+
+  /** The descriptor may be given to another file once the terminal has ended, so nothing is written after this. */
+  stop(): void {
+    this.stopped = true
+    this.waiting = ''
+    this.current = null
+    this.queued = 0
+  }
+
+  private readonly next = (): void => {
+    if (this.stopped) return
+    if (this.current === null) {
+      this.busy = this.waiting !== ''
+      if (!this.busy) return
+      this.current = Buffer.from(this.waiting)
+      this.waiting = ''
+      this.offset = 0
+    }
+    this.busy = true
+    this.write(this.fd, this.current, this.offset, this.current.length - this.offset, null, (error, written) => {
+      if (this.stopped || this.current === null) return
+      if (error !== null) {
+        if (error.code === 'EAGAIN') setTimeout(this.next, RETRY_MS)
+        else this.stop()
+        return
+      }
+      this.offset += written
+      this.queued -= written
+      if (this.offset >= this.current.length) this.current = null
+      this.next()
+    })
+  }
+}
+
+export const spawnPty: Spawn = (file, args, options) => {
+  const pty = library.spawn(file, args, options)
+  const input = new InputWriter(pty.fd)
+  pty.onExit(() => input.stop())
+  return {
+    pid: pty.pid,
+    write: data => { input.push(data) },
+    // The program may have ended a moment before its exit is reported.
+    resize: (cols, rows) => { try { pty.resize(cols, rows) } catch {} },
+    kill: signal => pty.kill(signal),
+    pause: () => pty.pause(),
+    resume: () => pty.resume(),
+    onData: listener => pty.onData(listener),
+    onExit: listener => pty.onExit(listener),
+  }
+}

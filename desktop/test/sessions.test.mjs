@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { queuedInput, Sessions } from '../dist/main/sessions.js'
-import { createRequire } from 'node:module'
+import { Sessions } from '../dist/main/sessions.js'
 
 function fake() {
   const made = []
@@ -68,28 +67,15 @@ test('a session whose view cannot be made is ended', async () => {
   assert.deepEqual(sessions.running(), [key])
 })
 
-test('input is refused while too much is still unread, and once closing has begun', async () => {
+test('input is refused once closing has begun', async () => {
   const { made, spawn } = fake()
   const sessions = new Sessions(spawn)
   const key = sessions.start('vajra', [], '/', {})
-  made[0]._writeStream = { _writeQueue: [{ buffer: Buffer.alloc(4 * 1024 * 1024), offset: 0 }] }
-  sessions.input(key, 'more')
-  assert.deepEqual(made[0].written, [])
-  made[0]._writeStream._writeQueue = []
   made[0].stubborn = true
   const closing = sessions.close(key, 20)
   sessions.input(key, 'late')
   await closing
   assert.deepEqual(made[0].written, [])
-})
-
-test('the terminal library still shows what is unread', async () => {
-  const pty = createRequire(import.meta.url)('node-pty').spawn('/bin/sh', ['-c', 'stty raw -echo; sleep 5'], {})
-  await new Promise(done => setTimeout(done, 300))
-  for (let i = 0; i < 8; i += 1) pty.write('x'.repeat(256 * 1024))
-  await new Promise(done => setTimeout(done, 200))
-  assert.ok(queuedInput(pty) > 1024 * 1024, String(queuedInput(pty)))
-  pty.kill('SIGKILL')
 })
 
 test('closing hangs up, kills only what stays, and leaves other sessions running', async () => {

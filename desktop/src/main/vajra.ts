@@ -1,7 +1,7 @@
 // Finding the installed vajra and saying exactly how it is started. The app holds no copy of Vajra.
 
 import { execFile } from 'node:child_process'
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export const AGENTS = ['shell', 'claude', 'opencode', 'codex'] as const
@@ -28,10 +28,34 @@ function real(path: string): string {
   try { return realpathSync(path) } catch { return resolve(path) }
 }
 
+/** Every place passed on the way to `path`: a link counts where it sits, since whoever can write there can point it elsewhere. */
+export function placesOf(path: string): string[] {
+  const places: string[] = []
+  const parts = resolve(path).split(sep).filter(part => part !== '')
+  let at: string = sep
+  let links = 0
+  while (parts.length > 0) {
+    const part = parts.shift()!
+    if (part === '.') continue
+    if (part === '..') { at = dirname(at); continue }
+    const next = join(at, part)
+    places.push(next)
+    let target: string | null = null
+    try { target = readlinkSync(next) } catch {}
+    if (target === null) { at = next; continue }
+    links += 1
+    if (links > 40) break
+    parts.unshift(...target.split(sep).filter(piece => piece !== ''))
+    if (isAbsolute(target)) at = sep
+  }
+  return places
+}
+
+/** Whether reaching `child` passes through `parent`, or ends in it. */
 export function isInside(child: string, parent: string): boolean {
-  const inner = real(child)
   const outer = real(parent)
-  return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep)
+  const prefix = outer.endsWith(sep) ? outer : outer + sep
+  return placesOf(child).some(place => place === outer || place.startsWith(prefix))
 }
 
 /** PATH without empty or relative entries, and without any folder an agent working in `keepOut` could write. */

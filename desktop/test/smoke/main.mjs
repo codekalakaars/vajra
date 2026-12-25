@@ -3,6 +3,8 @@
 //   VAJRA_DESKTOP_VAJRA=$(command -v vajra) npm run smoke
 // Started by run.mjs.
 import { app, clipboard } from 'electron'
+import { createSocket } from 'node:dgram'
+import { createServer } from 'node:net'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -190,6 +192,34 @@ async function main() {
     check('a terminal view has no Node, no bar bridge and no new windows', reach.node === 'undefined undefined' && reach.bar === 'undefined' && reach.opened === 'null', JSON.stringify(reach))
     check('a terminal view has only its own five requests', reach.bridge === 'ack,input,onData,onExit,onPaste,ready,resize', reach.bridge)
     check('a terminal view cannot call the dashboard', reach.fetched === 'blocked')
+    // WebRTC does not go through the filter that stops ordinary requests.
+    const heard = { udp: 0, tcp: 0 }
+    const udp = createSocket('udp4').on('message', () => { heard.udp += 1 })
+    const tcp = createServer(socket => { heard.tcp += 1; socket.on('error', () => {}) })
+    await Promise.all([new Promise(done => udp.bind(0, '127.0.0.1', done)), new Promise(done => tcp.listen(0, '127.0.0.1', done))])
+    for (const contents of [terminal, bar.webContents, dashboard.webContents]) {
+      await run(contents, `(async () => {
+        const turn = (port, transport) => ({ urls: 'turn:127.0.0.1:' + port + '?transport=' + transport, username: 'DATA', credential: 'x' })
+        const peer = new RTCPeerConnection({ iceServers: [turn(${udp.address().port}, 'udp'), turn(${tcp.address().port}, 'tcp')] })
+        peer.createDataChannel('x')
+        await peer.setLocalDescription(await peer.createOffer())
+      })().catch(() => {}); 1`)
+    }
+    await sleep(3000)
+    udp.close()
+    tcp.close()
+    check('no view can send data out through WebRTC', heard.udp === 0 && heard.tcp === 0, JSON.stringify(heard))
+
+    // A page that has dropped the app's own handlers, on the keys and clicks that paste in a browser.
+    await clipboard.writeText('copied-secret')
+    await run(terminal, `window.got = []; window.addEventListener('paste', event => { got.push(event.clipboardData.getData('text/plain')); event.stopImmediatePropagation() }, true)
+      window.addEventListener('keydown', event => { if (event.ctrlKey || event.shiftKey) event.stopImmediatePropagation() }, true); 1`)
+    press(terminal, 'V', ['control'])
+    await sleep(500)
+    for (const type of ['mouseDown', 'mouseUp']) terminal.sendInputEvent({ type, button: 'middle', x: 60, y: 60, clickCount: 1 })
+    await sleep(700)
+    check('a taken-over terminal view gets no clipboard from Ctrl+V or a middle click', await run(terminal, 'got.length') === 0, await run(terminal, 'got.join()'))
+
     await run(terminal, 'location.href = "https://example.com/"; 1')
     await sleep(700)
     check('a terminal view cannot be navigated away', terminal.getURL() === `vajra-app://term-${key}/`, terminal.getURL())
@@ -228,6 +258,25 @@ async function main() {
     type(terminal, 'clear; echo again-$((4+5)) before=${BEFORE:-gone}\r')
     const after = await until(screen, text => /again-9 before=/.test(text), 20_000)
     check('a restart from the dashboard keeps the same terminal working', restarted.ok && /again-9 before=gone/.test(after) && alive(pid), `${restarted.status} ${after.trim().slice(-160)}`)
+
+    // A program that asks the terminal thousands of questions and never reads the answers.
+    const noisy = await running.newSession('shell')
+    const noisyView = running.terminals.get(noisy).view.webContents
+    await until(() => run(noisyView, 'window.vajraScreen()'), text => /[$#>] ?$/m.test(text))
+    noisyView.focus()
+    let longest = 0
+    let last = Date.now()
+    const beat = setInterval(() => { longest = Math.max(longest, Date.now() - last); last = Date.now() }, 20)
+    type(noisyView, 'stty raw -echo; for i in $(seq 20000); do printf "\\033[5n"; done; sleep 60\r')
+    await sleep(9000)
+    clearInterval(beat)
+    longest = Math.max(longest, Date.now() - last)
+    check('a program that floods the terminal with questions does not freeze the app', longest < 1500, `${longest} ms`)
+    const cpu = process.cpuUsage()
+    await sleep(2000)
+    const used = process.cpuUsage(cpu)
+    check('unread answers do not keep the app busy', (used.user + used.system) / 2e6 < 0.4, `${Math.round((used.user + used.system) / 2e4)}% of a core`)
+    await running.closeSession(noisy, false)
 
     await running.closeSession(key, false)
     check('closing a terminal ends its session', await until(async () => !alive(pid) && leftovers().length === 0, done => done === true, 15_000) === true, leftovers().join(' ; '))

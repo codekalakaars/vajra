@@ -4,24 +4,23 @@
 
 import { app, BaseWindow, clipboard, Menu, nativeTheme, protocol, session as electronSession, WebContentsView, type Session, type WebContents } from 'electron'
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ViewRegistry, type Channel } from './access.js'
 import { ALERTS, Attention, fetchSessions, startDashboard, type Address, type Dashboard, type Watched } from './dashboard.js'
-import { cleanPaste, lineCount } from './paste.js'
-import { Sessions, type Spawn } from './sessions.js'
+import { cleanPaste, clipboardKey, lineCount } from './paste.js'
+import { spawnPty } from './pty.js'
+import { Sessions } from './sessions.js'
 import { checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
-
-const require = createRequire(import.meta.url)
-const pty = require('node-pty') as { spawn: Spawn }
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
 const BAR_HEIGHT = 44
 const DASHBOARD_PARTITION = 'vajra-dashboard'
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'"
+/** Nobody but root can listen here, so whatever is sent through it goes nowhere. */
+const NOWHERE = '127.0.0.1:1'
 
 const FILES: Record<string, [string, string]> = {
   '/bar.js': ['views/bar.js', 'text/javascript'],
@@ -38,6 +37,8 @@ export function prepare(): void {
     throw new Error('Vajra will not run with the sandbox of its window engine turned off.')
   }
   app.enableSandbox()
+  // Every address the app uses is a number, so a name being looked up is something trying to get out.
+  app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND , EXCLUDE 127.0.0.1')
   protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }])
 }
 
@@ -67,11 +68,12 @@ export interface BarState {
 }
 
 function webPreferences(extra: Electron.WebPreferences): Electron.WebPreferences {
-  return { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false, devTools: process.env.VAJRA_DESKTOP_DEVTOOLS === '1', ...extra }
+  return { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false, disableDialogs: true, devTools: process.env.VAJRA_DESKTOP_DEVTOOLS === '1', ...extra }
 }
 
 /** No new windows, and no leaving `allowed`: a page that could navigate could become another page. */
 function lockDown(contents: WebContents, allowed: () => string | null): void {
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   const hold = (event: { preventDefault(): void; url: string }): void => {
     const prefix = allowed()
@@ -93,7 +95,7 @@ export async function startApp(host: AppHost) {
   const registry = new ViewRegistry()
   const terminals = new Map<number, Terminal>()
   const attention = new Attention()
-  const sessions = new Sessions(pty.spawn, (key, code) => {
+  const sessions = new Sessions(spawnPty, (key, code) => {
     const terminal = terminals.get(key)
     if (terminal !== undefined) terminal.exited = code
     publish()
@@ -118,10 +120,13 @@ export async function startApp(host: AppHost) {
   })
 
   // The app's own pages load nothing from any network, and the dashboard view only the dashboard.
+  // The request filter does not see WebRTC, so a proxy that leads nowhere catches what goes round it.
+  await electronSession.defaultSession.setProxy({ mode: 'fixed_servers', proxyRules: NOWHERE, proxyBypassRules: '<-loopback>' })
   const webRequests = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }
   electronSession.defaultSession.webRequest.onBeforeRequest(webRequests, (_details, done) => done({ cancel: true }))
   denyPermissions(electronSession.defaultSession, () => false)
   const dashboardSession = electronSession.fromPartition(DASHBOARD_PARTITION)
+  await dashboardSession.setProxy({ mode: 'fixed_servers', proxyRules: NOWHERE, proxyBypassRules: '<-loopback>' })
   dashboardSession.webRequest.onBeforeRequest(webRequests, (details, done) => done({ cancel: address === null || !details.url.startsWith(`${address.origin}/`) }))
   // The page's copy buttons write the clipboard. Nothing else is granted.
   denyPermissions(dashboardSession, (permission, origin) => permission === 'clipboard-sanitized-write' && origin === address?.origin)
@@ -218,12 +223,18 @@ export async function startApp(host: AppHost) {
     on('term:resize', (session, cols, rows) => sessions.resize(session, cols, rows))
     on('term:ack', (session, length) => sessions.ack(session, length))
 
-    // Copy and paste are decided here, on the person's own key press: the page never reads the clipboard.
+    // Copy and paste are decided here, on the person's own key press. A browser would hand the page the
+    // clipboard on Ctrl+V and on a middle click, so neither reaches it: the program gets the key itself.
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return
-      if (input.control && input.shift && input.code === 'KeyC') { event.preventDefault(); contents.copy() }
-      else if ((input.control && input.shift && input.code === 'KeyV') || (input.shift && input.code === 'Insert')) { event.preventDefault(); void paste(contents) }
+      const action = clipboardKey(input)
+      if (action === null) return
+      event.preventDefault()
+      if (action === 'copy') contents.copy()
+      else if (action === 'paste') void paste(contents)
+      else sessions.input(key, '\x16')
     })
+    contents.on('before-mouse-event', (event, mouse) => { if (mouse.button === 'middle') event.preventDefault() })
     try {
       await contents.loadURL(url)
     } catch (error) {
@@ -294,6 +305,8 @@ export async function startApp(host: AppHost) {
     failures = 0
     // Once it has gone, its port may be anyone's: stop sending there at once.
     void started.exited.then(() => { if (own === started && !closed) loseDashboard() })
+    // The one place this view may connect to; see NOWHERE.
+    await dashboardSession.setProxy({ mode: 'fixed_servers', proxyRules: NOWHERE, proxyBypassRules: `<-loopback>;${new URL(address.origin).host}` })
     // A change of fragment alone would not load the page again, and the page signs in only as it loads.
     await dashboard.webContents.loadURL('about:blank')
     // The reason is not passed on: it would repeat the address, token and all.

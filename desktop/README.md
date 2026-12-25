@@ -64,7 +64,9 @@ dashboard like any other.
 Each terminal is its own sandboxed web view that can only send keys, receive
 output and report its size. It has no Node, no network and no way to the
 dashboard view, where rules are changed and requests approved. What a program
-prints cannot write the clipboard, open a link or name a tab.
+prints cannot write the clipboard, open a link or name a tab. Should such a view be
+taken over by a flaw in the terminal library, it could still send keys to its own
+session and replace what is on the clipboard after you press a key in it.
 
 As with the dashboard in a browser, other programs running as you, outside
 Vajra, can still act as you.

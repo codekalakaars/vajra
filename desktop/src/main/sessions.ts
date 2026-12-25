@@ -24,14 +24,6 @@ const HIGH_WATER = 1024 * 1024
 const LOW_WATER = 128 * 1024
 const MAX_BACKLOG = 4 * 1024 * 1024
 export const HANGUP_WAIT_MS = 8000
-/** Input the program has not read yet. node-pty queues it without limit, so the app sets one. */
-const MAX_QUEUED = 4 * 1024 * 1024
-
-/** node-pty has no public count of this; its version is pinned and a test checks the field. */
-export function queuedInput(pty: unknown): number {
-  const queue = (pty as { _writeStream?: { _writeQueue?: { buffer: Buffer; offset: number }[] } })._writeStream?._writeQueue
-  return queue?.reduce((total, task) => total + task.buffer.length - task.offset, 0) ?? 0
-}
 
 interface Live {
   pty: Pty
@@ -118,7 +110,6 @@ export class Sessions {
     const session = this.live.get(key)
     if (session === undefined || session.closing || session.exitCode !== null) return
     if (typeof data !== 'string' || data.length === 0 || data.length > MAX_INPUT) return
-    if (queuedInput(session.pty) + data.length > MAX_QUEUED) return
     session.pty.write(data)
   }
 

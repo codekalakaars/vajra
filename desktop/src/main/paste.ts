@@ -9,3 +9,22 @@ export function cleanPaste(text: string): string {
 export function lineCount(text: string): number {
   return text.split(/\r\n|\r|\n/).length
 }
+
+export interface Key {
+  key: string
+  code: string
+  control: boolean
+  shift: boolean
+  alt: boolean
+  meta: boolean
+}
+
+/** What a key press means for the clipboard: 'key' is Ctrl+V, which belongs to the program in the terminal. */
+export function clipboardKey(input: Key): 'copy' | 'paste' | 'key' | null {
+  // On a layout with no Latin letters the browser goes by the key's place, so this must too.
+  const is = (letter: string): boolean => /^[a-z]$/i.test(input.key) ? input.key.toLowerCase() === letter : input.code === `Key${letter.toUpperCase()}`
+  if (input.shift && input.code === 'Insert') return 'paste'
+  if (!input.control && !input.meta) return null
+  if (is('v')) return input.shift ? 'paste' : 'key'
+  return is('c') && input.shift ? 'copy' : null
+}

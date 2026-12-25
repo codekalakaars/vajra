@@ -29,6 +29,16 @@ test('PATH loses empty, relative and in-project entries, also through a link', (
   assert.equal(safePath(['', '.', 'bin', inside, link, project, outside].join(':'), [project]), outside)
 })
 
+test('a link counts where it sits, not only where it points', () => {
+  const own = folder('own')
+  symlinkSync(vajra, join(own, 'vajra'))
+  symlinkSync(outside, join(own, 'tools'))
+  symlinkSync(own, join(root, 'to-own'))
+  assert.throws(() => checkProject(own, { vajra: join(own, 'vajra'), node }), /inside this project/)
+  // Through a linked parent, a folder that does not exist yet, and a link that leads out again.
+  assert.equal(safePath([join(own, 'tools'), join(root, 'to-own', 'later'), outside].join(':'), [own]), outside)
+})
+
 test('a session gets no dashboard tab, no app variables and no in-project PATH', () => {
   const env = sessionEnv({ PATH: `${inside}:${outside}`, HOME: '/h', ELECTRON_RUN_AS_NODE: '1', npm_config_x: '1', VAJRA_DESKTOP_VAJRA: vajra, VAJRA_DASHBOARD: '1' }, { vajra, node }, project, app)
   assert.equal(env.VAJRA_DASHBOARD, '0')
