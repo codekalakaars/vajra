@@ -14,7 +14,6 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const load = path => import(pathToFileURL(join(dist, path)).href)
 const { controlSocketPath } = await load('session/control.js')
-const { gitFolders } = await load('delegate/git.js')
 const { HELPER_ADAPTERS } = await load('delegate/adapters.js')
 const { probeBubblewrap } = await load('view/launch.js')
 const { usedToday } = await load('delegate/usage.js')
@@ -282,8 +281,8 @@ test('a `git` planted in the project or a folder the agent can write never runs 
   const f = fixture(t, '')
   const shared = join(f.root, 'shared')
   for (const dir of [join(f.project, 'bin'), shared]) put(dir, 'git', `#!/bin/sh\ntouch ${join(f.root, 'planted-ran')}\nexit 1\n`, 0o755)
-  const url = file => JSON.stringify(pathToFileURL(join(dist, 'delegate', file)).href)
-  const script = `const { keepGitOutOf } = await import(${url('git.js')}); const { lastCommit } = await import(${url('copy.js')}); keepGitOutOf([${JSON.stringify(shared)}]); process.stdout.write(await lastCommit(${JSON.stringify(f.project)}))`
+  const url = file => JSON.stringify(pathToFileURL(join(dist, file)).href)
+  const script = `const { keepProgramsOutOf } = await import(${url('guard/host-program.js')}); const { lastCommit } = await import(${url('delegate/copy.js')}); keepProgramsOutOf([${JSON.stringify(shared)}]); process.stdout.write(await lastCommit(${JSON.stringify(f.project)}))`
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...f.env, PATH: `${join(f.project, 'bin')}:${shared}:/nowhere` } }).toString()
   assert.equal(out, f.git('rev-parse', 'HEAD').trim())
   assert.equal(existsSync(join(f.root, 'planted-ran')), false)
@@ -314,23 +313,6 @@ test('a --delegate file in OpenCode\'s own state, where OpenCode can write, is r
   const { code, out } = await f.atTerminal(['--delegate', join(f.home, place, 'limits.json'), 'opencode'])
   assert.equal(code, 125, out)
   assert.match(out, /a folder the agent can write/)
-})
-
-test('git is looked up in system folders first, then on PATH outside every folder the agent can write', t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-git-')))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  for (const dir of ['project/bin', 'tools']) put(root, `${dir}/git`, '#!/bin/sh\n', 0o755)
-  put(root, 'plain/git', 'not a program')
-  mkdirSync(join(root, 'linked'))
-  execFileSync('ln', ['-s', join(root, 'project/bin/git'), join(root, 'linked/git')])
-  execFileSync('ln', ['-s', join(root, 'project/bin'), join(root, 'folder-link')])
-  // Fine today, but the agent could point it somewhere else at any moment.
-  mkdirSync(join(root, 'project/links'))
-  execFileSync('ln', ['-s', join(root, 'tools/git'), join(root, 'project/links/git')])
-  const names = ['project/bin', 'project/links', 'folder-link', 'linked', 'plain', 'tools'].map(name => join(root, name))
-  const found = gitFolders([...names, 'relative', ''].join(':'), [join(root, 'project')])
-  assert.deepEqual(found.filter(dir => dir.startsWith(root) || !dir.startsWith('/')), [join(root, 'tools')])
-  assert.deepEqual(found.at(-1), join(root, 'tools'))
 })
 
 test('an OpenCode helper cannot hand its task on, whatever the user or the project set', () => {

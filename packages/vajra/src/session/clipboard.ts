@@ -1,3 +1,4 @@
+import { hostCommand, hostEnvironment, hostProgram } from '../guard/host-program.js'
 import { execFile } from 'node:child_process'
 import { chmodSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
@@ -37,20 +38,13 @@ export type ClipboardRead = { image: ClipboardImage } | { none: string }
 type Run = (file: string, args: string[], env: NodeJS.ProcessEnv) => Promise<Buffer>
 
 const run: Run = (file, args, env) => new Promise((resolve, reject) => {
-  execFile(file, args, { env, timeout: READ_TIMEOUT_MS, maxBuffer: MAX_IMAGE_BYTES + 1024, encoding: 'buffer' }, (error, stdout) => {
+  execFile(hostCommand(file, env), args, { env: hostEnvironment(env), timeout: READ_TIMEOUT_MS, maxBuffer: MAX_IMAGE_BYTES + 1024, encoding: 'buffer' }, (error, stdout) => {
     if (error) reject(error)
     else resolve(stdout)
   })
 })
 
-function onPath(program: string, env: NodeJS.ProcessEnv): boolean {
-  for (const dir of (env.PATH ?? '').split(':')) {
-    if (dir === '') continue
-    const path = join(dir, program)
-    try { if (statSync(path).isFile()) return true } catch {}
-  }
-  return false
-}
+const onPath = (program: string, env: NodeJS.ProcessEnv): boolean => hostProgram(program, env) !== null
 
 // Wayland first when it is the session type: with both tools installed xclip can answer a Wayland paste with the wrong data.
 function backend(env: NodeJS.ProcessEnv): 'wayland' | 'x11' | null {

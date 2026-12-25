@@ -1,3 +1,4 @@
+import { hostEnvironment, keepProgramsOutOf } from '../guard/host-program.js'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
@@ -255,7 +256,7 @@ function reusedGrants(selector: string, projectRoot: string, typed: SessionGrant
 function resetTerminal(): void {
   if (!process.stdout.isTTY) return
   try { process.stdout.write('\x1b[?1049h\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1006l\x1b[0m\r\n', () => {}) } catch {}
-  spawnSync('sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit' })
+  spawnSync('/bin/sh', ['-c', "trap '' TTOU TTIN; exec stty sane"], { stdio: 'inherit', env: hostEnvironment() })
 }
 
 function writableRootsFor(projectRoot: string): string[] {
@@ -299,6 +300,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
     ...(request.kind === 'shell' && request.agent !== undefined ? { agent: request.agent } : {}),
     ...policyInput,
   }))
+  keepProgramsOutOf([projectRoot, ...resolution.grantWrite])
   // Seed (first launch) or re-seed (a restart) the pending policy from the resolution's standing
   // object: exact, sans the one-run flags and grants resolved around it, so dashboard edits land
   // on the standing terms and the next resolution re-applies the one-run choices on top. A
@@ -604,6 +606,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     ...(options.allowHomeProject ? { allowHomeProject: true } : {}),
   })
   const projectRoot = resolved.projectRoot
+  keepProgramsOutOf([projectRoot])
   if (options.permissionsFrom !== undefined) options = { ...options, grants: reusedGrants(options.permissionsFrom, projectRoot, options.grants ?? noGrants()) }
   if (resolved.allowedHomeProject) process.stderr.write(homeProjectWarning(projectRoot))
   if (stateInsideProject(projectRoot)) {

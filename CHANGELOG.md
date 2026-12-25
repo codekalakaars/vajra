@@ -29,6 +29,12 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Programs Vajra starts itself are not taken from an agent's folders.** If your
+  `PATH` names a folder an agent can write, such as a project's
+  `node_modules/.bin`, a program one session left there under the name `git` or
+  `du` ran outside the sandbox when a later session started. Vajra now skips such
+  folders when it looks for `git`, `du`, the clipboard tools, `xdg-open` and what
+  `vajra doctor --fix` runs. Your own shell still uses your `PATH` as it is.
 - **More Git setups are protected.** In four uncommon setups, a command could
   change what your next Git command ran outside the sandbox: an include path that
   leaves a writable folder by `..`; a hook or config file with a second name (a

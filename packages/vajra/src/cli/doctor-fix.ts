@@ -1,3 +1,4 @@
+import { hostCommand, hostEnvironment } from '../guard/host-program.js'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { findExecutable } from '../guard/launch.js'
@@ -246,7 +247,8 @@ export async function guideFixes(problems: Problem[], io: FixIO): Promise<boolea
 
 export function runCommand(command: Command): number {
   const [program, ...args] = command.sudo ? ['sudo', ...command.argv] : command.argv
-  const result = spawnSync(program as string, args, {
+  const result = spawnSync(hostCommand(program as string), args, {
+    env: hostEnvironment(),
     input: command.input,
     stdio: [command.input === undefined ? 'inherit' : 'pipe', command.input === undefined ? 'inherit' : 'ignore', 'inherit'],
   })

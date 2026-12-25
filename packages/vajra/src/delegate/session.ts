@@ -11,7 +11,6 @@ import { existingRealPath, startDelegateBroker, type DelegateBroker } from './br
 import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
 import { lastCommit, projectPrefix } from './copy.js'
 import { createDesk, type DayLedger, type Desk } from './desk.js'
-import { keepGitOutOf } from './git.js'
 import { PROGRAMS, protectedPlaces, standIns } from './protected.js'
 import { helpersFor, isHelperMain } from './stored.js'
 import { refuseReach } from '../cli/session-launch.js'
@@ -188,7 +187,6 @@ export async function openDelegation(options: {
       own: agentStateFolders, read: [...readOnlyFolders, ...folders.read], write: [options.projectRoot, ...folders.write], path: env.PATH ?? '',
     })
     if (why !== null) throw new DelegateError(why)
-    keepGitOutOf([options.projectRoot, ...agentStateFolders, ...folders.write])
     keepOut.splice(0, keepOut.length, ...agentStateFolders, ...readOnlyFolders, ...socketFolder)
   }
   setFolders(options.folders)
