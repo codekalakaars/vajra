@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
-import { rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, openSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -93,7 +93,27 @@ interface Ran {
   clean: boolean
 }
 
+interface AgentHome {
+  path: string
+  // Null when there was no such folder.
+  fd: number | null
+}
+
+// Found and opened once, before the main agent runs. That agent may be able to change a link on the way to its own folder, and could otherwise have Vajra read another account's login for it.
+function openAgentHomes(places: { home: string; env: NodeJS.ProcessEnv }): Map<AgentName, AgentHome> {
+  return new Map(AGENTS.flatMap(agent => {
+    const settings = agent.helperSettings?.(places)
+    if (settings === undefined) return []
+    const path = existingRealPath(settings.home)
+    let fd: number | null = null
+    try { fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) } catch { /* said when a helper needs it */ }
+    return [[agent.name, { path, fd }]]
+  }))
+}
+
 export function createRunner(options: RunnerOptions): (job: { id: string; request: DelegateRequest; commit: string }) => Helper {
+  const places = { home: options.home, env: options.env ?? process.env }
+  const homes = openAgentHomes(places)
   return ({ id, request, commit }) => {
     let stopped = false
     let terminate: (() => void) | null = null
@@ -102,9 +122,13 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       terminate?.()
     }
 
+    const settings = AGENTS.find(agent => agent.name === request.agent)?.helperSettings?.(places)
+    const agentHome = homes.get(request.agent)
+    const ownHome = settings === undefined || agentHome === undefined ? {} : { [settings.homeVariable]: agentHome.path }
+
     const session = (args: string[], limitMs: number, login: HelperLogin | null): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: helperEnvironment(options.env ?? process.env, options.project, ...(options.keepOut ?? [])), stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...ownHome }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
       if (login !== null) {
         const pipe = child.stdio[3] as Writable
         // A session that ended before reading it says why itself.
@@ -152,9 +176,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         return { kind: 'not-started', message: `${loginHost} refreshes the ${TITLES[request.agent]} login. Refreshing the login is disabled for helpers because their home is temporary. Run ${TITLES[request.agent]} once outside the helper.` }
       }
       // The agent's own folders are open to it, some for writing, so none may be part of the project or of the main agent's folder.
-      const places = { home: options.home, env: options.env ?? process.env }
-      const settings = profile?.helperSettings?.(places)
-      const mine = settings !== undefined ? [settings.home] : [...(profile?.read(places) ?? []), ...(profile?.write(places) ?? [])]
+      const mine = agentHome !== undefined ? [agentHome.path] : [...(profile?.read(places) ?? []), ...(profile?.write(places) ?? [])]
       // A helper that gets nothing from its agent's folder but a copy of the login can run beside a main agent using that same folder.
       const apart = settings !== undefined && !sharesSettings(settings)
       const clash = [options.project, ...(apart ? [] : options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
@@ -166,8 +188,15 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       let login: HelperLogin | null = null
       if (settings !== undefined && !settings.loginEnv?.some(name => (places.env[name] ?? '') !== '')) {
         const path = join(settings.home, settings.login)
+        const folder = agentHome?.fd ?? null
+        if (apart && folder === null && existsSync(settings.home)) {
+          options.tell(id, `${settings.home} was not there when this session started; start the session again`)
+          return NOT_STARTED
+        }
         try {
-          login = readLogin(path, settings.loginFormat)
+          // Never by its path for an agent that can be the main one.
+          if (folder !== null) login = readLogin(`/proc/self/fd/${folder}/${settings.login}`, settings.loginFormat)
+          else if (!apart) login = readLogin(path, settings.loginFormat)
         } catch (error) {
           options.tell(id, `${path} is not a login file Vajra can use: ${error instanceof LoginError ? error.message : 'it cannot be read'}`)
           return NOT_STARTED

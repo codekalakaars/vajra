@@ -26,8 +26,8 @@ export interface AgentProfile {
 
 export interface HelperSettings {
   home: string
-  // The agent's own variable for that folder, set when the agent would otherwise keep files beside it.
-  homeVariable?: string
+  // The agent's own variable for that folder. A helper always gets it, with the folder's real path.
+  homeVariable: string
   // Variables the agent takes a login from before it looks in the file, which is then not needed.
   loginEnv?: readonly string[]
   // Variables a helper does not get.
@@ -144,7 +144,7 @@ export const AGENTS: readonly AgentProfile[] = [
     // Only the login: the main agent can be Claude too, and write this folder, so a setting, hook or instruction from it would let that agent change what a helper does after the user approved its task.
     helperSettings: e => ({
       home: claudeHome(e),
-      // Otherwise .claude.json is kept beside the folder, not in it.
+      // Without it .claude.json is kept beside the folder, not in it.
       homeVariable: 'CLAUDE_CONFIG_DIR',
       loginEnv: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'],
       withoutEnv: ['CLAUDE_CODE_OAUTH_REFRESH_TOKEN'],
@@ -195,6 +195,7 @@ export const AGENTS: readonly AgentProfile[] = [
     helperLoginHosts: ['auth.openai.com:443'],
     helperSettings: e => ({
       home: codexHome(e),
+      homeVariable: 'CODEX_HOME',
       login: 'auth.json',
       loginFormat: 'codex',
       // Without .env, which is there to hold keys.

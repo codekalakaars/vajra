@@ -136,7 +136,8 @@ export function secretPieces(secrets: readonly string[]): string[] {
 // Finds a copied secret, in any case, whole or in part. One that was encoded or broken up on purpose gets past.
 export function holdsSecret(data: string | Buffer, pieces: readonly string[]): boolean {
   if (pieces.length === 0) return false
-  const text = (typeof data === 'string' ? data : data.toString('latin1')).toLowerCase()
+  // Reading bytes as UTF-8 keeps every plain character, whatever is around it, so no odd byte can hide a key.
+  const text = (typeof data === 'string' ? data : data.toString('utf-8')).toLowerCase()
   return pieces.some(piece => text.includes(piece))
 }
 

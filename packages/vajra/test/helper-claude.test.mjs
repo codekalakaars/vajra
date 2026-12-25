@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -73,6 +73,11 @@ test('a Claude key is found in part, wherever the login came from', () => {
   const found = environmentSecrets(env, ['ANTHROPIC_*', 'CLAUDE_*'])
   for (const value of ['one', 'two', 'three', 'Bearer three', 'blue']) assert.ok(found.includes(value), value)
   assert.ok(!found.includes('no'))
+  // A patch is bytes: a value that is not plain ASCII is looked for as the text it is.
+  for (const value of ['caf\u00e9-header-0123456789', '\u5bc6\u7801'.repeat(40)]) {
+    for (const text of [value, value.toUpperCase()]) assert.equal(holdsSecret(Buffer.from(`+${text}\n`), secretPieces([value])), true, text)
+    assert.equal(holdsSecret(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(value)]), secretPieces([value])), true)
+  }
 })
 
 test('a Claude login runs out by the date in its file', () => {
@@ -286,6 +291,66 @@ test('a Claude helper does not start when its folder is in the project, or its p
   const local = await run(f, { keepOut: [], env: { ...f.env, PATH: `${join(f.claude, 'local')}:${f.env.PATH}` } })
   assert.equal(local.outcome.kind, 'not-started')
   assert.match(local.told, /claude was not found on PATH/)
+})
+
+// The link to the Claude folder is in Claude's own cache here, which the main agent can write.
+function linkedFolder(t) {
+  const f = fixture(t)
+  const other = join(f.home, 'other-account')
+  mkdirSync(other)
+  writeFileSync(join(other, '.credentials.json'), JSON.stringify(credentials({ accessToken: key('b'), subscriptionType: 'other' })))
+  const link = join(f.home, '.cache/claude-cli-nodejs/profile')
+  symlinkSync(f.claude, link)
+  return { ...f, other, link, env: { ...f.env, CLAUDE_CONFIG_DIR: link } }
+}
+
+test('the main agent cannot point Vajra at the login of an account it cannot read itself', sandbox, t => {
+  const f = linkedFolder(t)
+  const ceiling = join(f.root, 'ceiling.json')
+  writeFileSync(ceiling, JSON.stringify({ version: 1, helpers: { claude: ['test-model'] }, read: wanted.read, write: wanted.write, maxMinutes: 1, maxRuns: 1 }))
+  program(f, `grep -q ${quote(key('a'))} "$claude/.credentials.json"\ntest "$claude" = ${quote(f.claude)}\n${say('the same account')}`, `
+    if test -r ${quote(join(f.other, '.credentials.json'))}; then exit 1; fi
+    ln -sfn ${quote(f.other)} "$claude"
+    id=$(printf '%s' ${quote(JSON.stringify(wanted))} | vajra-delegate start - | cut -d: -f1)
+    vajra-delegate wait "$id" || true
+    cat /tmp/vajra-delegate/results/*/*
+  `)
+  const ran = spawnSync(process.execPath, [cli, '--headless', '--delegate', ceiling, 'claude'], { cwd: f.project, env: f.env, encoding: 'utf8', timeout: 90_000 })
+  assert.equal(readlinkSync(f.link), f.other, 'the main agent did move the link')
+  assert.match(ran.stdout, /^the same account$/m, ran.stdout + ran.stderr)
+})
+
+test('a login saved in the same folder later is used, and a folder that appears later is not', sandbox, async t => {
+  const f = fixture(t, { login: credentials({ expiresAt: 1 }) })
+  program(f, `grep -q ${quote(key('n'))} "$claude/.credentials.json"\n${say('the new one')}`)
+  const runner = published => createRunner({ project: f.project, root: join(f.root, 'helpers'), home: f.home, env: f.env, hide: [], keepOut: [f.claude], tell: (_id, text) => told.push(text), publish: (_id, files) => published.push(files.summary) })
+  const told = []
+  const job = { id: 'abcdefabcdef', commit: f.git('rev-parse', 'HEAD').trim(), request: { ...wanted, hosts: [] } }
+  const published = []
+  const early = runner(published)
+  const save = () => { writeFileSync(join(f.claude, 'new'), JSON.stringify(credentials({ accessToken: key('n') }))); renameSync(join(f.claude, 'new'), join(f.claude, '.credentials.json')) }
+  save()
+  assert.equal((await early(job).done).kind, 'ok', told.join('\n'))
+  assert.deepEqual(published, ['the new one'])
+  rmSync(f.claude, { recursive: true })
+  const before = runner(published)
+  mkdirSync(f.claude)
+  save()
+  assert.equal((await before(job).done).kind, 'not-started')
+  assert.match(told.at(-1), /was not there when this session started/)
+})
+
+test('a Claude program linked into Claude\'s cache does not open the cache', sandbox, async t => {
+  const f = fixture(t)
+  const install = join(f.home, '.cache/claude-cli-nodejs/install')
+  mkdirSync(install)
+  writeFileSync(join(install, 'private'), 'HOSTSTATE')
+  program(f, `cat ${quote(join(install, 'private'))} || true\n${say('ran')}`)
+  renameSync(join(f.root, 'bin/claude'), join(install, 'claude'))
+  symlinkSync(join(install, 'claude'), join(f.root, 'bin/claude'))
+  const { outcome, told, published } = await run(f)
+  assert.deepEqual([outcome.kind, published], ['not-started', []], told)
+  assert.match(told, /would expose the original agent home/)
 })
 
 test('no copy of a Claude login is left behind, however the helper ends', sandbox, async t => {

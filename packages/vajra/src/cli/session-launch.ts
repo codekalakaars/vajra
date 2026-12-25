@@ -698,9 +698,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(process.env[ALLOW_ROOT] === '1' ? { [ALLOW_ROOT]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
   for (const profile of resolution.chosen) Object.assign(vajraOverrides, profile.setEnv ?? {})
   for (const profile of options.lockAgentSettings === true ? resolution.chosen : []) {
-    const spec = profile.helperSettings?.({ home, env: developerEnv })
-    if (spec?.homeVariable !== undefined) vajraOverrides[spec.homeVariable] = realPathAnywhere(spec.home)
-    for (const name of spec?.withoutEnv ?? []) delete developerEnv[name]
+    for (const name of profile.helperSettings?.({ home, env: developerEnv }).withoutEnv ?? []) delete developerEnv[name]
   }
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = resolution.direct
@@ -1219,7 +1217,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   try {
     if (pinnedSettings.some(({ fd }, index) => fd !== settingsFds[index]) || pinnedSettings.length !== settingsFds.length) throw new Error('vajra: the agent settings to mount do not match the files that were checked; refusing to start')
     args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, privateServiceMounts, lockedSettings: pinnedSettings.map(({ path, number }) => ({ path, fd: number })), workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
-    refuseReach(options.keepOut ?? [], args, pinnedSettings, helperHomes.map(mount => mount.host))
+    // Everything the agent keeps on this machine, not only its home: a program linked into its cache would open that.
+    const agentState = isolatedProfiles.flatMap(profile => profile.write({ home, env: rawShellEnv })).map(realPathAnywhere)
+    refuseReach(options.keepOut ?? [], args, pinnedSettings, [...helperHomes.map(mount => mount.host), ...agentState])
   } catch (error) {
     closeSettingsFds()
     createdCgroup?.cleanup()
