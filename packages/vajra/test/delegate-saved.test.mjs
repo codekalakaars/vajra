@@ -14,6 +14,7 @@ const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const load = path => import(pathToFileURL(join(dist, path)).href)
 const { controlSocketPath } = await load('session/control.js')
+const { gitFolders } = await load('delegate/git.js')
 const { HELPER_ADAPTERS } = await load('delegate/adapters.js')
 const { probeBubblewrap } = await load('view/launch.js')
 const { usedToday } = await load('delegate/usage.js')
@@ -167,12 +168,49 @@ test('a daily limit that is used up makes the next request wait for the develope
   assert.deepEqual(usedToday(f.activity), { runs: 1, minutes: 1 })
 })
 
+test('a session that can reach the folder of helpers\' patches gets no helpers, and still runs', options, async t => {
+  const f = fixture(t, looksForHelpers)
+  mkdirSync(join(f.home, '.local/share/vajra'), { recursive: true })
+  for (const kind of ['read', 'write']) {
+    f.configure({ claude: { helpers: saved(), grants: { [kind]: [join(f.home, '.local/share/vajra')] } } })
+    const result = await f.atTerminal(['claude'])
+    noHelpers(result)
+    assert.equal(result.code, 0, result.out)
+    assert.match(result.out, /helpers are off in this session: this session can reach .*helpers' copies and patches/)
+  }
+})
+
 test('a project without a commit gets no helpers, and still runs', options, async t => {
   const f = fixture(t, looksForHelpers)
   rmSync(join(f.project, '.git'), { recursive: true }); f.git('init', '-q')
   const result = await f.atTerminal(['claude'])
   noHelpers(result)
   assert.match(result.out, /helpers are off in this session: .*at least one Git commit/)
+})
+
+test('a `git` planted in the project or a folder the agent can write never runs for a delegation', t => {
+  const f = fixture(t, '')
+  const shared = join(f.root, 'shared')
+  for (const dir of [join(f.project, 'bin'), shared]) put(dir, 'git', `#!/bin/sh\ntouch ${join(f.root, 'planted-ran')}\nexit 1\n`, 0o755)
+  const url = file => JSON.stringify(pathToFileURL(join(dist, 'delegate', file)).href)
+  const script = `const { keepGitOutOf } = await import(${url('git.js')}); const { lastCommit } = await import(${url('copy.js')}); keepGitOutOf([${JSON.stringify(shared)}]); process.stdout.write(await lastCommit(${JSON.stringify(f.project)}))`
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...f.env, PATH: `${join(f.project, 'bin')}:${shared}:/nowhere` } }).toString()
+  assert.equal(out, f.git('rev-parse', 'HEAD').trim())
+  assert.equal(existsSync(join(f.root, 'planted-ran')), false)
+})
+
+test('git is looked up in system folders first, then on PATH outside every folder the agent can write', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-git-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const dir of ['project/bin', 'tools']) put(root, `${dir}/git`, '#!/bin/sh\n', 0o755)
+  put(root, 'plain/git', 'not a program')
+  mkdirSync(join(root, 'linked'))
+  execFileSync('ln', ['-s', join(root, 'project/bin/git'), join(root, 'linked/git')])
+  execFileSync('ln', ['-s', join(root, 'project/bin'), join(root, 'folder-link')])
+  const names = ['project/bin', 'folder-link', 'linked', 'plain', 'tools'].map(name => join(root, name))
+  const found = gitFolders([...names, 'relative', ''].join(':'), [join(root, 'project')])
+  assert.deepEqual(found.filter(dir => dir.startsWith(root) || !dir.startsWith('/')), [join(root, 'tools')])
+  assert.deepEqual(found.at(-1), join(root, 'tools'))
 })
 
 test('an OpenCode helper cannot hand its task on, whatever the user or the project set', () => {

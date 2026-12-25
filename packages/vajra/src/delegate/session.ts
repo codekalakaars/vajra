@@ -10,6 +10,7 @@ import { existingRealPath, startDelegateBroker, type DelegateBroker } from './br
 import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
 import { lastCommit, projectPrefix } from './copy.js'
 import { createDesk, type DayLedger, type Desk } from './desk.js'
+import { keepGitOutOf } from './git.js'
 import { helpersFor, isHelperMain } from './stored.js'
 import type { Change } from './result.js'
 import { createRunner } from './run.js'
@@ -150,8 +151,12 @@ export async function openDelegation(options: {
   // The folder of the socket is added once it exists.
   const keepOut: string[] = []
   const socketFolder: string[] = []
-  const setFolders = (_folders: Folders): void => {
+  const setFolders = (folders: Folders): void => {
     if (inside(existingRealPath(root), realpathSync(options.projectRoot))) throw new DelegateError('the folder for helpers\' copies is inside the project; set XDG_DATA_HOME to a folder outside it')
+    // A patch waits here for the developer to apply it, and must be the one the helper's result was checked as.
+    const open = [...ownFolders, ...folders.read, ...folders.write].find(folder => inside(existingRealPath(root), existingRealPath(folder)) || inside(existingRealPath(folder), existingRealPath(root)))
+    if (open !== undefined) throw new DelegateError(`this session can reach ${safe(open)}, which holds helpers' copies and patches; take that grant away, or set XDG_DATA_HOME to another folder`)
+    keepGitOutOf([options.projectRoot, ...agentStateFolders, ...folders.write])
     keepOut.splice(0, keepOut.length, ...ownFolders, ...socketFolder)
   }
   setFolders(options.folders)
