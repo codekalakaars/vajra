@@ -156,7 +156,7 @@ export const helpersScript = `
     var label = el('label');
     var box = el('input');
     box.type = type || 'checkbox';
-    if (name) box.name = name;
+    if (name) box.setAttribute('name', name);
     box.checked = on;
     box.disabled = helpersBusy;
     box.onchange = function () { change(box.checked); };
@@ -168,7 +168,7 @@ export const helpersScript = `
     var label = el('label', tag === 'textarea' ? 'stack' : '');
     var box = el(tag);
     if (type) box.type = type;
-    if (type === 'number') box.min = '1';
+    if (type === 'number') box.setAttribute('min', '1');
     box.value = helpersDraft[key];
     box.disabled = helpersBusy;
     box.oninput = function () { helpersDraft[key] = box.value; helpersEdited(); };
