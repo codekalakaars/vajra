@@ -57,7 +57,10 @@ test('only what running a model takes is kept of a Claude login', () => {
   assert.deepEqual(helperLogin('{"mcpOAuth":{"x":1}}', 'claude'), {})
   assert.deepEqual(helperLogin(JSON.stringify({ tokens: { access_token: 'x' }, OPENAI_API_KEY: 'x' }), 'claude'), {})
   assert.deepEqual(helperLogin(JSON.stringify(all), 'codex'), {}, 'nothing passes when it is read as the wrong kind')
-  for (const text of ['PRIVATE', '[]', '{"claudeAiOauth":"PRIVATE"}', '{"claudeAiOauth":{"accessToken":"PRIVATE"}}', '{"claudeAiOauth":{"expiresAt":"PRIVATE"}}', '{"claudeAiOauth":{"expiresAt":1,"accessToken":{"refreshToken":"PRIVATE"}}}', '{"claudeAiOauth":{"expiresAt":1,"scopes":"PRIVATE"}}']) {
+  for (const text of ['PRIVATE', '[]', '{"claudeAiOauth":"PRIVATE"}', '{"claudeAiOauth":{"accessToken":"PRIVATE"}}', '{"claudeAiOauth":{"expiresAt":"PRIVATE"}}', '{"claudeAiOauth":{"expiresAt":1,"accessToken":{"refreshToken":"PRIVATE"}}}', '{"claudeAiOauth":{"expiresAt":1,"scopes":"PRIVATE"}}',
+    // The main agent can write this file, so what is kept must look like what it is, and carry no message.
+    '{"claudeAiOauth":{"expiresAt":1,"accessToken":"PRIVATE words"}}', '{"claudeAiOauth":{"expiresAt":1,"accessToken":"PRIVATE\\n"}}', `{"claudeAiOauth":{"expiresAt":1,"accessToken":"PRIVATE${'x'.repeat(5000)}"}}`,
+    '{"claudeAiOauth":{"expiresAt":1,"subscriptionType":"PRIVATE words"}}', `{"claudeAiOauth":{"expiresAt":1,"rateLimitTier":"PRIVATE${'x'.repeat(100)}"}}`]) {
     assert.throws(() => helperLogin(text, 'claude'), error => error.constructor.name === 'LoginError' && !error.message.includes('PRIVATE'), text)
   }
 })

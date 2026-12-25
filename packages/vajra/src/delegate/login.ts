@@ -11,6 +11,9 @@ const PIECE = 32
 const SHORTEST = 12
 // Claude's file also holds the logins of MCP servers. These scopes are what running a model takes; the others are for connectors, uploads and cloud sessions.
 const CLAUDE_KEPT = ['accessToken', 'subscriptionType', 'rateLimitTier']
+// The main agent can write this file when it is Claude too, so a kept field may only look like what it is: a key, or a short name.
+const CLAUDE_KEY = /^[\x21-\x7e]{1,4096}$/
+const CLAUDE_NAME = /^[\w.-]{1,64}$/
 const CLAUDE_SCOPES = ['user:inference', 'user:profile']
 // Codex renews a login this long before its end.
 const RENEWED_BEFORE_MS = 5 * 60_000
@@ -58,10 +61,14 @@ function claudeLogin(all: Fields): HelperLogin {
   if (own === undefined || own === null) return {}
   if (!isFields(own)) throw new LoginError('its login is not an object')
   const { expiresAt, scopes } = own
+  const kept = pickText(own, CLAUDE_KEPT)
+  for (const [name, value] of Object.entries(kept)) {
+    if (!(name === 'accessToken' ? CLAUDE_KEY : CLAUDE_NAME).test(value as string)) throw new LoginError(`its ${name} does not look like one`)
+  }
   // Without its end, a login that has run out would only be found by the helper failing.
   if (typeof expiresAt !== 'number') throw new LoginError('it does not say when the login ends')
   if (scopes !== undefined && !Array.isArray(scopes)) throw new LoginError('its scopes are not a list')
-  return { claudeAiOauth: { ...pickText(own, CLAUDE_KEPT), refreshToken: '', expiresAt, scopes: CLAUDE_SCOPES.filter(scope => scopes === undefined || scopes.includes(scope)) } }
+  return { claudeAiOauth: { ...kept, refreshToken: '', expiresAt, scopes: CLAUDE_SCOPES.filter(scope => scopes === undefined || scopes.includes(scope)) } }
 }
 
 // The login without what renews it. Both agents take an empty renewal key as "cannot be renewed" (Codex 0.180.0, Claude Code 2.1.358), and Codex requires the field.
