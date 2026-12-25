@@ -287,8 +287,8 @@ export function exportFilename(id: string, format: ExportFormat): string {
   return `vajra-session-${base}.${format === 'json' ? 'json' : 'md'}`
 }
 
-// Larger for the one route that takes a list of models, twice with its confirmation.
-const MAX_HELPERS_BODY = 64 * 1024
+// Larger for the one route that takes lists of models and paths: the longest ones the ceiling accepts, and the confirmation that names them again.
+const MAX_HELPERS_BODY = 4 * 1024 * 1024
 
 function readJson(req: IncomingMessage, max = MAX_BODY): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {

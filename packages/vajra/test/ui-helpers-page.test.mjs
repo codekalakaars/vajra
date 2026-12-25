@@ -701,3 +701,7 @@ test('Turn off helpers now stays hidden when the session does not report helpers
   assert.equal(h.buttons('Turn off helpers now').length, 0)
   assert.ok(!h.visibleText().includes('This session can hand tasks to helpers.'))
 })
+
+test('the confirmation is shown with every space it has, so two names that differ only there look different', () => {
+  assert.match(renderUiPage('nonce'), /\.helper-confirm \{[^}]*white-space: pre-wrap/)
+})

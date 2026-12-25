@@ -26,7 +26,8 @@ export function protectedPlaces(patches: string, env: NodeJS.ProcessEnv = proces
   const activity = activityRoot(env)
   const state = dirname(activity)
   const allowed = standIns({ home: env.HOME ?? homedir(), env }).map(path => basename(path))
-  const present = existsSync(state) ? readdirSync(state).filter(name => !allowed.some(stand => name === stand)) : []
+  // Not the folder of helpers' copies, when both are kept in one place: a helper works in its own part of it, and `patches` covers the rest.
+  const present = existsSync(state) ? readdirSync(state).filter(name => !allowed.includes(name) && !`${patches}/`.startsWith(`${join(state, name)}/`)) : []
   return {
     // The database holds the limits and the count, and a session's control socket can approve anything.
     keepOut: [...new Set([activity, ...['vajra.db', 'control', ...present].map(name => join(state, name)), dirname(userConfigPath(env)), patches])],

@@ -17,7 +17,7 @@ export const helpersCss = `
   #helpers-body textarea { min-height: 58px; font-family: ui-monospace, monospace; }
   .helper-agent { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
   .helper-models { max-height: 200px; overflow-y: auto; margin: 6px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; }
-  .helper-confirm { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; overflow-wrap: anywhere; }
+  .helper-confirm { white-space: pre-wrap; margin-top: 12px; padding: 8px 10px; border: 1px solid var(--warn); border-radius: 8px; overflow-wrap: anywhere; }
   .helper-agent .helper-actions { margin: 8px 0; }
   .helper-agent + .muted { margin-top: 8px; }
   .helper-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; }

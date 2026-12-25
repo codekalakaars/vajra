@@ -242,6 +242,14 @@ test('a helper that could change Vajra\'s configuration, record or program is no
   }
 })
 
+test('helpers work when Vajra\'s records and its data are kept in one folder', options, async t => {
+  const f = fixture(t, ask())
+  f.env.XDG_STATE_HOME = f.env.XDG_DATA_HOME = join(f.home, '.local/both')
+  mkdirSync(join(f.env.XDG_DATA_HOME, 'opencode'), { recursive: true })
+  const { out } = await f.atTerminal(['claude'])
+  assert.match(out, /ok: the helper finished and changed 1 file/, out)
+})
+
 test('turning helpers off, and a restart with other limits, take earlier answers away', options, async t => {
   const f = fixture(t, `if [ -e "$HOME/.claude/id" ]; then vajra-delegate wait "$(cat "$HOME/.claude/id")"; exit 0; fi
 ${ask()}; echo "$id" > "$HOME/.claude/id"

@@ -218,6 +218,16 @@ test('a sentence confirmed for every project does not save the choice for one, o
   assert.equal(fx.projectChoice(), null)
 })
 
+test('the longest choice that is accepted can also be confirmed', async t => {
+  const fx = fixture(t)
+  const ui = await fx.startDashboard()
+  const names = what => Array.from({ length: 200 }, (_, i) => `${what}${String(i).padStart(3, '0')}${'x'.repeat(1015)}/`)
+  const body = { main: 'claude', value: choice({ read: names('r'), write: names('r'), hide: names('h') }) }
+  const { ok, confirm } = await (await ui.call('/api/helpers', { method: 'POST', body })).json()
+  assert.equal(ok, false)
+  assert.deepEqual(await (await ui.call('/api/helpers', { method: 'POST', body: { ...body, confirm } })).json(), { ok: true })
+})
+
 test('a change that only takes away is saved at once', async t => {
   const fx = fixture(t)
   fx.writeConfig({ version: 1, agents: { claude: { helpers: choice({ helpers: { opencode: ['a', 'b'] }, maxRuns: 5 }) } } })
