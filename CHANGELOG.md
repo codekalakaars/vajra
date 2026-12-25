@@ -8,6 +8,12 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Choose helpers in the dashboard (experimental).** A Helpers window sets which
+  agents may help `vajra claude` and `vajra opencode`, with which models and
+  files, and how much: minutes for each task, tasks in a session, and tasks and
+  minutes a day. It is saved for every project or for one, and is off until you
+  allow it. OpenCode can now hand out tasks too, to Codex. A running session can
+  turn its helpers off at once.
 - **Codex can be a helper (experimental).** `vajra --delegate <file> claude` can
   now hand a task to Codex as well as OpenCode. It gets your Codex login and
   settings read-only in a temporary Codex home, without the key that renews the
