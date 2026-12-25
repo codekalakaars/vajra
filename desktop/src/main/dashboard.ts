@@ -1,8 +1,9 @@
-// The existing dashboard, shown in the app. `vajra ui` starts it (or names the running one) and prints
-// its address with the sign-in token. The token stays in this process and in that one view: it is
-// never logged, written down or given to a terminal.
+// The existing dashboard, shown in the app. `vajra ui` serves it and prints its address with the
+// sign-in token. The token stays in this process and in that one view: it is never logged, written
+// down or given to a terminal.
 
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import type { Programs } from './vajra.js'
 
 export interface Address {
@@ -25,14 +26,52 @@ export function parseAddress(output: string): Address | null {
   return found.size === 1 ? [...found.values()][0]! : null
 }
 
-export function openDashboard(programs: Programs, env: Record<string, string>, home: string): Promise<Address> {
+export interface Dashboard {
+  address: Address
+  alive(): boolean
+  stop(): void
+  exited: Promise<void>
+}
+
+/**
+ * The app's own dashboard. `--new` keeps it unrecorded, so its token is written nowhere, and keeps it
+ * a child of the app, so the app knows the moment its port stops being its own.
+ */
+export function startDashboard(programs: Programs, env: Record<string, string>, home: string): Promise<Dashboard> {
   return new Promise((done, fail) => {
-    execFile(programs.vajra, ['ui', '--idle-exit', '600'], { cwd: home, env, timeout: 20_000 }, (error, stdout, stderr) => {
-      const address = parseAddress(`${stderr}\n${stdout}`)
-      // The message must not carry the command's output, which may hold the token.
-      if (address === null) fail(new Error(`vajra ui did not give a dashboard address${error === null ? '' : ' and failed'}`))
-      else done(address)
-    })
+    // A port of its own, so sessions started in a terminal still get the usual one.
+    const child = spawn(programs.vajra, ['ui', '--new', '--idle-exit', '600', '--port', String(randomInt(20000, 60000))], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let seen = ''
+    let gone = false
+    let settled = false
+    let ended = (): void => {}
+    const exited = new Promise<void>(end => { ended = end })
+    // The message must not carry the command's output, which may hold the token.
+    const giveUp = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.kill()
+      fail(new Error('vajra ui did not give a dashboard address'))
+    }
+    const timer = setTimeout(giveUp, 20_000)
+    const stopped = (): void => { gone = true; ended(); giveUp() }
+    child.once('exit', stopped)
+    child.once('error', stopped)
+    const read = (chunk: Buffer): void => {
+      if (settled) return
+      seen = (seen + chunk.toString('utf-8')).slice(-8192)
+      // Whole lines only: half a token would parse as a token.
+      const address = parseAddress(seen.slice(0, seen.lastIndexOf('\n') + 1))
+      if (address === null) return
+      settled = true
+      clearTimeout(timer)
+      seen = ''
+      done({ address, alive: () => !gone, stop: () => { child.kill('SIGTERM') }, exited })
+    }
+    // Read to the end so the child never blocks on a full pipe.
+    child.stdout.on('data', read)
+    child.stderr.on('data', read)
   })
 }
 

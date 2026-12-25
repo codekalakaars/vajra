@@ -138,7 +138,7 @@ export async function findUsable(env: NodeJS.ProcessEnv): Promise<Usable> {
 }
 
 /** The folder a session works in, resolved, or an error in words for the person. */
-export function checkProject(folder: string, programs: Programs): string {
+export function checkProject(folder: string, programs: Programs, appRoot?: string): string {
   if (!isAbsolute(folder)) throw new Error('The folder must be a full path.')
   let project: string
   try {
@@ -149,6 +149,10 @@ export function checkProject(folder: string, programs: Programs): string {
   }
   for (const program of [programs.vajra, programs.node]) {
     if (isInside(program, project)) throw new Error(`Vajra or Node is installed inside this project (${program}), where an agent could change it. Install it outside the project.`)
+  }
+  // An agent that could write here could change what the app itself runs.
+  if (appRoot !== undefined && (isInside(appRoot, project) || isInside(project, appRoot))) {
+    throw new Error(`That folder overlaps this app (${appRoot}), so an agent there could change it. Pick another folder, or start that session from a terminal.`)
   }
   return project
 }

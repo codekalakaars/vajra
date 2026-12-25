@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ViewRegistry, type Channel } from './access.js'
-import { ALERTS, Attention, fetchSessions, openDashboard, type Address, type Watched } from './dashboard.js'
+import { ALERTS, Attention, fetchSessions, startDashboard, type Address, type Dashboard, type Watched } from './dashboard.js'
 import { Sessions, type Spawn } from './sessions.js'
 import { checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
 
@@ -100,6 +100,8 @@ export async function startApp(host: AppHost) {
   let selected: number | null = null
   let dashboardShown = true
   let address: Address | null = null
+  let own: Dashboard | null = null
+  let failures = 0
   let watched: Watched[] = []
   let counts = { waiting: 0, overloaded: 0 }
   let starting = false
@@ -197,6 +199,7 @@ export async function startApp(host: AppHost) {
     lockDown(contents, () => null)
     registry.set(contents.id, { kind: 'terminal', url, session: key })
     terminals.set(key, { view, label, exited: null })
+    window.contentView.addChildView(view)
 
     // Every terminal request goes through the registry, and acts on the session recorded for this view.
     const on = (channel: Channel, run: (session: number, ...args: unknown[]) => void): void => {
@@ -219,8 +222,21 @@ export async function startApp(host: AppHost) {
       if (input.control && input.shift && input.code === 'KeyC') { event.preventDefault(); contents.copy() }
       else if ((input.control && input.shift && input.code === 'KeyV') || (input.shift && input.code === 'Insert')) { event.preventDefault(); void paste(contents) }
     })
-    window.contentView.addChildView(view)
-    await contents.loadURL(url)
+    try {
+      await contents.loadURL(url)
+    } catch (error) {
+      dropView(key)
+      throw error
+    }
+  }
+
+  function dropView(key: number): void {
+    const terminal = terminals.get(key)
+    if (closed || terminal === undefined) return
+    terminals.delete(key)
+    registry.delete(terminal.view.webContents.id)
+    window.contentView.removeChildView(terminal.view)
+    terminal.view.webContents.close()
   }
 
   async function newSession(agent: Agent): Promise<number | null> {
@@ -234,9 +250,9 @@ export async function startApp(host: AppHost) {
     try {
       const folder = await host.chooseFolder(window)
       if (folder === null || closed) return null
-      const project = checkProject(folder, programs)
-      const key = sessions.start(programs.vajra, launchArgs(agent), project, sessionEnv(host.env, programs, project, host.appRoot))
-      await addTerminal(key, `${agent} · ${basename(project) || project}`)
+      const project = checkProject(folder, programs, host.appRoot)
+      const label = `${agent} · ${basename(project) || project}`
+      const key = await sessions.startWith(programs.vajra, launchArgs(agent), project, sessionEnv(host.env, programs, project, host.appRoot), made => addTerminal(made, label))
       select(key)
       return key
     } catch (error) {
@@ -252,21 +268,31 @@ export async function startApp(host: AppHost) {
     if (terminal === undefined) return
     if (ask && terminal.exited === null && !await host.confirm(window, `Stop the session "${terminal.label}"?`, 'Stop')) return
     await sessions.close(key)
-    if (closed || !terminals.delete(key)) return
-    registry.delete(terminal.view.webContents.id)
-    window.contentView.removeChildView(terminal.view)
-    terminal.view.webContents.close()
+    if (closed || !terminals.has(key)) return
+    dropView(key)
     select(selected === key ? null : selected)
+  }
+
+  function loseDashboard(): void {
+    own?.stop()
+    own = null
+    address = null
+    layout()
   }
 
   async function connectDashboard(): Promise<void> {
     if (host.programs === null || closed) return
-    const found = await openDashboard(host.programs, sessionEnv(host.env, host.programs, null, host.appRoot), homedir())
-    address = found
+    const started = await startDashboard(host.programs, sessionEnv(host.env, host.programs, null, host.appRoot), homedir())
+    if (closed) return started.stop()
+    own = started
+    address = started.address
+    failures = 0
+    // Once it has gone, its port may be anyone's: stop sending there at once.
+    void started.exited.then(() => { if (own === started && !closed) loseDashboard() })
     // A change of fragment alone would not load the page again, and the page signs in only as it loads.
     await dashboard.webContents.loadURL('about:blank')
     // The reason is not passed on: it would repeat the address, token and all.
-    await dashboard.webContents.loadURL(found.url).catch(() => { throw new Error('the dashboard page did not load') })
+    await dashboard.webContents.loadURL(started.address.url).catch(() => { throw new Error('the dashboard page did not load') })
     layout()
   }
 
@@ -275,8 +301,8 @@ export async function startApp(host: AppHost) {
     if (polling || closed) return
     polling = true
     try {
-      if (address === null) await connectDashboard()
-      if (address === null) return
+      if (own === null || !own.alive()) await connectDashboard()
+      if (address === null || own === null || !own.alive()) return
       watched = await fetchSessions(address)
       const seen = attention.update(watched)
       counts = { waiting: seen.waiting, overloaded: seen.overloaded }
@@ -288,11 +314,12 @@ export async function startApp(host: AppHost) {
           publish()
         })
       }
+      failures = 0
       publish()
     } catch {
-      // Stopped or restarted: ask vajra for it again at the next turn.
-      address = null
-      layout()
+      // One slow answer is not a dead dashboard; several in a row are, so start another.
+      failures += 1
+      if (failures >= 5) loseDashboard()
     } finally {
       polling = false
     }
@@ -316,6 +343,8 @@ export async function startApp(host: AppHost) {
     closed = true
     clearInterval(timer)
     await sessions.closeAll()
+    own?.stop()
+    await own?.exited
     window.destroy()
   }
 

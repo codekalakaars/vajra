@@ -26,8 +26,13 @@ another one: `VAJRA_DESKTOP_VAJRA=$(command -v vajra-local) npm start`.
 
 Pick **Shell**, **Claude Code**, **OpenCode** or **Codex**, then the folder the
 agent may work in. The terminal runs `vajra --stop-with-parent <agent>` there,
-and the dashboard on the right is the one `vajra ui` serves. Closing a tab or
-the app ends its sessions.
+and the dashboard on the right is served by the app's own `vajra ui --new`,
+which saves its sign-in token nowhere. Closing a tab or the app ends its
+sessions. If the app is killed, that dashboard closes itself after ten idle
+minutes.
+
+A folder that overlaps the app itself is refused, because an agent there could
+change what the app runs.
 
 | Key | Does |
 |---|---|

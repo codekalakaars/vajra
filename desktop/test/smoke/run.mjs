@@ -1,5 +1,5 @@
 // Runs the end-to-end checks with no display, then kills the app outright while a session runs.
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -49,10 +49,13 @@ async function killed() {
   }
   const passed = before > 0 && !left
   process.stdout.write(`${passed ? 'ok  ' : 'FAIL'} killing the app leaves no session behind${passed ? '' : `  [before ${before}, vajra alive ${alive()}, left ${sandbox().join()}]`}\n`)
-  // The dashboard outlives the app by design; stop the one belonging to this run's folder.
-  try {
-    execFileSync(process.env.VAJRA_DESKTOP_VAJRA ?? 'vajra', ['ui', '--stop'], { env: { ...process.env, XDG_STATE_HOME: join(held.root, 'state') }, stdio: 'ignore' })
-  } catch {}
+  // A killed app cannot stop its dashboard, which closes itself after ten idle minutes; stop this run's now.
+  for (const pid of readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+    try {
+      const env = readFileSync(`/proc/${pid}/environ`, 'utf-8').split('\0')
+      if (env.includes(`XDG_STATE_HOME=${join(held.root, 'state')}`) && readFileSync(`/proc/${pid}/cmdline`, 'utf-8').split('\0').includes('ui')) process.kill(Number(pid), 'SIGTERM')
+    } catch {}
+  }
   return passed
 }
 

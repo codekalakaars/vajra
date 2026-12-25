@@ -3,13 +3,11 @@
 //   VAJRA_DESKTOP_VAJRA=$(command -v vajra) npm run smoke
 // Started by run.mjs.
 import { app, clipboard } from 'electron'
-import { execFileSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from '../../dist/main/app.js'
-import { findUsable, sessionEnv } from '../../dist/main/vajra.js'
+import { findUsable } from '../../dist/main/vajra.js'
 
 // The folder is made and removed by run.mjs: the window engine writes into it while it exits.
 const root = process.env.VAJRA_SMOKE_ROOT
@@ -49,6 +47,19 @@ const leftovers = () => readdirSync('/proc').filter(name => /^\d+$/.test(name) &
     const line = readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replaceAll('\0', ' ')
     return line.includes(project) ? [`${pid} ${line.slice(0, 120)}`] : []
   } catch { return [] }
+})
+/** Dashboards started with this run's state folder. */
+const dashboards = () => readdirSync('/proc').filter(name => /^\d+$/.test(name)).filter(pid => {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, 'utf-8').split('\0').includes(`XDG_STATE_HOME=${env.XDG_STATE_HOME}`)
+      && readFileSync(`/proc/${pid}/cmdline`, 'utf-8').split('\0').includes('ui')
+  } catch { return false }
+})
+/** Files under the state folder that hold `text`. */
+const holding = (folder, text) => readdirSync(folder, { withFileTypes: true }).flatMap(entry => {
+  const path = join(folder, entry.name)
+  if (entry.isDirectory()) return holding(path, text)
+  return entry.isFile() && readFileSync(path).includes(text) ? [path] : []
 })
 const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 const sandboxed = contents => {
@@ -127,6 +138,9 @@ async function main() {
       return body.sessions.map(one => one.pid)
     }, pids => pids.includes(pid)).then(pids => pids?.includes(pid) === true), `terminal pid ${pid}`)
     check('nothing is counted as waiting', listed.waiting === 0)
+    const kept = holding(env.XDG_STATE_HOME, running.address().token)
+    check('the dashboard token is written to no file', kept.length === 0, kept.join())
+    check('the app runs one dashboard of its own', dashboards().length === 1, dashboards().join())
 
     // Ctrl+V must reach the program as its own byte (agents read pasted images with it).
     type(terminal, 'stty raw -echo; printf "raw-%s " ready; head -c1 | od -An -tx1; stty sane\r')
@@ -215,9 +229,9 @@ async function main() {
     await until(() => run(running.terminals.get(second).view.webContents, 'window.vajraScreen()'), text => /[$#>] ?$/m.test(text))
     await running.shutdown()
     check('quitting ends every session', await until(async () => !alive(secondPid) && leftovers().length === 0, done => done === true, 15_000) === true, leftovers().join(' ; '))
+    check('quitting stops the dashboard the app started', await until(async () => dashboards().length, left => left === 0, 10_000) === 0, dashboards().join())
   } finally {
     await running.shutdown()
-    try { execFileSync(programs.vajra, ['ui', '--stop'], { env: sessionEnv(env, programs, homedir(), root), stdio: 'ignore' }) } catch {}
   }
 }
 

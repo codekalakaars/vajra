@@ -1,9 +1,9 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ALERTS, Attention, openDashboard, parseAddress, readSessions } from '../dist/main/dashboard.js'
+import { ALERTS, Attention, parseAddress, readSessions, startDashboard } from '../dist/main/dashboard.js'
 
 const token = 'abcDEF_-0123456789abcdefghij'
 const url = `http://127.0.0.1:7717/#${token}`
@@ -28,11 +28,27 @@ test('the address is taken only from the line vajra announces it on, on loopback
   ]) assert.equal(parseAddress(bad), null, bad)
 })
 
+function script(name, body) {
+  const path = join(root, name)
+  writeFileSync(path, `#!/bin/sh\n${body}\n`)
+  chmodSync(path, 0o755)
+  return { vajra: path, node: path }
+}
+
+test('the app runs its own unrecorded dashboard and knows when it has gone', async () => {
+  const programs = script('ui', `echo "$@" > ${join(root, 'args')}\nprintf 'vajra: dashboard: http://127.0.0.1:7717/#${token}' >&2\nsleep 0.2\necho >&2\nexec sleep 30`)
+  const dashboard = await startDashboard(programs, { PATH: '/bin:/usr/bin' }, root)
+  assert.equal(dashboard.address.url, url)
+  assert.match(readFileSync(join(root, 'args'), 'utf-8'), /^ui --new --idle-exit 600 --port \d+$/m)
+  assert.equal(dashboard.alive(), true)
+  dashboard.stop()
+  await dashboard.exited
+  assert.equal(dashboard.alive(), false)
+})
+
 test('a failing command gives an error that does not repeat its output', async () => {
-  const vajra = join(root, 'vajra')
-  writeFileSync(vajra, `#!/bin/sh\necho "secret-${token}" >&2\nexit 1\n`)
-  chmodSync(vajra, 0o755)
-  await assert.rejects(openDashboard({ vajra, node: vajra }, { PATH: '/bin' }, root), error => !error.message.includes(token))
+  const programs = script('failing', `echo "secret-${token}" >&2\nexit 1`)
+  await assert.rejects(startDashboard(programs, { PATH: '/bin:/usr/bin' }, root), error => !error.message.includes(token))
 })
 
 test('only well-formed running sessions are counted', () => {

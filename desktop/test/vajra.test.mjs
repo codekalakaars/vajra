@@ -62,6 +62,13 @@ test('an old or unreadable vajra is not used', async () => {
   assert.match(found.problem, /is 0\.0\.1; the app needs 0\.0\.2/)
 })
 
+test('a folder that overlaps the app itself is refused', () => {
+  const inner = folder('app', 'dist', 'preload')
+  for (const bad of [app, inner]) assert.throws(() => checkProject(bad, { vajra, node }, app), /this app/)
+  assert.throws(() => checkProject(root, { vajra, node }, app))
+  assert.equal(checkProject(project, { vajra, node }, app), project)
+})
+
 test('a folder is resolved, and one holding Vajra itself is refused', () => {
   assert.equal(checkProject(project, { vajra, node }), project)
   assert.throws(() => checkProject('relative', { vajra, node }))

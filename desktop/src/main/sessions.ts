@@ -24,6 +24,14 @@ const HIGH_WATER = 1024 * 1024
 const LOW_WATER = 128 * 1024
 const MAX_BACKLOG = 4 * 1024 * 1024
 export const HANGUP_WAIT_MS = 8000
+/** Input the program has not read yet. node-pty queues it without limit, so the app sets one. */
+const MAX_QUEUED = 4 * 1024 * 1024
+
+/** node-pty has no public count of this; its version is pinned and a test checks the field. */
+export function queuedInput(pty: unknown): number {
+  const queue = (pty as { _writeStream?: { _writeQueue?: { buffer: Buffer; offset: number }[] } })._writeStream?._writeQueue
+  return queue?.reduce((total, task) => total + task.buffer.length - task.offset, 0) ?? 0
+}
 
 interface Live {
   pty: Pty
@@ -31,6 +39,7 @@ interface Live {
   backlog: string
   unacked: number
   paused: boolean
+  closing: boolean
   exitCode: number | null
   exited: Promise<void>
 }
@@ -45,7 +54,7 @@ export class Sessions {
     const pty = this.spawn(file, args, { name: 'xterm-256color', cols: 80, rows: 24, cwd, env })
     const key = this.next++
     let ended = (): void => {}
-    const session: Live = { pty, sink: null, backlog: '', unacked: 0, paused: false, exitCode: null, exited: new Promise(done => { ended = done }) }
+    const session: Live = { pty, sink: null, backlog: '', unacked: 0, paused: false, closing: false, exitCode: null, exited: new Promise(done => { ended = done }) }
     this.live.set(key, session)
     pty.onData(data => {
       if (session.sink === null) {
@@ -60,6 +69,18 @@ export class Sessions {
       ended()
       this.onExit(key, exitCode)
     })
+    return key
+  }
+
+  /** Start, then make what shows it. If that fails, the session is ended rather than left unseen. */
+  async startWith(file: string, args: string[], cwd: string, env: Record<string, string>, show: (key: number) => Promise<void>): Promise<number> {
+    const key = this.start(file, args, cwd, env)
+    try {
+      await show(key)
+    } catch (error) {
+      await this.close(key)
+      throw error
+    }
     return key
   }
 
@@ -95,8 +116,9 @@ export class Sessions {
 
   input(key: number, data: unknown): void {
     const session = this.live.get(key)
-    if (session === undefined || session.exitCode !== null) return
+    if (session === undefined || session.closing || session.exitCode !== null) return
     if (typeof data !== 'string' || data.length === 0 || data.length > MAX_INPUT) return
+    if (queuedInput(session.pty) + data.length > MAX_QUEUED) return
     session.pty.write(data)
   }
 
@@ -121,6 +143,7 @@ export class Sessions {
     const session = this.live.get(key)
     if (session === undefined) return
     session.sink = null
+    session.closing = true
     if (session.exitCode === null) {
       if (session.paused) session.pty.resume()
       session.pty.kill('SIGHUP')
