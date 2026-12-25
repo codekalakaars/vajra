@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { activityRoot } from '../activity/log.js'
 import { AGENTS, type AgentEnv } from '../guard/agents.js'
+import { realPathAnywhere } from '../session/opencode-state.js'
 import { userConfigPath } from '../guard/user-config.js'
 
 // What a session with helpers, and every helper, must not reach. Checked against the mounts about to be made (refuseReach), so it holds for every way a folder can get in.
@@ -27,8 +28,8 @@ export function ownRecords(env: NodeJS.ProcessEnv = process.env): string[] {
   const state = dirname(activity)
   const allowed = [...standIns({ home: env.HOME ?? homedir(), env }).map(path => basename(path)), 'delegations']
   // Beside them when XDG_STATE_HOME is ~/.cache; every session gets its own project's.
-  const caches = join(env.HOME ?? homedir(), '.cache', 'vajra', 'projects')
-  const present = existsSync(state) ? readdirSync(state).filter(name => !allowed.includes(name) && join(state, name) !== caches) : []
+  const caches = realPathAnywhere(join(env.HOME ?? homedir(), '.cache', 'vajra', 'projects'))
+  const present = existsSync(state) ? readdirSync(state).filter(name => !allowed.includes(name) && realPathAnywhere(join(state, name)) !== caches) : []
   return [...new Set([activity, ...['vajra.db', 'control', ...present].map(name => join(state, name))])]
 }
 

@@ -361,8 +361,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(configuredMaxMemoryBytes !== undefined ? { maxMemoryBytes: configuredMaxMemoryBytes } : {}),
         ...(configuredMaxCpuCores !== undefined ? { maxCpuCores: configuredMaxCpuCores } : {}),
       }
-      const undoSettingsPlace = keepSettingsPlace(projectRoot)
-      const launch = timingMeasure('prepare-launch', () => { try { return prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
+      keepSettingsPlace(projectRoot)
+      const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         resolution,
         settings: settingsInput,
         ...(request.kind === 'command' ? { command: request.command } : {}),
@@ -395,7 +395,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(traceMode === 'off' ? {} : { trace: true, ...(traceMode === 'reads' ? { traceReads: true } : {}), ...(traceMode === 'exec' ? { traceExecOnly: true } : {}) }),
         cgroup: { mode: cgroupMode, limits: cgroupLimits, ...(options.cgroupDir !== undefined ? { parentDir: options.cgroupDir } : {}) },
         workingDir: options.workingDir,
-      }) } catch (error) { undoSettingsPlace(); throw error } })
+      }))
       // With the finished mounts in hand: a session that could reach what decides about its helpers has none. The command is there and says so.
       const helpersOff = options.delegation?.check(launch.args) ?? null
       if (helpersOff !== null) launch.messages.push(`vajra: helpers are off in this session: ${helpersOff}`)

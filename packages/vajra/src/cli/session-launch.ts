@@ -1,6 +1,6 @@
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
@@ -551,17 +551,26 @@ export function refuseReach(
   }
 }
 
-// The links on the way to a path, each where it really is. Whoever can change one decides where the path leads next time.
-function linksTo(path: string, left = 40): string[] {
+// Every place the kernel passes on its way along a path, the end last, also when that is not there yet. Whoever can change one of them, link or folder, decides where the path leads next time.
+export function placesAlong(path: string): string[] {
+  const places: string[] = []
+  const left = resolve(path).split('/')
   let at = '/'
-  for (const [index, part] of resolve(path).split('/').filter(Boolean).entries()) {
+  let links = 0
+  while (left.length > 0) {
+    const part = left.shift() as string
+    if (part === '' || part === '.') continue
+    if (part === '..') { at = dirname(at); continue }
     const next = join(at, part)
-    let target: string
-    try { target = readlinkSync(next) } catch { at = next; continue }
-    const rest = resolve(path).split('/').filter(Boolean).slice(index + 1)
-    return left === 0 ? [next] : [next, ...linksTo(join(resolve(at, target), ...rest), left - 1)]
+    places.push(next)
+    let target: string | null = null
+    try { target = readlinkSync(next) } catch { /* not a link */ }
+    // The kernel gives up after 40, and so does the path.
+    if (target === null || (links += 1) > 40) { at = next; continue }
+    if (isAbsolute(target)) at = '/'
+    left.unshift(...target.split('/'))
   }
-  return []
+  return places
 }
 
 // Vajra's settings and records are out of view in the default places. XDG_CONFIG_HOME, XDG_STATE_HOME or a PATH entry beside them can put them in a folder an agent gets, so every session is checked, by its finished mounts.
@@ -572,15 +581,15 @@ export function refuseOwnPlaces(bwrapArgs: readonly string[], projectRoot: strin
   // Records inside the project are refused before a launch is prepared (stateInsideProject).
   const records = ownRecords(env).map(realPathAnywhere).filter(place => !holds(projectRoot, place))
   const refuse = (what: string, through: string, fix: string): never => { throw new Error(`this session ${what} through ${displaySafe(through)}, so it does not start. Set ${fix} to a folder that no agent gets, or take away the PATH entry or grant that opens this one`) }
-  const links = { settings: linksTo(dirname(userConfigPath(env))), records: linksTo(dirname(activityRoot(env))) }
+  const along = { settings: placesAlong(userConfigPath(env)), records: placesAlong(dirname(activityRoot(env))) }
   const end = bwrapArgs.indexOf('--')
   for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
     if (flag !== '--bind' && flag !== '--ro-bind') continue
     const source = realPathAnywhere(bwrapArgs[index + 1] as string)
     // Reading is enough here: a control socket answers whoever can open it.
-    if (records.some(place => holds(source, place) || (flag === '--bind' && holds(place, source))) || (flag === '--bind' && source !== projectRoot && links.records.some(link => holds(source, link)))) refuse(`could reach Vajra's records and control sockets in ${displaySafe(dirname(records[0] as string))}`, source, 'XDG_STATE_HOME')
+    if (records.some(place => holds(source, place) || (flag === '--bind' && holds(place, source))) || (flag === '--bind' && source !== projectRoot && along.records.some(place => holds(source, place)))) refuse(`could reach Vajra's records and control sockets in ${displaySafe(dirname(records[0] as string))}`, source, 'XDG_STATE_HOME')
     // The project itself is mounted whole and is never writable as a whole; each part that is has a mount of its own.
-    if (flag === '--bind' && source !== projectRoot && [settings, ...links.settings].some(place => holds(source, place))) refuse(`could change Vajra's settings in ${displaySafe(settings)}`, source, 'XDG_CONFIG_HOME')
+    if (flag === '--bind' && source !== projectRoot && along.settings.some(place => holds(source, place))) refuse(`could change Vajra's settings in ${displaySafe(settings)}`, source, 'XDG_CONFIG_HOME')
   }
   if (!holds(projectRoot, settings)) return
   // A right to add files is not a mount. What is not there yet can be added where the last folder that is there allows it; and a file that is there loses its read-only mount when the host replaces it, and is then one more file to add.
@@ -590,21 +599,13 @@ export function refuseOwnPlaces(bwrapArgs: readonly string[], projectRoot: strin
   if (create.includes(folder === '' ? '' : `${folder}/`)) refuse(`could change Vajra's settings in ${displaySafe(settings)}`, 'the files it may add in the project', 'XDG_CONFIG_HOME')
 }
 
-const holdsPath = (folder: string, path: string): boolean => path === folder || path.startsWith(`${folder}/`)
-
 // In a project that would hold the settings, such as the home folder, the agent may add files at the top. Vajra's folder is made first, before the rights are laid out, and is then like any folder that was there: not the agent's to fill.
-// Returns what undoes it, for a start that fails.
-export function keepSettingsPlace(projectRoot: string, env: NodeJS.ProcessEnv = process.env): () => void {
-  const nothing = (): void => {}
+// It stays if the start then fails: taking it away could take it from another session that has just started.
+export function keepSettingsPlace(projectRoot: string, env: NodeJS.ProcessEnv = process.env): void {
   const folder = realPathAnywhere(dirname(userConfigPath(env)))
-  if (!folder.startsWith(`${projectRoot}/`) || existsSync(folder)) return nothing
+  if (!folder.startsWith(`${projectRoot}/`) || existsSync(folder)) return
   // If it cannot be made, refuseOwnPlaces decides.
-  let first: string | undefined
-  try { first = mkdirSync(folder, { recursive: true, mode: 0o700 }) } catch { return nothing }
-  if (first === undefined) return nothing
-  const made = first
-  // Only folders made here, and only while they are empty.
-  return () => { try { for (let at = folder; holdsPath(made, at); at = dirname(at)) rmdirSync(at) } catch { /* in use by now */ } }
+  try { mkdirSync(folder, { recursive: true, mode: 0o700 }) } catch { /* see above */ }
 }
 
 // A bind of the Codex home preserves ordinary saves, including rename. A child mount on that
