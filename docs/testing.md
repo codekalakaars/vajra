@@ -137,5 +137,6 @@ The reporter prints each test's time (work at module load is not in it).
 
 `VAJRA_E2E_NETWORK=1` enables `registry-presets.e2e.test.mjs` and the install
 cases in `stack-workflows.test.mjs`, which use real registries. The normal suite
-is offline. A transient registry error is retried once, and every check must still
-pass.
+is offline. A transient registry error is retried, and what a run could not verify is
+skipped with the reason; [ecosystems.md](ecosystems.md#verifying-the-presets-against-the-real-registries)
+lists the cases. Every other check must still pass.

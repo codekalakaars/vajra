@@ -5,6 +5,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { lookup } from 'node:dns/promises'
+import { MAX_ATTEMPTS, afterFailedInstall, deniedHosts, hostsSentHome, unexpectedDenials } from './support/registry-outcome.mjs'
 
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
@@ -45,35 +47,6 @@ function record(case_, status, detail = '') {
   try {
     appendFileSync(resultsPath, JSON.stringify({ order: case_.order, preset: case_.preset, ecosystem: case_.ecosystemId, tool: case_.toolLabel, hosts: NETWORK_PRESETS[case_.preset] ?? [], status, detail }) + '\n')
   } catch {}
-}
-
-function deniedHosts(stderr) {
-  const seen = new Set()
-  for (const match of String(stderr).matchAll(/network denied (\S+) \(([^)]*)\)/g)) seen.add(`${match[1]} (${match[2]})`)
-  return [...seen]
-}
-
-function unexpectedDenials(denials, presetHosts) {
-  return denials.filter(line => {
-    const host = line.split(' ')[0]
-    if (host === 'request') return false
-    return host !== 'example.com:443' && !presetHosts.has(host)
-  })
-}
-
-const TRANSIENT_HTTP = /status code:?\s*(?:429|5\d\d)\b|HTTP\/[\d.]+\s+(?:429|5\d\d)\b|\b429\b[^\n]{0,80}Too Many Requests|Too Many Requests[^\n]{0,40}\b429\b|returned error:?\s*(?:429|5\d\d)\b/i
-const TRANSIENT_PROXY_REASON = /^(?:resolved to a blocked address|could not resolve|could not connect|the proxy is at its connection limit)$/
-// A registry answering 429 has rate-limited this machine's address. Vajra's
-// proxy never sends that status, so the request got through, and the failed
-// install says nothing about the preset either way.
-const RATE_LIMITED = /status code:?\s*429\b|HTTP\/[\d.]+\s+429\b|\b429\b[^\n]{0,80}Too Many Requests|Too Many Requests[^\n]{0,40}\b429\b|returned error:?\s*429\b/i
-
-function transientFailure(stdout, stderr, denials, presetHosts) {
-  if (TRANSIENT_HTTP.test(`${stdout}\n${stderr}`)) return true
-  return denials.some(line => {
-    const match = /^(\S+) \(([^)]*)\)$/.exec(line)
-    return match !== null && presetHosts.has(match[1]) && TRANSIENT_PROXY_REASON.test(match[2])
-  })
 }
 
 const NEGATIVE_PROBE = `
@@ -337,7 +310,7 @@ for (const case_ of cases) {
     timeout: 1_200_000,
   }, async t => {
     const presetHosts = new Set(NETWORK_PRESETS[case_.preset] ?? [])
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       const { home, project, tmp } = fixture(t, case_)
       const pathPrefix = case_.prepareHome ? case_.prepareHome(home, exe) : null
       const install = typeof case_.command === 'function' ? case_.command(exe) : case_.command
@@ -389,20 +362,21 @@ for (const case_ of cases) {
       }
 
       if (failure === null) {
-        record(case_, 'pass', `preset ${case_.preset} sufficient for ${case_.toolLabel} install; example.com refused${attempt === 2 ? ' (on the one transient retry)' : ''}`)
+        record(case_, 'pass', `preset ${case_.preset} sufficient for ${case_.toolLabel} install; example.com refused${attempt > 1 ? ` (on attempt ${attempt})` : ''}`)
         return
       }
       // Only a failed install that stayed inside the preset can be excused.
       const installFailed = !result.error && stdout.includes('INSTALL_FAILED') && unexpected.length === 0
-      if (attempt === 1 && installFailed && transientFailure(stdout, stderr, denials, presetHosts)) {
-        t.diagnostic(`attempt 1 failed with a transient registry/proxy signal for preset ${case_.preset}; retrying once with a fresh fixture and tool cache`)
-        await new Promise(resolve => setTimeout(resolve, 30_000))
+      const sentHome = installFailed ? await hostsSentHome(denials, presetHosts, async name => (await lookup(name, { all: true })).map(row => row.address)) : []
+      const next = installFailed ? afterFailedInstall({ attempt, stdout, stderr, denials, presetHosts, sentHome }) : { step: 'fail' }
+      if (next.step === 'retry') {
+        t.diagnostic(`attempt ${attempt} failed for preset ${case_.preset}: ${next.reason}; trying again in ${next.waitMs / 1000} s with a fresh fixture and tool cache`)
+        await new Promise(resolve => setTimeout(resolve, next.waitMs))
         continue
       }
-      if (installFailed && RATE_LIMITED.test(`${stdout}\n${stderr}`)) {
-        const reason = `not verified: the registry answered 429 Too Many Requests${attempt === 2 ? ', also after one retry' : ''}`
-        record(case_, 'skip', reason)
-        t.skip(reason)
+      if (next.step === 'skip') {
+        record(case_, 'skip', next.reason)
+        t.skip(next.reason)
         return
       }
       record(case_, 'fail', `${failure}; denied: ${denials.join(', ') || '(none)'}`)
