@@ -150,6 +150,31 @@ process.stdout.write(String(yes))
   assert.deepEqual(usedToday(fx.activity, noon), { runs: 60, minutes: 60 })
 })
 
+test('a run another session is just counting is seen before the limit is checked', async t => {
+  const fx = fixture(t)
+  usedToday(fx.activity, noon)
+  const { DatabaseSync } = await import('node:sqlite')
+  const other = new DatabaseSync(fx.db)
+  other.exec('BEGIN IMMEDIATE')
+  other.prepare('INSERT INTO helper_runs (id, day, started_at, main, project, agent, model, minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('other', usageDay(noon), noon, 'claude', '/p', 'opencode', 'm', 1)
+  const url = file => JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'delegate', file)).href)
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+const { reserveRun } = await import(${url('usage.js')})
+process.stdout.write('ready ')
+process.stdout.write(String(reserveRun(${JSON.stringify(fx.activity)}, ${JSON.stringify(makeRun('mine'))}, { maxRunsPerDay: 1 }, ${noon})))`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  let out = ''
+  child.stdout.on('data', chunk => { out += chunk })
+  const closed = new Promise(resolve => child.on('close', resolve))
+  await new Promise(resolve => child.stdout.once('data', resolve))
+  // Long enough for a check that does not wait to have been made.
+  await new Promise(resolve => setTimeout(resolve, 500))
+  other.exec('COMMIT')
+  other.close()
+  await closed
+  assert.equal(out, 'ready false')
+  assert.deepEqual(usedToday(fx.activity, noon), { runs: 1, minutes: 1 })
+})
+
 test('the database is made 0600 and forgetting permissions leaves the daily count alone', t => {
   const fx = fixture(t)
   assert.equal(reserveRun(fx.activity, makeRun('a', 5), null, noon), true)
