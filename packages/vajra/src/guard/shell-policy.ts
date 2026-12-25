@@ -51,6 +51,10 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     .map(name => findExecutable(name, realPathValue))
     .filter((found): found is string => found !== null)
     .map(found => dirname(realpathSync(found)))
+  // A helper with a home of its own gets that folder, and nothing else its agent keeps on this machine.
+  const helperHome = (profile: AgentProfile) => lockAgentSettings ? profile.helperSettings?.({ home, env }).home : undefined
+  const readsOf = (profile: AgentProfile): string[] => helperHome(profile) === undefined ? profile.read({ home, env }) : []
+  const writesOf = (profile: AgentProfile): string[] => { const own = helperHome(profile); return own === undefined ? profile.write({ home, env }) : [own] }
   const concealedSpecs = (profile: AgentProfile) => profile.concealed?.({ home, env }) ?? []
   const concealedDirs = profiles.flatMap(profile => concealedSpecs(profile)
     .filter(spec => spec.redirectSource === undefined)
@@ -76,8 +80,8 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
       const own = concealedSpecs(profile).filter(spec => spec.redirectSource === undefined).map(spec => ({ writable: spec.writable, entries: concealedNames(spec.dir, spec.hide).map(name => join(spec.dir, name)) }))
       return {
         name: profile.name,
-        read: [...profile.read({ home, env }), ...own.filter(spec => !spec.writable).flatMap(spec => spec.entries)],
-        write: [...profile.write({ home, env }), ...own.filter(spec => spec.writable).flatMap(spec => spec.entries)],
+        read: [...readsOf(profile), ...own.filter(spec => !spec.writable).flatMap(spec => spec.entries)],
+        write: [...writesOf(profile), ...own.filter(spec => spec.writable).flatMap(spec => spec.entries)],
         ...(profile.note ? { note: profile.note } : {}),
       }
     }),
@@ -121,7 +125,7 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
   if (linkedWritableGitPaths.length > 0) policy.summary.push(`linked git writable ${linkedWritableGitPaths.join(', ')} (commit mode)`)
   const candidates = [
     ...pathValue.split(delimiter).filter(entry => entry.startsWith('/')),
-    ...profiles.flatMap(profile => [...profile.read({ home, env }), ...profile.write({ home, env })]),
+    ...profiles.flatMap(profile => [...readsOf(profile), ...writesOf(profile)]),
     join(home, '.rustup'), join(home, '.gitconfig'), join(home, '.config/git'),
     '/opt', ...runtimeDirs, cacheDir,
   ]
@@ -134,7 +138,7 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     } catch { return [] }
   })
   const agentState = profiles.map(profile => {
-    const paths = [...profile.write({ home, env }), ...profile.read({ home, env })]
+    const paths = [...writesOf(profile), ...readsOf(profile)]
       .map(path => probe(path))
       .filter((found): found is PathProbe => found !== null && found.real !== '/')
       .map(found => found.real)

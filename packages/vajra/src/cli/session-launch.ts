@@ -604,7 +604,7 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
   if (agentLogin !== undefined) {
     // Beside the helper's home, where nothing in the session can reach it but through this mount.
     const copy = join(temp, `agent-login-${index}`)
-    writeFileSync(copy, JSON.stringify(helperLogin(agentLogin)), { flag: 'wx', mode: 0o600 })
+    writeFileSync(copy, JSON.stringify(helperLogin(agentLogin, spec.loginFormat)), { flag: 'wx', mode: 0o600 })
     const fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW)
     fds.push(fd)
     writeFileSync(join(source, spec.login), '', { flag: 'wx', mode: 0o600 })
@@ -621,7 +621,7 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
     // Resolve the entries through the open home and hand bubblewrap their checked descriptors.
     // Host saves can replace names without changing what the helper initially gets.
     const openedHome = `/proc/self/fd/${homeFd}`
-    const files = new Set([...spec.files, ...readdirSync(openedHome).filter(spec.existingFile)])
+    const files = new Set([...spec.files, ...readdirSync(openedHome).filter(name => spec.existingFile?.(name) === true)])
     for (const [name, directory] of [...Array.from(files, name => [name, false] as const), ...spec.directories.map(name => [name, true] as const)]) {
       const path = join(host, name)
       const candidate = join(openedHome, name)
@@ -697,6 +697,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(process.env[ALLOW_ROOT] === '1' ? { [ALLOW_ROOT]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
   for (const profile of resolution.chosen) Object.assign(vajraOverrides, profile.setEnv ?? {})
+  for (const profile of options.lockAgentSettings === true ? resolution.chosen : []) {
+    const spec = profile.helperSettings?.({ home, env: developerEnv })
+    if (spec?.homeVariable !== undefined) vajraOverrides[spec.homeVariable] = realPathAnywhere(spec.home)
+    for (const name of spec?.withoutEnv ?? []) delete developerEnv[name]
+  }
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = resolution.direct
   const chosen = resolution.chosen

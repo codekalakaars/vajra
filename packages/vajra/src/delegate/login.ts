@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 
-// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json.
+// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json and Claude's .credentials.json.
 
 const MAX_LOGIN_BYTES = 1024 * 1024
 // Named one by one, and only as text, so anything else in the file stays out: other signed-in accounts, and whatever is added later.
@@ -9,12 +9,18 @@ const KEPT_TOKENS = ['id_token', 'access_token', 'account_id']
 const PIECE = 32
 // Shorter than this, a value would be found in ordinary text.
 const SHORTEST = 12
+// Claude's file also holds the logins of MCP servers. These scopes are what running a model takes; the others are for connectors, uploads and cloud sessions.
+const CLAUDE_KEPT = ['accessToken', 'subscriptionType', 'rateLimitTier']
+const CLAUDE_SCOPES = ['user:inference', 'user:profile']
 // Codex renews a login this long before its end.
 const RENEWED_BEFORE_MS = 5 * 60_000
 
 export class LoginError extends Error {}
 
+export type LoginFormat = 'codex' | 'claude'
+
 export interface HelperLogin {
+  claudeAiOauth?: { accessToken?: string; refreshToken: ''; expiresAt?: number; scopes?: string[]; subscriptionType?: string; rateLimitTier?: string }
   auth_mode?: string
   OPENAI_API_KEY?: string
   last_refresh?: string
@@ -47,11 +53,23 @@ function credentialUsed(all: Fields, mode: string | undefined): Credential {
   return used
 }
 
-// The login without what renews it. Codex requires that field, and takes an empty one as "cannot be renewed".
-export function helperLogin(text: string): HelperLogin {
+function claudeLogin(all: Fields): HelperLogin {
+  const own = Object.hasOwn(all, 'claudeAiOauth') ? all.claudeAiOauth : undefined
+  if (own === undefined || own === null) return {}
+  if (!isFields(own)) throw new LoginError('its login is not an object')
+  const { expiresAt, scopes } = own
+  // Without its end, a login that has run out would only be found by the helper failing.
+  if (typeof expiresAt !== 'number') throw new LoginError('it does not say when the login ends')
+  if (scopes !== undefined && !Array.isArray(scopes)) throw new LoginError('its scopes are not a list')
+  return { claudeAiOauth: { ...pickText(own, CLAUDE_KEPT), refreshToken: '', expiresAt, scopes: CLAUDE_SCOPES.filter(scope => scopes === undefined || scopes.includes(scope)) } }
+}
+
+// The login without what renews it. Both agents take an empty renewal key as "cannot be renewed" (Codex 0.180.0, Claude Code 2.1.358), and Codex requires the field.
+export function helperLogin(text: string, format: LoginFormat = 'codex'): HelperLogin {
   let all: unknown
   try { all = JSON.parse(text) } catch { throw new LoginError('it is not JSON') }
   if (!isFields(all)) throw new LoginError('it is not a JSON object')
+  if (format === 'claude') return claudeLogin(all)
   const login: HelperLogin = pickText(all, KEPT)
   const used = credentialUsed(all, login.auth_mode)
   if (used !== 'tokens') return { ...login, ...pickText(all, [used]) }
@@ -61,7 +79,7 @@ export function helperLogin(text: string): HelperLogin {
 }
 
 // Null when there is no such file. The errors never quote the file.
-export function readLogin(path: string): HelperLogin | null {
+export function readLogin(path: string, format: LoginFormat = 'codex'): HelperLogin | null {
   let fd: number
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -77,18 +95,23 @@ export function readLogin(path: string): HelperLogin | null {
     if (info.size > MAX_LOGIN_BYTES) throw new LoginError('it is too large')
     let text: string
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd)) } catch { throw new LoginError('it is not text') }
-    return helperLogin(text)
+    return helperLogin(text, format)
   } finally { closeSync(fd) }
 }
 
 export function loginSecrets(login: HelperLogin | null): string[] {
-  return [login?.OPENAI_API_KEY, login?.personal_access_token, login?.tokens?.id_token, login?.tokens?.access_token].filter(value => value !== undefined)
+  return [login?.claudeAiOauth?.accessToken, login?.OPENAI_API_KEY, login?.personal_access_token, login?.tokens?.id_token, login?.tokens?.access_token].filter(value => value !== undefined)
 }
 
 // A login can also come in the environment. `patterns` are the agent's own variables, such as OPENAI_*.
 export function environmentSecrets(env: NodeJS.ProcessEnv, patterns: readonly string[]): string[] {
   const own = (name: string): boolean => patterns.some(pattern => pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern)
-  return Object.entries(env).flatMap(([name, value]) => value !== undefined && own(name) && /KEY|TOKEN|SECRET|AUTH|CREDENTIAL|PASSWORD/i.test(name) ? [value] : [])
+  return Object.entries(env).flatMap(([name, value]) => {
+    if (value === undefined || !own(name)) return []
+    // One `Name: value` a line (ANTHROPIC_CUSTOM_HEADERS). A value is also looked for without its scheme, such as "Bearer".
+    if (/HEADERS$/i.test(name)) return value.split('\n').flatMap(line => { const held = line.slice(line.indexOf(':') + 1).trim(); return [held, held.split(/\s+/).at(-1) as string] })
+    return /KEY|TOKEN|SECRET|AUTH|CREDENTIAL|PASSWORD/i.test(name) ? [value] : []
+  })
 }
 
 // The pieces whose presence gives a secret away. A signed token is useless without its signature, and its first parts are much the same in every token.
@@ -110,11 +133,13 @@ export function holdsSecret(data: string | Buffer, pieces: readonly string[]): b
   return pieces.some(piece => text.includes(piece))
 }
 
-export function loginHasRunOut(login: HelperLogin | null, now: number = Date.now()): boolean {
+export function loginHasRunOut(login: HelperLogin | null, now: number = Date.now(), before: number = RENEWED_BEFORE_MS): boolean {
+  const end = login?.claudeAiOauth?.expiresAt
+  if (end !== undefined) return end <= now + before
   const token = login?.tokens?.access_token
   if (token === undefined) return false
   try {
     const claims: unknown = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf-8'))
-    return isFields(claims) && typeof claims.exp === 'number' && claims.exp * 1000 <= now + RENEWED_BEFORE_MS
+    return isFields(claims) && typeof claims.exp === 'number' && claims.exp * 1000 <= now + before
   } catch { return false }
 }

@@ -14,6 +14,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   login and without your saved conversations. A result that holds the login is
   refused.
   Codex's own sandbox is off there, because it cannot start inside Vajra's.
+- **Claude can be a helper too (experimental).** Claude can hand a task to a second
+  Claude, for example one with a smaller model. It gets a copy of your login that
+  cannot be renewed, in a temporary folder, and none of your settings,
+  instructions, skills or saved conversations. It has no agents of its own, no web
+  search, and no access to your account's connectors.
 
 ### Documentation
 

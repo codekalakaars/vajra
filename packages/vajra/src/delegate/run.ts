@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
-import { AGENTS } from '../guard/agents.js'
+import { AGENTS, sharesSettings, type AgentName } from '../guard/agents.js'
 import { effectiveAllowList } from '../guard/network-policy.js'
 import { projectCacheDir } from '../session/caches.js'
 import { removeTree } from '../session/remove-tree.js'
@@ -21,7 +21,8 @@ import { ResultRefused, collectResult, type Change } from './result.js'
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 const KEPT_ERRORS = 64 * 1024
 const MAX_HOSTS_TOLD = 10
-const RENEW_LOGIN = 'The Codex login needs refreshing. Run Codex once outside the helper, then try again.'
+const TITLES: Readonly<Record<AgentName, string>> = { claude: 'Claude', opencode: 'OpenCode', codex: 'Codex' }
+const renewLogin = (agent: AgentName): string => `The ${TITLES[agent]} login needs refreshing. Run ${TITLES[agent]} once outside the helper, then try again.`
 const KILL_AFTER_MS = 15_000
 const DRAIN_MS = 10_000
 
@@ -148,23 +149,25 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       const loginHosts = profile?.helperLoginHosts ?? []
       const loginHost = request.hosts.find(host => loginHosts.includes(host))
       if (loginHost !== undefined) {
-        return { kind: 'not-started', message: `${loginHost} refreshes the Codex login. Refreshing the login is disabled for helpers because their home is temporary. Run Codex once outside the helper.` }
+        return { kind: 'not-started', message: `${loginHost} refreshes the ${TITLES[request.agent]} login. Refreshing the login is disabled for helpers because their home is temporary. Run ${TITLES[request.agent]} once outside the helper.` }
       }
       // The agent's own folders are open to it, some for writing, so none may be part of the project or of the main agent's folder.
       const places = { home: options.home, env: options.env ?? process.env }
-      const mine = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)])
-      const clash = [options.project, ...(options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
+      const settings = profile?.helperSettings?.(places)
+      const mine = settings !== undefined ? [settings.home] : [...(profile?.read(places) ?? []), ...(profile?.write(places) ?? [])]
+      // A helper that gets nothing from its agent's folder but a copy of the login can run beside a main agent using that same folder.
+      const apart = settings !== undefined && !sharesSettings(settings)
+      const clash = [options.project, ...(apart ? [] : options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
       if (clash !== undefined) {
         options.tell(id, `${clash.path} belongs to ${request.agent} and is inside ${clash.folder === options.project ? 'the project, where a helper must not reach' : `${clash.folder}, which it must not reach`}; move it somewhere else`)
         return NOT_STARTED
       }
-      const settings = profile?.helperSettings?.(places)
       // Read once: what is checked here is what the helper gets, whatever happens to the user's own file meanwhile.
       let login: HelperLogin | null = null
-      if (settings !== undefined) {
+      if (settings !== undefined && !settings.loginEnv?.some(name => (places.env[name] ?? '') !== '')) {
         const path = join(settings.home, settings.login)
         try {
-          login = readLogin(path)
+          login = readLogin(path, settings.loginFormat)
         } catch (error) {
           options.tell(id, `${path} is not a login file Vajra can use: ${error instanceof LoginError ? error.message : 'it cannot be read'}`)
           return NOT_STARTED
@@ -176,7 +179,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         options.tell(id, `the helper's ${where} holds part of your ${request.agent} login, so nothing was handed on. If you did not expect that, sign out of ${request.agent} and in again`)
         return true
       }
-      if (loginHasRunOut(login)) return { kind: 'not-started', message: RENEW_LOGIN }
+      if (loginHasRunOut(login)) return { kind: 'not-started', message: renewLogin(request.agent) }
       const dir = join(options.root, id)
       const work = join(dir, 'work')
       let cache: string | null = null
@@ -206,8 +209,9 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const reply = adapter.reply(ran.stdout)
         if (givesAway('reply', reply.text) || givesAway('error', reply.error)) return UNSAFE_RESULT
         const refused = refusedHosts(ran.stderr, Infinity)
-        if ((ran.code !== 0 || reply.error !== null) && loginHosts.some(host => refused.includes(host))) {
-          return { kind: 'blocked', message: RENEW_LOGIN }
+        // It may also have run out during the run.
+        if ((ran.code !== 0 || reply.error !== null) && (loginHosts.some(host => refused.includes(host)) || loginHasRunOut(login, Date.now(), 0))) {
+          return { kind: 'blocked', message: renewLogin(request.agent) }
         }
         const network = refused.length === 0 ? '' : `; the network refused it ${refused.slice(0, MAX_HOSTS_TOLD).join(', ')}`
         if (ran.code !== 0 || reply.error !== null) return { kind: refused.length === 0 ? 'agent-failed' : 'blocked', message: `${reply.error ?? `${request.agent} ended with exit code ${ran.code}`}${network}` }
