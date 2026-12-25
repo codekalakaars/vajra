@@ -1111,7 +1111,7 @@ ${SIDEBAR_JS}
     var box = el('div', 'ctl-banner delegation');
     box.id = 'delegation';
     box.appendChild(el('h3', '', 'The agent asks for a helper with more than you allowed'));
-    var names = { agent: 'Helper', model: 'Model', read: 'Read', write: 'Change', host: 'Reach host', minutes: 'Run for (minutes)', runs: 'Helper number' };
+    var names = { agent: 'Helper', model: 'Model', read: 'Read', write: 'Change', host: 'Reach host', minutes: 'Run for (minutes)', runs: 'Helper number', 'day-runs': 'Helper number today', 'day-minutes': 'Minutes today' };
     var list = el('ul');
     asked.beyond.forEach(function (entry) { list.appendChild(el('li', '', names[entry.what] + ': ' + (entry.what === 'read' || entry.what === 'write' ? JSON.stringify(entry.value) : entry.value))); });
     box.appendChild(el('div', '', 'Not in your ceiling:'));

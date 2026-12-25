@@ -31,13 +31,14 @@ export interface DelegateBroker {
   close: () => void
 }
 
-function ceilingAnswer(ceiling: Ceiling): Answer {
-  const { read, write, hide, hosts, maxMinutes, maxRuns } = ceiling
-  return { ok: true, ceiling: { helpers: Object.fromEntries(ceiling.helpers), read, write, hide, hosts, maxMinutes, maxRuns } }
+function ceilingAnswer(ceiling: Ceiling | null): Answer {
+  if (ceiling === null) return { ok: false, error: 'the user has turned helpers off for this session' }
+  const { helpers, ...rest } = ceiling
+  return { ok: true, ceiling: { helpers: Object.fromEntries(helpers), ...rest } }
 }
 
-export function startDelegateBroker(options: { parent: string; ceiling: Ceiling; desk: Desk }): DelegateBroker {
-  const { ceiling, desk } = options
+export function startDelegateBroker(options: { parent: string; desk: Desk }): DelegateBroker {
+  const { desk } = options
   // A full path: TMPDIR may be relative, and a helper's session starts from another folder.
   const dir = realpathSync(mkdtempSync(join(options.parent, 'vajra-delegate-')))
   chmodSync(dir, 0o700)
@@ -52,7 +53,7 @@ export function startDelegateBroker(options: { parent: string; ceiling: Ceiling;
   }
 
   const answer = async (request: Record<string, unknown>, gone: AbortSignal): Promise<Answer> => {
-    if (request.op === 'ceiling') return ceilingAnswer(ceiling)
+    if (request.op === 'ceiling') return ceilingAnswer(desk.ceiling())
     if (request.op === 'start') {
       const submitted = await desk.submit(request.request)
       return 'refused' in submitted ? { ok: false, error: submitted.refused } : { ok: true, ...submitted }

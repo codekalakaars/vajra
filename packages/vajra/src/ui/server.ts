@@ -440,7 +440,7 @@ function pickDraft(value: unknown): Record<string, unknown> | null {
   }
 }
 
-const DELEGATION_WHAT = new Set(['agent', 'model', 'read', 'write', 'host', 'minutes', 'runs'])
+const DELEGATION_WHAT = new Set(['agent', 'model', 'read', 'write', 'host', 'minutes', 'runs', 'day-runs', 'day-minutes'])
 
 // The person approves what is shown here, so nothing is cut short: a request that cannot be shown whole is not offered at all.
 function pickDelegation(value: unknown): Record<string, unknown> | null {
@@ -479,6 +479,7 @@ function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
     problem: shownText(body.problem),
     overload: pickOverload(body.overload),
     delegation: pickDelegation(body.delegation),
+    helpersOn: body.helpersOn === true,
   }
 }
 

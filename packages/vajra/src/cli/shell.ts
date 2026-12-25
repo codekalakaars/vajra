@@ -101,7 +101,9 @@ export interface SessionRunOptions {
   clipboardBroker?: () => import('../session/clipboard.js').Broker
   // The ceiling file typed with --delegate, and what was made from it for this run.
   delegate?: string
-  delegation?: { dir: string; ceilingHash: string }
+  // Started as `vajra claude` or `vajra opencode`, not through `vajra run`.
+  namedAgent?: boolean
+  delegation?: { dir: string; record: import('../delegate/session.js').DelegateRecord }
   cgroupDir?: string
   cgroupMode?: CgroupMode
 }
@@ -407,7 +409,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         name: options.name ?? currentActivityLog()?.name ?? defaultSessionName(knownAgent, projectRoot),
         agent: currentActivityLog()?.agent ?? knownAgent,
         command: request.kind === 'command' ? redactArgv(request.command) : null,
-        ...(options.delegation !== undefined ? { delegate: { sha256: options.delegation.ceilingHash } } : {}),
+        ...(options.delegation !== undefined ? { delegate: options.delegation.record } : {}),
         overrides: { ...(options.grants ?? noGrants()), from: options.permissionsFrom ?? null, network: options.networkMode ?? null, git: options.gitMode ?? null },
       }
       // Each revision starts from the one before it: a settings change must not bring back a host removed since the start, nor a network change an old setting.
@@ -757,6 +759,9 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   let controlAttempted = false
   let controlFailed = false
   let delegation: import('../delegate/session.js').DelegationSession | null = null
+  // The helpers of the segment about to start: none when they were switched off since the last one.
+  const anyDelegation = (): import('../delegate/session.js').DelegationSession | null => delegation
+  const delegationNow = (): import('../delegate/session.js').DelegationSession | null => ((anyDelegation()?.desk.ceiling() ?? null) !== null ? anyDelegation() : null)
   const startControlOnce = async (): Promise<typeof control> => {
     if (headless || controlAttempted) return null
     controlAttempted = true
@@ -768,7 +773,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         projectRoot,
         sessionPolicyStore: policyState.store,
         settings: settingsPort,
-        ...(delegation !== null ? { delegation: delegation.desk } : {}),
+        // Asked each time: helpers saved in the dashboard may be switched on only at a restart.
+        delegation: {
+          pending: () => delegation?.desk.pending() ?? null,
+          decide: (id, digest, allow) => delegation?.desk.decide(id, digest, allow) ?? false,
+          ceiling: () => delegation?.desk.ceiling() ?? null,
+          revoke: () => { delegation?.desk.revoke() },
+        },
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
         appliedPolicy: () => current?.applied ?? '',
@@ -862,17 +873,44 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   const ensureClipboardBroker = (): import('../session/clipboard.js').Broker => (clipboardBroker ??= startClipboardBroker())
   let stopWatchingDashboard: (() => void) | null = null
   try {
-    if (options.delegate !== undefined) {
-      const resolution = resolveNow(request)
+    const agentOfRequest = (asked: SessionRequest): string | undefined => (asked.kind === 'command' ? asked.agent : undefined)
+    const foldersOf = (resolution: ReturnType<typeof resolveNow>): { read: string[]; write: string[] } => ({ read: resolution.grantRead, write: [...resolution.grantWrite, projectCacheDir(projectRoot, resolution.home)] })
+    const openHelpers = async (limits: Parameters<(typeof import('../delegate/session.js'))['openDelegation']>[0]['limits'], asked: SessionRequest, resolution: ReturnType<typeof resolveNow>): Promise<void> => {
       const own = resolution.policy.config
-      delegation = await (await import('../delegate/session.js')).openDelegation({
-        file: options.delegate, projectRoot, agent: request.kind === 'command' ? request.agent : undefined, headless, home: process.env.HOME ?? homedir(),
+      const { openDelegation } = await import('../delegate/session.js')
+      const { reserveRun, usedToday } = await import('../delegate/usage.js')
+      const main = agentOfRequest(asked)
+      delegation = await openDelegation({
+        limits, projectRoot, agent: main, headless, home: process.env.HOME ?? homedir(),
         own: { default: own.default, files: own.files }, note: text => { currentActivityLog()?.note(text) },
-        writable: [...resolution.grantWrite, projectCacheDir(projectRoot, resolution.home)],
+        folders: foldersOf(resolution),
+        ledger: { today: () => usedToday(activityRoot()), reserve: (job, ceiling) => reserveRun(activityRoot(), { id: job.id, main: main ?? '', project: projectRoot, request: job.request }, ceiling) },
         canApprove: () => !headless && !controlFailed,
         onWaiting: waiting => { currentActivityLog()?.setHelperWaiting(waiting) },
       })
       for (const line of delegation.messages) process.stderr.write(displayLine(`vajra: ${line}`))
+    }
+    if (options.delegate !== undefined) await openHelpers({ file: options.delegate }, request, resolveNow(request))
+    // Helpers saved in the dashboard are for a person at a terminal who started that agent by name. Not for a helper's own session (always headless), a script, `vajra run`, or a session whose rights came from a policy file.
+    const savedHelpersApply = options.delegate === undefined && options.namedAgent === true && !headless && process.stdin.isTTY === true && importedPolicy === null
+    // Looked up at every start and restart. A problem with helpers leaves them off and says so; the session itself still runs.
+    const useSavedHelpers = async (asked: SessionRequest): Promise<void> => {
+      const { isHelperMain, withinSession } = await import('../delegate/stored.js')
+      const main = agentOfRequest(asked)
+      if (!isHelperMain(main)) { delegation?.update(null, { read: [], write: [] }); return }
+      try {
+        const resolution = resolveNow(asked)
+        const { readProjectHelpers } = await import('../session/settings-db.js')
+        const forProject = readProjectHelpers(activityRoot(), projectRoot, main)
+        const chosen = (forProject ?? resolution.user?.helpers)?.ceiling ?? null
+        const ceiling = chosen === null ? null : withinSession(chosen, { default: resolution.policy.config.default, files: resolution.policy.config.files })
+        const limits = ceiling === null ? null : { ceiling, saved: forProject !== null ? 'this project' as const : 'every project' as const }
+        if (delegation !== null) delegation.update(limits, foldersOf(resolution))
+        else if (limits !== null) await openHelpers(limits, asked, resolution)
+      } catch (error) {
+        anyDelegation()?.desk.setCeiling(null)
+        process.stderr.write(displayLine(`vajra: helpers are off in this session: ${error instanceof Error ? error.message : String(error)}`))
+      }
     }
     let next: SessionRequest = request
     for (;;) {
@@ -893,12 +931,13 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           stopWatchingDashboard = watchDashboard({ browser })
         }
       }
-      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, ...(headless ? {} : { clipboardBroker: ensureClipboardBroker }), ...(delegation !== null ? { delegation: { dir: delegation.broker.dir, ceilingHash: delegation.ceilingHash } } : {}), workingDir: resolved.workingDir, policyState, permissionsRun, settingsState, ...(learnCollector !== null ? { learnCollector } : {}) })
+      if (savedHelpersApply) await useSavedHelpers(next)
+      current = await startSession(projectRoot, bubblewrap.path, next, network, { ...options, headless, ...(headless ? {} : { clipboardBroker: ensureClipboardBroker }), ...(delegationNow() !== null ? { delegation: { dir: delegationNow()!.broker.dir, record: delegationNow()!.record() } } : {}), workingDir: resolved.workingDir, policyState, permissionsRun, settingsState, ...(learnCollector !== null ? { learnCollector } : {}) })
       controlsReady = true
       learnSessionStarted = true
       control ??= await startControlOnce()
       // A restart opens a new record, and a request may still be waiting from before it.
-      if (delegation !== null && delegation.desk.pending() !== null) currentActivityLog()?.setHelperWaiting(true)
+      if (delegation !== null && anyDelegation()?.desk.pending() !== null) currentActivityLog()?.setHelperWaiting(true)
       if (pendingSignal !== null) {
         const early = pendingSignal
         pendingSignal = null
@@ -1053,7 +1092,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
     stopWatchingDashboard?.()
     clipboardBroker?.close()
     // Waits for a running helper to end. What helpers changed is said here, once the agent's screen is gone.
-    const helperLines = await delegation?.close().catch(() => []) ?? []
+    const helperLines = await anyDelegation()?.close().catch(() => []) ?? []
     await network.close()
     if (control !== null) await control.close()
     resetTerminal()

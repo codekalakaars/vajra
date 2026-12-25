@@ -26,7 +26,7 @@ async function session(t) {
     started.push(helper)
     return { done: helper.done, stop: () => { helper.stops += 1; helper.finish({ kind: 'ok', message: 'late' }) } }
   } })
-  const broker = startDelegateBroker({ parent: root, ceiling, desk })
+  const broker = startDelegateBroker({ parent: root, desk })
   const socket = join(broker.dir, 'ask.sock')
   for (let i = 0; i < 100 && !existsSync(socket); i++) await delay(5)
   writeDelegateShim(root, process.execPath, socket)
@@ -61,7 +61,7 @@ test('the folder and socket are the owner\'s only', async t => {
 test('the folder is a full path, also when the temporary folder is not', t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-broker-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const made = startDelegateBroker({ parent: relative(process.cwd(), root), ceiling, desk: {} })
+  const made = startDelegateBroker({ parent: relative(process.cwd(), root), desk: {} })
   t.after(() => made.close())
   assert.equal(dirname(made.dir), root)
 })

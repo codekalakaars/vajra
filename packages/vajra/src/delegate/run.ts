@@ -215,6 +215,8 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         rmSync(taskFile, { force: true })
         const { patch, changes } = await collectResult(copy, { write: request.write, hide: options.hide })
         if (givesAway('patch', patch)) return UNSAFE_RESULT
+        // The last moment a stop can still keep the result from the main agent.
+        if (stopped) return { kind: 'stopped', message: 'the helper was stopped' }
         const patchFile = join(dir, 'changes.patch')
         writeFileSync(patchFile, patch, { mode: 0o600, flag: 'wx' })
         options.publish(id, { summary: reply.text ?? '(the helper gave no closing message)', patch })
