@@ -207,7 +207,10 @@ test('git is looked up in system folders first, then on PATH outside every folde
   mkdirSync(join(root, 'linked'))
   execFileSync('ln', ['-s', join(root, 'project/bin/git'), join(root, 'linked/git')])
   execFileSync('ln', ['-s', join(root, 'project/bin'), join(root, 'folder-link')])
-  const names = ['project/bin', 'folder-link', 'linked', 'plain', 'tools'].map(name => join(root, name))
+  // Fine today, but the agent could point it somewhere else at any moment.
+  mkdirSync(join(root, 'project/links'))
+  execFileSync('ln', ['-s', join(root, 'tools/git'), join(root, 'project/links/git')])
+  const names = ['project/bin', 'project/links', 'folder-link', 'linked', 'plain', 'tools'].map(name => join(root, name))
   const found = gitFolders([...names, 'relative', ''].join(':'), [join(root, 'project')])
   assert.deepEqual(found.filter(dir => dir.startsWith(root) || !dir.startsWith('/')), [join(root, 'tools')])
   assert.deepEqual(found.at(-1), join(root, 'tools'))

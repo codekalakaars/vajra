@@ -120,7 +120,7 @@ test('the same run id twice throws and counts once', t => {
   assert.deepEqual(usedToday(fx.activity, noon), { runs: 1, minutes: 5 })
 })
 
-test('eight processes reserving together against a limit of three get exactly three yes answers', async t => {
+test('eight processes that keep reserving at the same time never pass the limit together', async t => {
   const fx = fixture(t)
   const usageUrl = pathToFileURL(join(import.meta.dirname, '..', 'dist', 'delegate', 'usage.js')).href
   const ceilingUrl = pathToFileURL(join(import.meta.dirname, '..', 'dist', 'delegate', 'ceiling.js')).href
@@ -130,9 +130,10 @@ const { reserveRun } = await import(process.argv[2])
 const { parseCeiling } = await import(process.argv[3])
 const [activity, id, now] = process.argv.slice(4)
 await new Promise(resolve => { process.stdin.once('end', resolve); process.stdin.resume() })
-const c = parseCeiling({ version: 1, helpers: { opencode: ['m'] }, read: ['src/'], maxMinutes: 20, maxRuns: 2, maxRunsPerDay: 3 })
-const ok = reserveRun(activity, { id, main: 'opencode', project: '/p', request: { agent: 'opencode', model: 'm', minutes: 1 } }, c, Number(now))
-process.stdout.write(String(ok))
+const c = parseCeiling({ version: 1, helpers: { opencode: ['m'] }, read: ['src/'], maxMinutes: 20, maxRuns: 2, maxRunsPerDay: 60 })
+let yes = 0
+for (let i = 0; i < 25; i++) if (reserveRun(activity, { id: id + '-' + i, main: 'opencode', project: '/p', request: { agent: 'opencode', model: 'm', minutes: 1 } }, c, Number(now))) yes += 1
+process.stdout.write(String(yes))
 `)
   const children = Array.from({ length: 8 }, (_, i) => spawn(process.execPath, [script, usageUrl, ceilingUrl, fx.activity, `id-${i}`, String(noon)], { stdio: ['pipe', 'pipe', 'pipe'] }))
   const answers = children.map(child => new Promise((resolve, reject) => {
@@ -145,9 +146,8 @@ process.stdout.write(String(ok))
   }))
   for (const child of children) child.stdin.end('go\n')
   const results = await Promise.all(answers)
-  assert.equal(results.filter(answer => answer === 'true').length, 3)
-  assert.equal(results.filter(answer => answer === 'false').length, 5)
-  assert.deepEqual(usedToday(fx.activity, noon), { runs: 3, minutes: 3 })
+  assert.equal(results.reduce((sum, yes) => sum + Number(yes), 0), 60)
+  assert.deepEqual(usedToday(fx.activity, noon), { runs: 60, minutes: 60 })
 })
 
 test('the database is made 0600 and forgetting permissions leaves the daily count alone', t => {
