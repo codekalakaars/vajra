@@ -218,6 +218,7 @@ async function terminalSession(t, fx, { flags = [], mode = 'image', env = {} } =
 test('in a real terminal session, Ctrl+V-style reads and vajra-paste give the shell the copied image, and only that', { skip: skipPty }, async t => {
   const fx = sessionFixture(t)
   const shell = await terminalSession(t, fx, { flags: IMAGES })
+  assert.match(shell.pty.output().replace(/\s+/g, ' '), /warning: --clipboard-images: the agent can read any image you copy .* even while you are away/, 'the flag says what it allows')
   const types = await shell.run('xclip -selection clipboard -t TARGETS -o')
   assert.match(types, /^image\/png$/m, 'only the image type is offered')
   assert.doesNotMatch(types, /UTF8_STRING|text\/plain/)

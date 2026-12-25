@@ -1024,6 +1024,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (resolution.userPresetIgnored) messages.push('vajra: preset from your configuration ignored because a session policy is in force; the policy wins\n')
   messages.push(...resolution.floorLines)
   messages.push(...resolution.settingsNotes)
+  if (resolution.settings.clipboardImages.source === 'cli' && clipboardOn) messages.push('vajra: warning: --clipboard-images: the agent can read any image you copy while this session runs, even while you are away\n')
   // A default (or a Settings-tab choice) that loosens something is said at the start, with where it came from, so it is never a surprise: a flag typed for the run already prints its own warning.
   for (const def of SETTINGS) {
     const chosen = resolution.settings[def.name]
