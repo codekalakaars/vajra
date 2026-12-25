@@ -330,7 +330,7 @@ test('the login a helper sees leaves out what renews it and every other account'
   const { result, codex } = delegation(t, { claude: wait, codex: `
     ls -A "$codex" > out/names
     grep -c access_token "$codex/auth.json" > out/count
-    for word in RENEWAL other_sessions unknown another provenance; do ! grep -q "$word" "$codex/auth.json"; done
+    for word in RENEWAL other_sessions unknown another provenance; do if grep -q "$word" "$codex/auth.json"; then exit 1; fi; done
     grep -q '"refresh_token":""' "$codex/auth.json"
     grep -q ${quote(login.tokens.access_token)} "$codex/auth.json"
     if echo x > "$codex/auth.json"; then exit 1; fi

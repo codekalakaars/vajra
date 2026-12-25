@@ -742,17 +742,19 @@ this is on can read an image you have copied whenever it asks, so use
 ## Handing a task to a helper
 
 **Experimental.** `vajra --delegate <file> claude` lets Claude ask Vajra to run
-OpenCode or Codex as a helper. The option goes before the agent's name. The ceiling
-file lists the helpers and models that can run without your approval. Codex runs
-with its own sandbox off, because it cannot start inside Vajra; Vajra's is the one
-that confines it.
+OpenCode, Codex or another Claude as a helper. The option goes before the agent's
+name. The ceiling file lists the helpers and models that can run without your
+approval. Codex runs with its own sandbox off, because it cannot start inside
+Vajra, and Claude with its permission questions off, because nobody can answer
+them; Vajra's sandbox is the one that confines both.
 
 ```json
 {
   "version": 1,
   "helpers": {
     "opencode": ["opencode-go/subq-savant-1.4-free"],
-    "codex": ["your-codex-model"]
+    "codex": ["your-codex-model"],
+    "claude": ["claude-haiku-5-5"]
   },
   "read": ["src/", "test/", "package.json"],
   "write": ["test/"],
@@ -792,7 +794,23 @@ Replace `your-codex-model` with a model available to your Codex installation.
   such as one in `config.toml`. Give helpers only work you trust them with.
 - The `.env` file of the Codex home is not given to a helper. Vajra does not support
   Bedrock logins for one.
-- A Codex helper needs `bubblewrap` 0.10, or an older one with your distribution's
+- A Claude helper gets a temporary Claude folder that holds only a copy of your
+  login, without the key that renews it. Your settings, `CLAUDE.md`, skills, hooks,
+  plugins and saved conversations are not there, because the main Claude can write
+  that folder and could use it to change what a helper does. Put what a helper
+  needs in its task or in the project.
+- A Claude helper can run commands and read, search and edit files. It has no
+  agents of its own, no web search, no MCP servers, and none of the connectors of
+  your Claude account, such as mail.
+- A Claude helper uses the login in `~/.claude/.credentials.json` (or under
+  `CLAUDE_CONFIG_DIR`), or `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
+  `CLAUDE_CODE_OAUTH_TOKEN` if one is set. Other ways to sign in are not supported,
+  such as an API key made with `/login`, a Console account without a key,
+  `apiKeyHelper`, or Bedrock. The rules above for a login that has run out, and for
+  a result that contains the login, apply to Claude too.
+- The models in the file are the ones Vajra starts a helper with. A helper can use
+  its login, so a command it runs could still ask for another model.
+- A Codex or Claude helper needs `bubblewrap` 0.10, or an older one with your distribution's
   2024 security update. With any other, the helper does not start.
 - **What a helper reads can come back to Claude**, including the helper's own
   login and, for OpenCode, its saved conversations.

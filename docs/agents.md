@@ -48,6 +48,8 @@ later. See [cli.md](cli.md).
 - Codex as a [helper](cli.md#handing-a-task-to-a-helper) is different: its own
   sandbox is already off, and its Codex home is a temporary folder with your login
   and settings read-only.
+- Claude as a helper gets a temporary Claude folder with only your login in it, so
+  it can run beside your own Claude session.
 - Codex's `app-server-control` and `app-server-daemon` directories are mounted
   empty in each session, so host service files stay outside and session files
   written there are temporary. Ordinary login, settings, history and session

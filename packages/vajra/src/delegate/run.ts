@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
-import { rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, openSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
-import { AGENTS } from '../guard/agents.js'
+import { AGENTS, sharesSettings, type AgentName } from '../guard/agents.js'
 import { effectiveAllowList } from '../guard/network-policy.js'
 import { projectCacheDir } from '../session/caches.js'
 import { removeTree } from '../session/remove-tree.js'
@@ -21,7 +21,8 @@ import { ResultRefused, collectResult, type Change } from './result.js'
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 const KEPT_ERRORS = 64 * 1024
 const MAX_HOSTS_TOLD = 10
-const RENEW_LOGIN = 'The Codex login needs refreshing. Run Codex once outside the helper, then try again.'
+const TITLES: Readonly<Record<AgentName, string>> = { claude: 'Claude', opencode: 'OpenCode', codex: 'Codex' }
+const renewLogin = (agent: AgentName): string => `The ${TITLES[agent]} login needs refreshing. Run ${TITLES[agent]} once outside the helper, then try again.`
 const KILL_AFTER_MS = 15_000
 const DRAIN_MS = 10_000
 
@@ -92,7 +93,27 @@ interface Ran {
   clean: boolean
 }
 
+interface AgentHome {
+  path: string
+  // Null when there was no such folder.
+  fd: number | null
+}
+
+// Found and opened once, before the main agent runs. That agent may be able to change a link on the way to its own folder, and could otherwise have Vajra read another account's login for it.
+function openAgentHomes(places: { home: string; env: NodeJS.ProcessEnv }): Map<AgentName, AgentHome> {
+  return new Map(AGENTS.flatMap(agent => {
+    const settings = agent.helperSettings?.(places)
+    if (settings === undefined) return []
+    const path = existingRealPath(settings.home)
+    let fd: number | null = null
+    try { fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) } catch { /* said when a helper needs it */ }
+    return [[agent.name, { path, fd }]]
+  }))
+}
+
 export function createRunner(options: RunnerOptions): (job: { id: string; request: DelegateRequest; commit: string }) => Helper {
+  const places = { home: options.home, env: options.env ?? process.env }
+  const homes = openAgentHomes(places)
   return ({ id, request, commit }) => {
     let stopped = false
     let terminate: (() => void) | null = null
@@ -101,9 +122,13 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       terminate?.()
     }
 
+    const settings = AGENTS.find(agent => agent.name === request.agent)?.helperSettings?.(places)
+    const agentHome = homes.get(request.agent)
+    const ownHome = settings === undefined || agentHome === undefined ? {} : { [settings.homeVariable]: agentHome.path }
+
     const session = (args: string[], limitMs: number, login: HelperLogin | null): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: helperEnvironment(options.env ?? process.env, options.project, ...(options.keepOut ?? [])), stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...ownHome }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
       if (login !== null) {
         const pipe = child.stdio[3] as Writable
         // A session that ended before reading it says why itself.
@@ -148,23 +173,30 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       const loginHosts = profile?.helperLoginHosts ?? []
       const loginHost = request.hosts.find(host => loginHosts.includes(host))
       if (loginHost !== undefined) {
-        return { kind: 'not-started', message: `${loginHost} refreshes the Codex login. Refreshing the login is disabled for helpers because their home is temporary. Run Codex once outside the helper.` }
+        return { kind: 'not-started', message: `${loginHost} refreshes the ${TITLES[request.agent]} login. Refreshing the login is disabled for helpers because their home is temporary. Run ${TITLES[request.agent]} once outside the helper.` }
       }
       // The agent's own folders are open to it, some for writing, so none may be part of the project or of the main agent's folder.
-      const places = { home: options.home, env: options.env ?? process.env }
-      const mine = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)])
-      const clash = [options.project, ...(options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
+      const mine = agentHome !== undefined ? [agentHome.path] : [...(profile?.read(places) ?? []), ...(profile?.write(places) ?? [])]
+      // A helper that gets nothing from its agent's folder but a copy of the login can run beside a main agent using that same folder.
+      const apart = settings !== undefined && !sharesSettings(settings)
+      const clash = [options.project, ...(apart ? [] : options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
       if (clash !== undefined) {
         options.tell(id, `${clash.path} belongs to ${request.agent} and is inside ${clash.folder === options.project ? 'the project, where a helper must not reach' : `${clash.folder}, which it must not reach`}; move it somewhere else`)
         return NOT_STARTED
       }
-      const settings = profile?.helperSettings?.(places)
       // Read once: what is checked here is what the helper gets, whatever happens to the user's own file meanwhile.
       let login: HelperLogin | null = null
-      if (settings !== undefined) {
+      if (settings !== undefined && !settings.loginEnv?.some(name => (places.env[name] ?? '') !== '')) {
         const path = join(settings.home, settings.login)
+        const folder = agentHome?.fd ?? null
+        if (apart && folder === null && existsSync(settings.home)) {
+          options.tell(id, `${settings.home} was not there when this session started; start the session again`)
+          return NOT_STARTED
+        }
         try {
-          login = readLogin(path)
+          // Never by its path for an agent that can be the main one.
+          if (folder !== null) login = readLogin(`/proc/self/fd/${folder}/${settings.login}`, settings.loginFormat)
+          else if (!apart) login = readLogin(path, settings.loginFormat)
         } catch (error) {
           options.tell(id, `${path} is not a login file Vajra can use: ${error instanceof LoginError ? error.message : 'it cannot be read'}`)
           return NOT_STARTED
@@ -176,7 +208,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         options.tell(id, `the helper's ${where} holds part of your ${request.agent} login, so nothing was handed on. If you did not expect that, sign out of ${request.agent} and in again`)
         return true
       }
-      if (loginHasRunOut(login)) return { kind: 'not-started', message: RENEW_LOGIN }
+      if (loginHasRunOut(login)) return { kind: 'not-started', message: renewLogin(request.agent) }
       const dir = join(options.root, id)
       const work = join(dir, 'work')
       let cache: string | null = null
@@ -206,8 +238,9 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const reply = adapter.reply(ran.stdout)
         if (givesAway('reply', reply.text) || givesAway('error', reply.error)) return UNSAFE_RESULT
         const refused = refusedHosts(ran.stderr, Infinity)
-        if ((ran.code !== 0 || reply.error !== null) && loginHosts.some(host => refused.includes(host))) {
-          return { kind: 'blocked', message: RENEW_LOGIN }
+        // It may also have run out during the run.
+        if ((ran.code !== 0 || reply.error !== null) && (loginHosts.some(host => refused.includes(host)) || loginHasRunOut(login, Date.now(), 0))) {
+          return { kind: 'blocked', message: renewLogin(request.agent) }
         }
         const network = refused.length === 0 ? '' : `; the network refused it ${refused.slice(0, MAX_HOSTS_TOLD).join(', ')}`
         if (ran.code !== 0 || reply.error !== null) return { kind: refused.length === 0 ? 'agent-failed' : 'blocked', message: `${reply.error ?? `${request.agent} ended with exit code ${ran.code}`}${network}` }

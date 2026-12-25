@@ -87,4 +87,33 @@ const codex: HelperAdapter = {
   },
 }
 
-export const HELPER_ADAPTERS: Partial<Record<AgentName, HelperAdapter>> = { opencode, codex }
+// Named one by one, so a tool added later stays out. Left out on purpose: agents and workflows of its own (they can use a model nobody allowed), web search (it runs at Anthropic, past the host list), and the tools that start agents in the cloud.
+const CLAUDE_TOOLS = ['Bash', 'Edit', 'Glob', 'Grep', 'NotebookEdit', 'Read', 'Skill', 'TaskStop', 'Write']
+// The user's account can have connectors (mail, drive), which Claude would otherwise load with the login.
+const CLAUDE_SETTINGS = { disableClaudeAiConnectors: true, env: { DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } }
+
+// Checked against Claude Code 2.1.358: one JSON object, of type "result"; a failure has is_error, whatever its subtype says. Its permission questions are off because nobody can answer them: Vajra's session is what confines the helper.
+const claude: HelperAdapter = {
+  command: (model, taskFile) => [
+    'claude', '-p', '--output-format', 'json', '--no-session-persistence', '--dangerously-skip-permissions',
+    '--strict-mcp-config', '--settings', JSON.stringify(CLAUDE_SETTINGS), '--model', model, '--tools', CLAUDE_TOOLS.join(','),
+    '--', `Read and complete the task in ${basename(taskFile)}.`,
+  ],
+  reply: stdout => {
+    let text: string | null = null
+    let error: string | null = null
+    for (const line of stdout.split('\n')) {
+      let event: unknown
+      try { event = JSON.parse(line) } catch { continue }
+      if (field(event, 'type') !== 'result') continue
+      const said = field(event, 'result')
+      const words = typeof said === 'string' && said.trim() !== '' ? said : null
+      const failed = field(event, 'is_error') !== false
+      text = failed || words === null ? null : cut(words, MAX_SUMMARY_BYTES)
+      error = failed ? safe(words ?? 'the agent reported an error').slice(0, 1000) : null
+    }
+    return { text, error }
+  },
+}
+
+export const HELPER_ADAPTERS: Partial<Record<AgentName, HelperAdapter>> = { opencode, codex, claude }

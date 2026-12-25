@@ -129,7 +129,8 @@ export async function openDelegation(options: {
 
   const left: string[] = []
   // The folder of the socket is added once it exists.
-  const keepOut = [...agentStateFolders]
+  // Their real places too, as they are now: the agent may be able to change a link on the way to one.
+  const keepOut = [...new Set([...agentStateFolders, ...agentStateFolders.map(existingRealPath)])]
   let broker: DelegateBroker | null = null
   const desk = createDesk({
     ceiling,
