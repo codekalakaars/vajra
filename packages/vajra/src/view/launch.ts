@@ -135,8 +135,8 @@ export interface ConcealedDirMount {
   entries: readonly { source: string; dest: string }[]
 }
 
-export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string; inboundDir?: string }; cgroup?: { source: string; dest: string }; workingDir?: string; concealedDirs?: readonly ConcealedDirMount[]; redirectedMounts?: readonly { source: string; dest: string }[]; privateServiceMounts?: readonly string[] }): string[] {
-  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network, cgroup, concealedDirs = [], redirectedMounts = [], privateServiceMounts = [] } = options
+export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; command: string[]; binds?: readonly string[]; readOnlyMounts?: readonly { source: string; dest: string }[]; readOnlyGrants?: readonly string[]; readWriteGrants?: readonly { source: string; dest: string }[]; viewAliases?: readonly { path: string; target: string }[]; home?: { source: string; dest: string }; network?: { socketPath: string; sandboxSocketPath: string; inboundDir?: string }; cgroup?: { source: string; dest: string }; workingDir?: string; concealedDirs?: readonly ConcealedDirMount[]; redirectedMounts?: readonly { source: string; dest: string }[]; privateServiceMounts?: readonly string[]; lockedSettings?: readonly { path: string; fd: number }[] }): string[] {
+  const { projectRoot, view, command, binds = [], readOnlyMounts = [], readOnlyGrants = [], readWriteGrants = [], viewAliases = [], home, network, cgroup, concealedDirs = [], redirectedMounts = [], privateServiceMounts = [], lockedSettings = [] } = options
   const workingDir = options.workingDir ?? projectRoot
   if (network && (network.socketPath.split('/').at(-1) !== network.sandboxSocketPath.split('/').at(-1))) {
     throw new Error('the egress proxy socket must keep its file name inside the view')
@@ -200,7 +200,12 @@ export function bubblewrapArgs(options: { projectRoot: string; view: ViewPlan; c
     // placeholder (or over a parent the view created for it), and because the source is a real folder,
     // safe-save renames over existing files work and new names persist in the source across sessions.
     ...redirectedMounts.flatMap(({ source, dest }) => ['--bind', source, dest]),
-    // Cover the service directories after all host binds. Only these children are temporary.
+    // Lock the settings after the agent home and any project mounts are in place.
+    ...lockedSettings.flatMap(({ path, fd }) => ['--ro-bind-fd', String(fd), path]),
+    // The late binds can bury file masks inside an install directory. Keep those masks visible over it.
+    ...readOnlyMounts.filter(({ dest }) => lockedSettings.some(({ path }) => dest.startsWith(`${path}/`)))
+      .flatMap(({ source, dest }) => ['--ro-bind', source, dest]),
+    // Cover the private directories after all host binds so their host contents stay hidden.
     ...privateServiceMounts.flatMap(path => ['--tmpfs', path]),
     '--chdir', workingDir,
     '--',

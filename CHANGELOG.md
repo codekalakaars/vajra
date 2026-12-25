@@ -6,6 +6,21 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Codex can be a helper (experimental).** `vajra --delegate <file> claude` can
+  now hand a task to Codex as well as OpenCode. It gets your Codex login and
+  settings read-only in a temporary Codex home, without the key that renews the
+  login and without your saved conversations. A result that holds the login is
+  refused.
+  Codex's own sandbox is off there, because it cannot start inside Vajra's.
+
+### Documentation
+
+- The docs said that Codex runs its own sandbox inside Vajra's. With Codex 0.180.0
+  it cannot start there, and the commands Codex runs fail. [Agents](docs/agents.md)
+  now says how to turn it off.
+
 ### Security
 
 - **More Git setups are protected.** In four uncommon setups, a command could

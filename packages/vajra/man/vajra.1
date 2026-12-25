@@ -890,7 +890,7 @@ its config directory is read\-only: an agent that could edit it could change its
 .TP
 .B codex
 Binary: codex. Network presets: openai, chatgpt. Environment variable patterns kept in filtered mode: OPENAI_*, CODEX_*.
-it also applies a sandbox of its own, which stacks inside this one
+its own command sandbox cannot start inside this one (seen with 0.180.0); \-\-sandbox danger\-full\-access turns it off, and this one still applies
 .SH EXIT STATUS
 For vajra run and the direct agent commands, the exit code is the confined command's own, except as listed here. Other subcommands report their own outcome through 0, 1 and 125.
 .TP

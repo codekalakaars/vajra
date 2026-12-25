@@ -19,6 +19,18 @@ export interface AgentProfile {
   concealed?: (env: AgentEnv) => readonly ConcealedFiles[]
   // Service directories covered by empty, writable mounts in the session view.
   privateServiceDirs?: (env: AgentEnv) => readonly string[]
+  helperLoginHosts?: readonly string[]
+  helperSettings?: (env: AgentEnv) => HelperSettings
+}
+
+export interface HelperSettings {
+  home: string
+  // Not one of `files`: whoever starts the helper reads it once and passes on a copy without what renews it (delegate/login.ts).
+  login: string
+  files: readonly string[]
+  existingFile: (name: string) => boolean
+  directories: readonly string[]
+  serviceDirs: readonly string[]
 }
 
 export interface ConcealedFiles {
@@ -97,6 +109,8 @@ export function relativeOverrideNotes(env: Readonly<Record<string, string | unde
   return notes
 }
 
+const CODEX_SERVICE_DIRS = ['app-server-control', 'app-server-daemon']
+
 export const AGENTS: readonly AgentProfile[] = [
   {
     name: 'claude',
@@ -146,10 +160,20 @@ export const AGENTS: readonly AgentProfile[] = [
     networkPresets: ['openai', 'chatgpt'],
     commands: ['codex'],
     write: e => [codexHome(e)],
-    privateServiceDirs: e => ['app-server-control', 'app-server-daemon'].map(name => join(codexHome(e), name)),
+    privateServiceDirs: e => CODEX_SERVICE_DIRS.map(name => join(codexHome(e), name)),
+    helperLoginHosts: ['auth.openai.com:443'],
+    helperSettings: e => ({
+      home: codexHome(e),
+      login: 'auth.json',
+      // Without .env, which is there to hold keys.
+      files: ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
+      existingFile: name => name.endsWith('.config.toml'),
+      directories: ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
+      serviceDirs: CODEX_SERVICE_DIRS,
+    }),
     read: () => [],
     env: ['OPENAI_*', 'CODEX_*'],
-    note: 'it also applies a sandbox of its own, which stacks inside this one',
+    note: 'its own command sandbox cannot start inside this one (seen with 0.180.0); --sandbox danger-full-access turns it off, and this one still applies',
   },
 ]
 

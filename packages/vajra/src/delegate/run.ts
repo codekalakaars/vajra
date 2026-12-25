@@ -1,15 +1,18 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { safe } from '../activity/sanitize.js'
 import { AGENTS } from '../guard/agents.js'
+import { effectiveAllowList } from '../guard/network-policy.js'
 import { projectCacheDir } from '../session/caches.js'
 import { removeTree } from '../session/remove-tree.js'
 import { HELPER_ADAPTERS } from './adapters.js'
 import { existingRealPath } from './broker.js'
 import { DelegateError, type DelegateRequest } from './ceiling.js'
 import { makeCopy } from './copy.js'
+import { LoginError, environmentSecrets, holdsSecret, loginHasRunOut, loginSecrets, readLogin, secretPieces, type HelperLogin } from './login.js'
 import type { Helper, Outcome } from './desk.js'
 import { ResultRefused, collectResult, type Change } from './result.js'
 
@@ -18,8 +21,12 @@ import { ResultRefused, collectResult, type Change } from './result.js'
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 const KEPT_ERRORS = 64 * 1024
 const MAX_HOSTS_TOLD = 10
+const RENEW_LOGIN = 'The Codex login needs refreshing. Run Codex once outside the helper, then try again.'
 const KILL_AFTER_MS = 15_000
 const DRAIN_MS = 10_000
+
+const NOT_STARTED: Outcome = { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
+const UNSAFE_RESULT: Outcome = { kind: 'result-refused', message: 'what the helper left could not be handed on safely; the user can see why in Vajra' }
 
 export interface RunnerOptions {
   project: string
@@ -41,21 +48,26 @@ export interface RunnerOptions {
 
 // Every key is stated: one left out would be filled in from the developer's own configuration.
 export function helperPolicy(request: DelegateRequest): Record<string, unknown> {
-  const presets = AGENTS.find(agent => agent.name === request.agent)?.networkPresets ?? []
+  const profile = AGENTS.find(agent => agent.name === request.agent)
+  const presets = [...(profile?.networkPresets ?? [])]
+  const loginHosts = profile?.helperLoginHosts ?? []
+  const network = loginHosts.length === 0
+    ? { presets, allow: [...request.hosts] }
+    : { presets: [], allow: effectiveAllowList({ presets, allow: [...request.hosts] }).filter(host => !loginHosts.includes(host)) }
   return {
     version: 1,
     git: 'read-only',
     default: { read: true, write: false, delete: false },
     paths: Object.fromEntries(request.write.map(path => [path, { write: true, delete: true }])),
-    network: { mode: 'restricted', presets: [...presets], allow: [...request.hosts] },
+    network: { mode: 'restricted', ...network },
     env: { mode: 'filtered' },
   }
 }
 
 // The hosts the helper's session was refused. The helper can print such a line itself, which gains it nothing: this is only ever text for the main agent, like the reply.
-export function refusedHosts(stderr: string): string[] {
+export function refusedHosts(stderr: string, maxHosts = MAX_HOSTS_TOLD): string[] {
   const hosts = [...stderr.matchAll(/^vajra: network denied ([a-z0-9.-]{1,253}:\d{1,5}) /gm)].map(match => match[1] as string)
-  return [...new Set(hosts)].slice(0, MAX_HOSTS_TOLD)
+  return [...new Set(hosts)].slice(0, maxHosts)
 }
 
 function isInside(path: string, folder: string): boolean {
@@ -64,9 +76,9 @@ function isInside(path: string, folder: string): boolean {
   return found === real || found.startsWith(`${real}/`)
 }
 
-// Every folder on PATH can be read in a session, so one inside the project (.venv/bin, node_modules/.bin) would show the helper the real project.
-export function helperEnvironment(env: NodeJS.ProcessEnv, project: string): NodeJS.ProcessEnv {
-  const outside = (entry: string): boolean => entry.startsWith('/') && !isInside(entry, project)
+// Every folder on PATH can be read in a session, so one inside the project (.venv/bin, node_modules/.bin) would show the helper the real project, and one inside the main agent's folder part of that.
+export function helperEnvironment(env: NodeJS.ProcessEnv, ...keepOut: string[]): NodeJS.ProcessEnv {
+  const outside = (entry: string): boolean => entry.startsWith('/') && !keepOut.some(folder => isInside(entry, folder))
   return { ...env, PATH: (env.PATH ?? '').split(delimiter).filter(outside).join(delimiter), VAJRA_DASHBOARD: '0' }
 }
 
@@ -74,6 +86,8 @@ interface Ran {
   code: number | null
   stdout: string
   stderr: string
+  // More was printed than is kept, so the reply may lack its end.
+  cut: boolean
   // Every process holding the session's output has gone, which is what makes its files safe to read.
   clean: boolean
 }
@@ -87,9 +101,15 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       terminate?.()
     }
 
-    const session = (args: string[], limitMs: number): Promise<Ran & { late: boolean }> => new Promise(resolve => {
+    const session = (args: string[], limitMs: number, login: HelperLogin | null): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: helperEnvironment(options.env ?? process.env, options.project), stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: helperEnvironment(options.env ?? process.env, options.project, ...(options.keepOut ?? [])), stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
+      if (login !== null) {
+        const pipe = child.stdio[3] as Writable
+        // A session that ended before reading it says why itself.
+        pipe.on('error', () => {})
+        pipe.end(JSON.stringify(login))
+      }
       const out: Buffer[] = []
       let size = 0
       let errors = ''
@@ -115,22 +135,48 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         if (size <= MAX_OUTPUT_BYTES) out.push(chunk)
       })
       child.stderr.on('data', (chunk: Buffer) => { errors = (errors + chunk.toString('utf-8')).slice(-KEPT_ERRORS) })
-      child.on('error', error => settle({ code: null, stdout: '', stderr: error.message, clean: false }))
-      child.on('exit', code => { setTimeout(() => settle({ code, stdout: text(), stderr: errors, clean: false }), DRAIN_MS).unref() })
-      child.on('close', code => settle({ code, stdout: text(), stderr: errors, clean: true }))
+      child.on('error', error => settle({ code: null, stdout: '', stderr: error.message, cut: false, clean: false }))
+      child.on('exit', code => { setTimeout(() => settle({ code, stdout: text(), stderr: errors, cut: size > MAX_OUTPUT_BYTES, clean: false }), DRAIN_MS).unref() })
+      child.on('close', code => settle({ code, stdout: text(), stderr: errors, cut: size > MAX_OUTPUT_BYTES, clean: true }))
       if (stopped) terminate()
     })
 
     const run = async (): Promise<Outcome> => {
       const adapter = HELPER_ADAPTERS[request.agent]
       if (adapter === undefined) return { kind: 'not-started', message: `${request.agent} cannot be run as a helper yet` }
-      // The agent's own folders are open to it, some for writing, so none may be part of the project.
-      const places = { home: options.home, env: options.env ?? process.env }
-      const own = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)]).find(path => isInside(path, options.project))
-      if (own !== undefined) {
-        options.tell(id, `${own} belongs to ${request.agent} and is inside the project, where a helper must not reach; move it out of the project`)
-        return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
+      const profile = AGENTS.find(agent => agent.name === request.agent)
+      const loginHosts = profile?.helperLoginHosts ?? []
+      const loginHost = request.hosts.find(host => loginHosts.includes(host))
+      if (loginHost !== undefined) {
+        return { kind: 'not-started', message: `${loginHost} refreshes the Codex login. Refreshing the login is disabled for helpers because their home is temporary. Run Codex once outside the helper.` }
       }
+      // The agent's own folders are open to it, some for writing, so none may be part of the project or of the main agent's folder.
+      const places = { home: options.home, env: options.env ?? process.env }
+      const mine = AGENTS.filter(agent => agent.name === request.agent).flatMap(agent => [...agent.read(places), ...agent.write(places)])
+      const clash = [options.project, ...(options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
+      if (clash !== undefined) {
+        options.tell(id, `${clash.path} belongs to ${request.agent} and is inside ${clash.folder === options.project ? 'the project, where a helper must not reach' : `${clash.folder}, which it must not reach`}; move it somewhere else`)
+        return NOT_STARTED
+      }
+      const settings = profile?.helperSettings?.(places)
+      // Read once: what is checked here is what the helper gets, whatever happens to the user's own file meanwhile.
+      let login: HelperLogin | null = null
+      if (settings !== undefined) {
+        const path = join(settings.home, settings.login)
+        try {
+          login = readLogin(path)
+        } catch (error) {
+          options.tell(id, `${path} is not a login file Vajra can use: ${error instanceof LoginError ? error.message : 'it cannot be read'}`)
+          return NOT_STARTED
+        }
+      }
+      const secrets = settings === undefined ? [] : secretPieces([...loginSecrets(login), ...environmentSecrets(places.env, profile?.env ?? [])])
+      const givesAway = (where: string, data: string | Buffer | null): boolean => {
+        if (data === null || !holdsSecret(data, secrets)) return false
+        options.tell(id, `the helper's ${where} holds part of your ${request.agent} login, so nothing was handed on. If you did not expect that, sign out of ${request.agent} and in again`)
+        return true
+      }
+      if (loginHasRunOut(login)) return { kind: 'not-started', message: RENEW_LOGIN }
       const dir = join(options.root, id)
       const work = join(dir, 'work')
       let cache: string | null = null
@@ -145,30 +191,41 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const policy = join(dir, 'policy.json')
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-config-grants', ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
-        ], request.minutes * (options.minuteMs ?? 60_000))
+        ], request.minutes * (options.minuteMs ?? 60_000), login)
+        // Checked before it is recorded: the hosts told to the main agent come from here too.
+        if (givesAway('messages', ran.stderr)) return UNSAFE_RESULT
         if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())
         if (stopped) return { kind: 'stopped', message: 'the helper was stopped' }
         if (ran.late) return { kind: 'limit', message: `the helper was still working after ${request.minutes} minutes and was stopped` }
         // Vajra's own exit codes: 124 is a limit it enforced, 125 a session it would not start.
         if (ran.code === 124) return { kind: 'limit', message: 'the helper went over a memory, process or disk limit and was stopped' }
-        if (ran.code === 125 || ran.code === 127 || ran.code === null) return { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
+        if (ran.code === 125 || ran.code === 127 || ran.code === null) return NOT_STARTED
+        if (ran.cut) return { kind: 'limit', message: `the helper printed more than ${MAX_OUTPUT_BYTES / 1024 / 1024} MiB, so whether it finished is not known` }
         const reply = adapter.reply(ran.stdout)
-        const refused = refusedHosts(ran.stderr)
-        const network = refused.length === 0 ? '' : `; the network refused it ${refused.join(', ')}`
+        if (givesAway('reply', reply.text) || givesAway('error', reply.error)) return UNSAFE_RESULT
+        const refused = refusedHosts(ran.stderr, Infinity)
+        if ((ran.code !== 0 || reply.error !== null) && loginHosts.some(host => refused.includes(host))) {
+          return { kind: 'blocked', message: RENEW_LOGIN }
+        }
+        const network = refused.length === 0 ? '' : `; the network refused it ${refused.slice(0, MAX_HOSTS_TOLD).join(', ')}`
         if (ran.code !== 0 || reply.error !== null) return { kind: refused.length === 0 ? 'agent-failed' : 'blocked', message: `${reply.error ?? `${request.agent} ended with exit code ${ran.code}`}${network}` }
         if (!ran.clean) return { kind: 'agent-failed', message: 'the helper\'s session did not end cleanly, so its files were not read' }
         rmSync(taskFile, { force: true })
         const { patch, changes } = await collectResult(copy, { write: request.write, hide: options.hide })
+        if (givesAway('patch', patch)) return UNSAFE_RESULT
         const patchFile = join(dir, 'changes.patch')
         writeFileSync(patchFile, patch, { mode: 0o600, flag: 'wx' })
         options.publish(id, { summary: reply.text ?? '(the helper gave no closing message)', patch })
         options.finished?.(id, { patchFile, changes })
         return { kind: 'ok', message: `${changes.length === 0 ? 'the helper finished and changed nothing' : `the helper finished and changed ${changes.length} ${changes.length === 1 ? 'file' : 'files'}`}${network}` }
       } catch (error) {
-        options.tell(id, safe(error instanceof Error ? error.message : String(error)))
-        if (error instanceof ResultRefused) return { kind: 'result-refused', message: 'what the helper left could not be handed on safely; the user can see why in Vajra' }
+        const why = error instanceof Error ? error.message : String(error)
+        // It can name a file the helper made.
+        if (givesAway('files', why)) return UNSAFE_RESULT
+        options.tell(id, safe(why))
+        if (error instanceof ResultRefused) return UNSAFE_RESULT
         // A path of the request that is not in the commit: the agent named it, so it may hear about it.
         if (error instanceof DelegateError && cache === null) return { kind: 'not-started', message: safe(error.message).slice(0, 1000) }
         return { kind: 'not-started', message: 'the helper could not be run; the user can see why in Vajra' }

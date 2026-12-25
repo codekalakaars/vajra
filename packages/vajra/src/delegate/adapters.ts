@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import { safe } from '../activity/sanitize.js'
 import type { AgentName } from '../guard/agents.js'
 
@@ -52,4 +53,38 @@ const opencode: HelperAdapter = {
   },
 }
 
-export const HELPER_ADAPTERS: Partial<Record<AgentName, HelperAdapter>> = { opencode }
+// Codex builds its own sandbox from namespaces, which Vajra refuses, so with it on every command fails. Vajra's session is what confines the helper.
+const codex: HelperAdapter = {
+  command: (model, taskFile) => [
+    'codex', 'exec', '--json', '--sandbox', 'danger-full-access', '--model', model,
+    `Read and complete the task in ${basename(taskFile)}.`,
+  ],
+  reply: stdout => {
+    let text: string | null = null
+    let error: string | null = null
+    let failure: string | null = null
+    for (const line of stdout.split('\n')) {
+      let event: unknown
+      try { event = JSON.parse(line) } catch { continue }
+      const type = field(event, 'type')
+      if (type === 'item.completed') {
+        const item = field(event, 'item')
+        const said = field(item, 'text')
+        if (field(item, 'type') === 'agent_message' && typeof said === 'string' && said.trim() !== '') text = said
+      } else if (type === 'error' || type === 'turn.failed') {
+        // Other event fields may contain account details.
+        const nested = field(field(event, 'error'), 'message')
+        const message = [nested, field(event, 'message')].find(part => typeof part === 'string' && part.trim() !== '')
+        const cleaned = message === undefined ? 'the agent reported an error' : safe(message).slice(0, 1000)
+        if (type === 'turn.failed') failure = cleaned
+        else error = cleaned
+      } else if (type === 'turn.completed') {
+        // Codex can recover after an error event. A reported turn failure is terminal.
+        error = null
+      }
+    }
+    return { text: text === null ? null : cut(text, MAX_SUMMARY_BYTES), error: failure ?? error }
+  },
+}
+
+export const HELPER_ADAPTERS: Partial<Record<AgentName, HelperAdapter>> = { opencode, codex }

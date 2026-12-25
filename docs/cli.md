@@ -742,13 +742,18 @@ this is on can read an image you have copied whenever it asks, so use
 ## Handing a task to a helper
 
 **Experimental.** `vajra --delegate <file> claude` lets Claude ask Vajra to run
-OpenCode as a helper. The option goes before the agent's name. The file is the
-ceiling: the most any helper may get.
+OpenCode or Codex as a helper. The option goes before the agent's name. The ceiling
+file lists the helpers and models that can run without your approval. Codex runs
+with its own sandbox off, because it cannot start inside Vajra; Vajra's is the one
+that confines it.
 
 ```json
 {
   "version": 1,
-  "helpers": { "opencode": ["opencode-go/subq-savant-1.4-free"] },
+  "helpers": {
+    "opencode": ["opencode-go/subq-savant-1.4-free"],
+    "codex": ["your-codex-model"]
+  },
   "read": ["src/", "test/", "package.json"],
   "write": ["test/"],
   "hide": ["src/keys/"],
@@ -758,9 +763,11 @@ ceiling: the most any helper may get.
 }
 ```
 
+Replace `your-codex-model` with a model available to your Codex installation.
+
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
-- Folders you granted OpenCode in your configuration are not given to a helper.
+- A helper runs without the extra folders you granted that agent in your configuration.
 - A helper is not started if it could reach the project some other way, such as a
   project inside `~/.cache/opencode`, or a `PATH` folder that holds the project.
   Vajra names the folder.
@@ -773,8 +780,22 @@ ceiling: the most any helper may get.
   patch is and the command that applies it. Read it first. A patch is kept for 30
   days, then removed when a later `--delegate` session starts.
 - Claude is told which hosts a helper was refused, so it can ask for them.
-- **What a helper reads can come back to Claude**, and that includes OpenCode's
-  own login and saved conversations.
+- A Codex helper gets a temporary Codex home. Your login, settings, rules, skills
+  and plugins are there read-only, your saved conversations are not, and what it
+  saves there is removed at the end. It is not started if one of those files or
+  folders is a symbolic link, or a file has a second name (a hard link).
+- A Codex helper gets a copy of your login without the key that renews it. If the
+  login has run out, the helper does not start and says so: run Codex once
+  yourself, then try again.
+- A result that contains your Codex login is refused. This finds a plain copy of a
+  key of 12 characters or more, not one that was disguised, and not other keys,
+  such as one in `config.toml`. Give helpers only work you trust them with.
+- The `.env` file of the Codex home is not given to a helper. Vajra does not support
+  Bedrock logins for one.
+- A Codex helper needs `bubblewrap` 0.10, or an older one with your distribution's
+  2024 security update. With any other, the helper does not start.
+- **What a helper reads can come back to Claude**, including the helper's own
+  login and, for OpenCode, its saved conversations.
 
 ## Session permissions
 

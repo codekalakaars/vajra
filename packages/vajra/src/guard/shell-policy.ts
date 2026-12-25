@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
-import { resolveAgents, type AgentProfile } from './agents.js'
+import { resolveAgents, type AgentProfile, type HelperSettings } from './agents.js'
 import { findExecutable } from './launch.js'
 import { buildGuardPolicy, type GuardPolicy, type PathProbe } from './policy.js'
 import { realPathAnywhere } from '../session/opencode-state.js'
@@ -26,6 +26,7 @@ export interface ShellGuardPolicy extends GuardPolicy {
   // The host folder at `dir` is not bound; Landlock grants `dir`, which resolves to the owned folder there.
   redirectedDirs: { dir: string; source: string }[]
   privateServiceDirs: string[]
+  helperSettings?: HelperSettings[]
 }
 
 function concealedNames(dir: string, hide: (name: string) => boolean): string[] {
@@ -36,7 +37,7 @@ function concealedNames(dir: string, hide: (name: string) => boolean): string[] 
   }
 }
 
-export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = []): ShellGuardPolicy {
+export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = [], lockAgentSettings = false): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
   const pathValue = env.PATH ?? ''
   const launchers = new Set(launcherDirs)
@@ -145,8 +146,13 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     }
     return { name: profile.name, paths: [...new Set(paths)] }
   })
-  const privateServiceDirs = profiles.flatMap(profile => profile.privateServiceDirs?.({ home, env }) ?? [])
-  return { ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs, privateServiceDirs }
+  const privateServiceDirs = profiles.flatMap(profile =>
+    lockAgentSettings && profile.helperSettings !== undefined ? [] : profile.privateServiceDirs?.({ home, env }) ?? [],
+  )
+  return {
+    ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs, privateServiceDirs,
+    ...(lockAgentSettings ? { helperSettings: profiles.flatMap(profile => profile.helperSettings?.({ home, env }) ?? []) } : {}),
+  }
 }
 
 // A grant that is or contains the private HOME/tmp must not become a bind over the private mount; Landlock keeps the rule, the view simply omits the path.
