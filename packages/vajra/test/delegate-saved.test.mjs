@@ -230,10 +230,13 @@ const offNow = ({ out }, why) => {
 }
 const asksCeiling = 'vajra-delegate ceiling; echo "ceiling $?"'
 
-test('a session that could reach the record of limits or approve its own requests gets no helpers', options, async t => {
+test('a session that could reach the record of limits or approve its own requests does not start', options, async t => {
   const f = fixture(t, asksCeiling)
   f.env.XDG_STATE_HOME = join(f.home, '.claude')
-  offNow(await f.atTerminal(['claude']), /\.claude\/vajra/)
+  const { code, out } = await f.atTerminal(['claude'])
+  assert.equal(code, 125, out)
+  assert.match(out, /could reach Vajra's records and control sockets/)
+  assert.doesNotMatch(out, /ceiling/)
 })
 
 test('a folder granted because of a PATH entry beside it counts as reachable', options, async t => {

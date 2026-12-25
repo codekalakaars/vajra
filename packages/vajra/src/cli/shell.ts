@@ -41,7 +41,7 @@ import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { importedPolicyHash, loadLaunchPolicy, prepareLaunch, readSessionPolicy, startClipboardBroker, type LaunchPolicyOptions, type LaunchPolicyResolution, type SessionLaunch, type SessionPolicySource } from './session-launch.js'
+import { keepSettingsPlace, importedPolicyHash, loadLaunchPolicy, prepareLaunch, readSessionPolicy, startClipboardBroker, type LaunchPolicyOptions, type LaunchPolicyResolution, type SessionLaunch, type SessionPolicySource } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
@@ -614,6 +614,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   if (stateInsideProject(projectRoot)) {
     throw new Error('the state directory is inside the project, where the confined shell could read Vajra\'s record and reach a session\'s control socket to allow its own hosts. Set XDG_STATE_HOME to a folder outside the project (the default, under your home, is fine)')
   }
+
+  keepSettingsPlace(projectRoot)
 
   // The one read of a policy file for this run, and only the file the developer named: passing
   // --policy is the consent for its terms. It seeds the pending policy the dashboard edits; every

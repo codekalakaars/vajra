@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { safe } from '../activity/sanitize.js'
 import type { ConfigView } from './shown.js'
 import { rightsBeyondSession } from './shown.js'
@@ -187,7 +187,7 @@ export async function openDelegation(options: {
   const setFolders = (folders: Folders): void => {
     if (inside(existingRealPath(root), realpathSync(options.projectRoot))) throw new DelegateError('the folder for helpers\' copies is inside the project; set XDG_DATA_HOME to a folder outside it')
     const why = reachable({
-      root, config: dirname(userConfigPath(env)), programs: PROGRAMS,
+      root, config: userConfigPath(env), programs: PROGRAMS,
       own: agentStateFolders, read: [...readOnlyFolders, ...folders.read], write: [options.projectRoot, ...folders.write], path: env.PATH ?? '',
     })
     if (why !== null) throw new DelegateError(why)

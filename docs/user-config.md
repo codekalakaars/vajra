@@ -9,8 +9,11 @@ preferences, and a checkout `.vajra.json` is never read at launch.
 ~/.config/vajra/config.json          (or under $XDG_CONFIG_HOME when absolute)
 ```
 
-Only Vajra reads it, and only `vajra config set/unset` writes it. The confined
-shell cannot see it (tested). No file is fine: the built-in defaults apply.
+Only Vajra reads it, and only `vajra config set/unset` and the dashboard write it.
+In the default place the confined shell cannot see it (tested). A session does not
+start if `XDG_CONFIG_HOME` puts it in a folder the session could change, or if
+`XDG_STATE_HOME` puts Vajra's records in one it could even read. No file is fine:
+the built-in defaults apply.
 
 **On this page:** [Shape](#the-shape) ·
 [Precedence and the floor](#precedence-and-the-floor) ·
