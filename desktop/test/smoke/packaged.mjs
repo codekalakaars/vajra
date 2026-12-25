@@ -50,6 +50,15 @@ try {
   refused.kill('SIGKILL')
   await until(processes, all => all.length === 0, 5000)
 
+  // Asked to quit while its dashboard is still starting, it must not leave that behind.
+  const early = spawn(program, ['--ozone-platform=headless'], { env, stdio: 'ignore' })
+  const earlyGone = new Promise(done => early.on('exit', done))
+  await until(processes, all => all.some(one => one.args.includes('--new')))
+  early.kill('SIGTERM')
+  await Promise.race([earlyGone, sleep(25_000)])
+  check('quitting while the dashboard starts leaves nothing running', (await until(processes, all => all.length === 0, 5000)).length === 0, processes().map(one => one.args.join(' ').slice(0, 100)).join(' ; '))
+  for (const one of processes()) { try { process.kill(one.pid, 'SIGKILL') } catch {} }
+
   const app = spawn(program, ['--ozone-platform=headless'], { env, stdio: 'ignore' })
   const exited = new Promise(done => app.on('exit', done))
   const dashboard = await until(processes, all => all.some(one => one.args.includes('--new')))

@@ -142,6 +142,9 @@ async function main() {
     check('the dashboard token is written to no file', kept.length === 0, kept.join())
     check('the app runs one dashboard of its own', dashboards().length === 1, dashboards().join())
 
+    type(terminal, 'command -v vajra-paste || echo images-$((4+4))\r')
+    check('the session cannot ask for a copied image', /images-8/.test(await until(screen, text => /images-8|\/vajra-paste/.test(text), 8000)))
+
     // Ctrl+V must reach the program as its own byte (agents read pasted images with it).
     type(terminal, 'stty raw -echo; printf "raw-%s " ready; head -c1 | od -An -tx1; stty sane\r')
     await until(screen, text => /raw-ready/.test(text))
@@ -155,6 +158,12 @@ async function main() {
     await sleep(500)
     type(terminal, '\r')
     check('Ctrl+Shift+V pastes the clipboard', /pasted-5/.test(await until(screen, text => /pasted-5/.test(text), 8000)))
+    await clipboard.writeText('echo hidden-$((4+5))\x0f')
+    press(terminal, 'V', ['control', 'shift'])
+    await sleep(1200)
+    const unrun = !/hidden-9/.test(await screen())
+    type(terminal, '\r')
+    check('a hidden key press in copied text is not pressed', unrun && /hidden-9/.test(await until(screen, text => /hidden-9/.test(text), 8000)))
     const before = asked.length
     answer = false
     await clipboard.writeText('echo no-$((1+1))\necho no-$((2+2))\n')

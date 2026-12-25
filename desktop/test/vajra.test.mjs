@@ -69,6 +69,16 @@ test('a folder that overlaps the app itself is refused', () => {
   assert.equal(checkProject(project, { vajra, node }, app), project)
 })
 
+test('a vajra that hands out copied images by default is started with that off', async () => {
+  const versions = folder('versions')
+  program(join(versions, 'node'))
+  for (const [version, flags] of [['0.0.2', ['--no-clipboard-images']], ['0.0.3', []], ['0.1.0', []]]) {
+    program(join(versions, 'vajra'), `#!/bin/sh\necho ${version}\n`)
+    const { programs } = await findUsable({ PATH: versions, SHELL: '/bin/false' })
+    assert.deepEqual(launchArgs('claude', programs), ['--stop-with-parent', ...flags, 'claude'], version)
+  }
+})
+
 test('a folder is resolved, and one holding Vajra itself is refused', () => {
   assert.equal(checkProject(project, { vajra, node }), project)
   assert.throws(() => checkProject('relative', { vajra, node }))

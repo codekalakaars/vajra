@@ -63,6 +63,8 @@ let passed = false
 try {
   passed = [await checks(), await killed()].every(Boolean)
 } finally {
-  for (const root of roots) rmSync(root, { recursive: true, force: true })
+  // What is left of a killed app may still be writing.
+  await new Promise(done => setTimeout(done, 1000))
+  for (const root of roots) rmSync(root, { recursive: true, force: true, maxRetries: 5 })
 }
 process.exit(passed ? 0 : 1)

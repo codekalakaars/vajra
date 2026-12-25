@@ -52,7 +52,8 @@ change what the app runs.
 | `Ctrl+Shift+V`, `Shift+Insert` | Paste; several lines are confirmed first |
 | `Ctrl+V` | Goes to the program, which is how agents read a copied image, in a session with clipboard images on |
 
-Middle-click paste is turned off.
+Middle-click paste is turned off. With `vajra` 0.0.2, sessions the app starts have
+clipboard images off, because there they would be on without asking.
 
 The app has no start options yet: for flags such as `--allow-edit` or
 `--delegate`, start that session from a terminal. It appears in the app's

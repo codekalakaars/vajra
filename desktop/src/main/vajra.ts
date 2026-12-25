@@ -14,12 +14,14 @@ export function isAgent(value: unknown): value is Agent {
 export interface Programs {
   vajra: string
   node: string
+  /** What this version needs said at every start. */
+  flags?: readonly string[]
 }
 
 /** The only command lines the app starts in a terminal. Nothing here grants a right. */
-export function launchArgs(agent: Agent): string[] {
+export function launchArgs(agent: Agent, programs?: Pick<Programs, 'flags'>): string[] {
   if (!isAgent(agent)) throw new Error('unknown kind of session')
-  return ['--stop-with-parent', ...(agent === 'shell' ? [] : [agent])]
+  return ['--stop-with-parent', ...(programs?.flags ?? []), ...(agent === 'shell' ? [] : [agent])]
 }
 
 function real(path: string): string {
@@ -134,7 +136,10 @@ export async function findUsable(env: NodeJS.ProcessEnv): Promise<Usable> {
     execFile(programs.vajra, ['--version'], { env: { ...env, PATH: path }, timeout: 15_000 }, (_error, stdout) => done(String(stdout)))
   })
   const problem = versionProblem(output)
-  return { programs: problem === null ? programs : null, problem }
+  if (problem !== null) return { programs: null, problem }
+  // 0.0.2 lets a session read an image the person copies unless told not to; later versions ask first.
+  const flags = output.trim() === '0.0.2' ? ['--no-clipboard-images'] : []
+  return { programs: { ...programs, flags }, problem }
 }
 
 /** The folder a session works in, resolved, or an error in words for the person. */

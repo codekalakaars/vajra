@@ -10,6 +10,7 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ViewRegistry, type Channel } from './access.js'
 import { ALERTS, Attention, fetchSessions, startDashboard, type Address, type Dashboard, type Watched } from './dashboard.js'
+import { cleanPaste, lineCount } from './paste.js'
 import { Sessions, type Spawn } from './sessions.js'
 import { checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
 
@@ -102,6 +103,7 @@ export async function startApp(host: AppHost) {
   let address: Address | null = null
   let own: Dashboard | null = null
   let failures = 0
+  let connecting: Promise<void> = Promise.resolve()
   let watched: Watched[] = []
   let counts = { waiting: 0, overloaded: 0 }
   let starting = false
@@ -185,9 +187,9 @@ export async function startApp(host: AppHost) {
   }
 
   async function paste(contents: WebContents): Promise<void> {
-    const text = await clipboard.readText()
+    const text = cleanPaste(await clipboard.readText())
     if (text === '') return
-    const lines = text.split(/\r\n|\r|\n/).length
+    const lines = lineCount(text)
     if (lines > 1 && !await host.confirm(window, `Paste ${lines} lines into the terminal? Each line may run as it arrives.`, 'Paste')) return
     if (!contents.isDestroyed()) contents.send('term:paste', text)
   }
@@ -252,7 +254,7 @@ export async function startApp(host: AppHost) {
       if (folder === null || closed) return null
       const project = checkProject(folder, programs, host.appRoot)
       const label = `${agent} · ${basename(project) || project}`
-      const key = await sessions.startWith(programs.vajra, launchArgs(agent), project, sessionEnv(host.env, programs, project, host.appRoot), made => addTerminal(made, label))
+      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs), project, sessionEnv(host.env, programs, project, host.appRoot), made => addTerminal(made, label))
       select(key)
       return key
     } catch (error) {
@@ -283,7 +285,10 @@ export async function startApp(host: AppHost) {
   async function connectDashboard(): Promise<void> {
     if (host.programs === null || closed) return
     const started = await startDashboard(host.programs, sessionEnv(host.env, host.programs, null, host.appRoot), homedir())
-    if (closed) return started.stop()
+    if (closed) {
+      started.stop()
+      return started.exited
+    }
     own = started
     address = started.address
     failures = 0
@@ -301,7 +306,7 @@ export async function startApp(host: AppHost) {
     if (polling || closed) return
     polling = true
     try {
-      if (own === null || !own.alive()) await connectDashboard()
+      if (own === null || !own.alive()) await (connecting = connectDashboard())
       if (address === null || own === null || !own.alive()) return
       watched = await fetchSessions(address)
       const seen = attention.update(watched)
@@ -343,6 +348,8 @@ export async function startApp(host: AppHost) {
     closed = true
     clearInterval(timer)
     await sessions.closeAll()
+    // One still starting stops itself once it sees the app is closed.
+    await connecting.catch(() => {})
     own?.stop()
     await own?.exited
     window.destroy()
