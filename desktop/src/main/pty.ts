@@ -2,7 +2,7 @@
 // reads none, retries without pause, so a program that makes its terminal answer thousands of
 // questions could stall the whole app.
 
-import { write as fsWrite } from 'node:fs'
+import { readFileSync, write as fsWrite } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { Pty, Spawn } from './sessions.js'
 
@@ -14,6 +14,11 @@ const RETRY_MS = 10
 
 type Write = (fd: number, buffer: Buffer, offset: number, length: number, position: null, done: (error: NodeJS.ErrnoException | null, written: number) => void) => void
 
+/** Which terminal a descriptor is, or null once it is closed or is another kind of file. */
+export function terminalAt(fd: number): string | null {
+  try { return /^tty-index:\s*(\d+)$/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, 'utf-8'))?.[1] ?? null } catch { return null }
+}
+
 export class InputWriter {
   queued = 0
   private waiting = ''
@@ -22,7 +27,8 @@ export class InputWriter {
   private busy = false
   private stopped = false
 
-  constructor(private readonly fd: number, private readonly write: Write = fsWrite as Write) {}
+  /** `same` says whether the descriptor is still this terminal's. */
+  constructor(private readonly fd: number, private readonly same: () => boolean, private readonly write: Write = fsWrite as Write) {}
 
   /** False when it was dropped: the terminal has ended, or too much is still unread. */
   push(data: string): boolean {
@@ -34,7 +40,7 @@ export class InputWriter {
     return true
   }
 
-  /** The descriptor may be given to another file once the terminal has ended, so nothing is written after this. */
+  /** Nothing is written after this. */
   stop(): void {
     this.stopped = true
     this.waiting = ''
@@ -52,6 +58,8 @@ export class InputWriter {
       this.offset = 0
     }
     this.busy = true
+    // The descriptor is closed a moment before the exit is reported, and its number may go to another file.
+    if (!this.same()) return this.stop()
     this.write(this.fd, this.current, this.offset, this.current.length - this.offset, null, (error, written) => {
       if (this.stopped || this.current === null) return
       if (error !== null) {
@@ -69,7 +77,9 @@ export class InputWriter {
 
 export const spawnPty: Spawn = (file, args, options) => {
   const pty = library.spawn(file, args, options)
-  const input = new InputWriter(pty.fd)
+  const { fd } = pty
+  const terminal = terminalAt(fd)
+  const input = new InputWriter(fd, () => terminal !== null && terminalAt(fd) === terminal)
   pty.onExit(() => input.stop())
   return {
     pid: pty.pid,

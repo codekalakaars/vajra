@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { InputWriter, MAX_QUEUED, spawnPty } from '../dist/main/pty.js'
+import { closeSync, openSync } from 'node:fs'
+import { InputWriter, MAX_QUEUED, spawnPty, terminalAt } from '../dist/main/pty.js'
 
 const again = Object.assign(new Error('busy'), { code: 'EAGAIN' })
 const sleep = ms => new Promise(done => setTimeout(done, ms))
@@ -9,7 +10,7 @@ test('unread input is bounded by bytes, however small its pieces, and drains in 
   let open = false
   const got = []
   let tries = 0
-  const writer = new InputWriter(9, (_fd, buffer, offset, _length, _position, done) => {
+  const writer = new InputWriter(9, () => true, (_fd, buffer, offset, _length, _position, done) => {
     tries += 1
     if (!open) return void setImmediate(done, again, 0)
     const part = buffer.subarray(offset, offset + 1_000_000)
@@ -30,12 +31,27 @@ test('unread input is bounded by bytes, however small its pieces, and drains in 
 
 test('nothing is written once the terminal has ended', async () => {
   let writes = 0
-  const writer = new InputWriter(9, (_fd, _buffer, _offset, _length, _position, done) => { writes += 1; setImmediate(done, again, 0) })
+  const writer = new InputWriter(9, () => true, (_fd, _buffer, _offset, _length, _position, done) => { writes += 1; setImmediate(done, again, 0) })
   writer.push('a')
   writer.stop()
   assert.equal(writer.push('b'), false)
   await sleep(50)
   assert.equal(writes, 1)
+})
+
+test('nothing is written once the descriptor is another file', async () => {
+  let ours = true
+  let writes = 0
+  const writer = new InputWriter(9, () => ours, (_fd, _buffer, _offset, _length, _position, done) => { writes += 1; setImmediate(done, again, 0) })
+  writer.push('a')
+  ours = false
+  await sleep(50)
+  assert.equal(writes, 1)
+  assert.equal(writer.push('b'), false)
+  const file = openSync('/dev/null', 'r')
+  assert.equal(terminalAt(file), null)
+  closeSync(file)
+  assert.equal(terminalAt(file), null)
 })
 
 test('a real terminal gets a large input whole, and input or a new size after it ended does no harm', async () => {

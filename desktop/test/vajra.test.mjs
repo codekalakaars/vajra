@@ -39,6 +39,14 @@ test('a link counts where it sits, not only where it points', () => {
   assert.equal(safePath([join(own, 'tools'), join(root, 'to-own', 'later'), outside].join(':'), [own]), outside)
 })
 
+test('".." after a link goes up from where the link points, as the system does', () => {
+  const guarded = folder('guarded')
+  mkdirSync(join(guarded, 'inner'))
+  mkdirSync(join(guarded, 'bin'))
+  symlinkSync(join(guarded, 'inner'), join(outside, 'jump'))
+  assert.equal(safePath([`${outside}/jump/../bin`, outside].join(':'), [guarded]), outside)
+})
+
 test('a session gets no dashboard tab, no app variables and no in-project PATH', () => {
   const env = sessionEnv({ PATH: `${inside}:${outside}`, HOME: '/h', ELECTRON_RUN_AS_NODE: '1', npm_config_x: '1', VAJRA_DESKTOP_VAJRA: vajra, VAJRA_DASHBOARD: '1' }, { vajra, node }, project, app)
   assert.equal(env.VAJRA_DASHBOARD, '0')

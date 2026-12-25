@@ -23,8 +23,9 @@ export interface Key {
 export function clipboardKey(input: Key): 'copy' | 'paste' | 'key' | null {
   // On a layout with no Latin letters the browser goes by the key's place, so this must too.
   const is = (letter: string): boolean => /^[a-z]$/i.test(input.key) ? input.key.toLowerCase() === letter : input.code === `Key${letter.toUpperCase()}`
-  if (input.shift && input.code === 'Insert') return 'paste'
-  if (!input.control && !input.meta) return null
+  // The key's name, not its place: Insert is on the number pad too, and some keyboards have a Paste key.
+  if (input.key === 'Paste' || (input.shift && input.key === 'Insert')) return 'paste'
+  if (!input.control || input.alt || input.meta) return null
   if (is('v')) return input.shift ? 'paste' : 'key'
   return is('c') && input.shift ? 'copy' : null
 }

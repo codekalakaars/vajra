@@ -31,7 +31,8 @@ function real(path: string): string {
 /** Every place passed on the way to `path`: a link counts where it sits, since whoever can write there can point it elsewhere. */
 export function placesOf(path: string): string[] {
   const places: string[] = []
-  const parts = resolve(path).split(sep).filter(part => part !== '')
+  // Not resolve(): it drops "link/.." as if a link led nowhere else.
+  const parts = (isAbsolute(path) ? path : join(process.cwd(), path)).split(sep).filter(part => part !== '')
   let at: string = sep
   let links = 0
   while (parts.length > 0) {

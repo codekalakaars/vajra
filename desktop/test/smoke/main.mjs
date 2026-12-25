@@ -202,8 +202,17 @@ async function main() {
         const turn = (port, transport) => ({ urls: 'turn:127.0.0.1:' + port + '?transport=' + transport, username: 'DATA', credential: 'x' })
         const peer = new RTCPeerConnection({ iceServers: [turn(${udp.address().port}, 'udp'), turn(${tcp.address().port}, 'tcp')] })
         peer.createDataChannel('x')
-        await peer.setLocalDescription(await peer.createOffer())
+        const offer = await peer.createOffer()
+        await peer.setLocalDescription(offer)
+        // And straight to an address, with no server between.
+        const far = new RTCPeerConnection()
+        await far.setRemoteDescription(offer)
+        const answer = await far.createAnswer()
+        await peer.setRemoteDescription(answer)
+        for (const line of ['candidate:1 1 udp 2122260223 127.0.0.1 ${udp.address().port} typ host', 'candidate:2 1 tcp 1518280447 127.0.0.1 ${tcp.address().port} typ host tcptype passive']) await peer.addIceCandidate({ candidate: line, sdpMid: '0', sdpMLineIndex: 0 })
       })().catch(() => {}); 1`)
+      const found = await run(contents, '(async () => { const peer = new RTCPeerConnection(); peer.createDataChannel("x"); await peer.setLocalDescription(); await new Promise(done => setTimeout(done, 1500)); return (peer.localDescription.sdp.match(/a=candidate/g) ?? []).length })().catch(() => 0)')
+      check('WebRTC finds no way out of a view', found === 0, `${contents.getURL().split('/#')[0]} ${found}`)
     }
     await sleep(3000)
     udp.close()

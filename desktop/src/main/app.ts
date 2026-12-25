@@ -128,6 +128,12 @@ export async function startApp(host: AppHost) {
   const dashboardSession = electronSession.fromPartition(DASHBOARD_PARTITION)
   await dashboardSession.setProxy({ mode: 'fixed_servers', proxyRules: NOWHERE, proxyBypassRules: '<-loopback>' })
   dashboardSession.webRequest.onBeforeRequest(webRequests, (details, done) => done({ cancel: address === null || !details.url.startsWith(`${address.origin}/`) }))
+  // The dashboard's own policy says nothing of WebRTC. A second policy only ever adds limits.
+  dashboardSession.webRequest.onHeadersReceived(webRequests, (details, done) => {
+    const headers = details.responseHeaders ?? {}
+    const name = Object.keys(headers).find(one => one.toLowerCase() === 'content-security-policy') ?? 'Content-Security-Policy'
+    done({ responseHeaders: { ...headers, [name]: [...(headers[name] ?? []), "webrtc 'block'"] } })
+  })
   // The page's copy buttons write the clipboard. Nothing else is granted.
   denyPermissions(dashboardSession, (permission, origin) => permission === 'clipboard-sanitized-write' && origin === address?.origin)
 
