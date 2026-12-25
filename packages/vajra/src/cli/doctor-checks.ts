@@ -1,3 +1,4 @@
+import { hostEnvironment } from '../guard/host-program.js'
 import { spawnSync } from 'node:child_process'
 import { cpus } from 'node:os'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -715,7 +716,7 @@ function probeNamespaceDefault(bwrapPath: string, env: NodeJS.ProcessEnv): { wor
   const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], {
     encoding: 'utf-8',
     timeout: 10_000,
-    env,
+    env: hostEnvironment(env),
     input: '',
   })
   if (tried.status === 0) return { works: true, detail: 'works: bubblewrap can create a private network namespace', reason: null }

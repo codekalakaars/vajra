@@ -14,6 +14,7 @@ import { DelegateError, type DelegateRequest } from './ceiling.js'
 import { makeCopy } from './copy.js'
 import { LoginError, environmentSecrets, holdsSecret, loginHasRunOut, loginSecrets, readLogin, secretPieces, type HelperLogin } from './login.js'
 import type { Helper, Outcome } from './desk.js'
+import { protectedPlaces } from './protected.js'
 import { ResultRefused, collectResult, type Change } from './result.js'
 
 // Runs one approved helper from start to end, on the host: its copy, its own ordinary Vajra session, and the patch from what it left.
@@ -33,7 +34,8 @@ export interface RunnerOptions {
   project: string
   // Where each helper gets a folder. Outside the project and every session's view.
   root: string
-  hide: readonly string[]
+  // Asked at each start, because a restart may change it.
+  hide: readonly string[] | (() => readonly string[])
   home: string
   env?: NodeJS.ProcessEnv
   // Folders beside the project no helper may reach: the main agent's own.
@@ -43,6 +45,8 @@ export interface RunnerOptions {
   // For the developer only: may name paths the main agent was not given.
   tell: (id: string, detail: string) => void
   finished?: (id: string, result: { patchFile: string; changes: readonly Change[] }) => void
+  // Opened before the main agent of this session first ran, when the runner is made later than that.
+  homes?: ReadonlyMap<AgentName, AgentHome>
   // How long a helper may run is the request's minutes; a test makes the minute shorter.
   minuteMs?: number
 }
@@ -93,14 +97,14 @@ interface Ran {
   clean: boolean
 }
 
-interface AgentHome {
+export interface AgentHome {
   path: string
   // Null when there was no such folder.
   fd: number | null
 }
 
 // Found and opened once, before the main agent runs. That agent may be able to change a link on the way to its own folder, and could otherwise have Vajra read another account's login for it.
-function openAgentHomes(places: { home: string; env: NodeJS.ProcessEnv }): Map<AgentName, AgentHome> {
+export function openAgentHomes(places: { home: string; env: NodeJS.ProcessEnv }): Map<AgentName, AgentHome> {
   return new Map(AGENTS.flatMap(agent => {
     const settings = agent.helperSettings?.(places)
     if (settings === undefined) return []
@@ -113,7 +117,7 @@ function openAgentHomes(places: { home: string; env: NodeJS.ProcessEnv }): Map<A
 
 export function createRunner(options: RunnerOptions): (job: { id: string; request: DelegateRequest; commit: string }) => Helper {
   const places = { home: options.home, env: options.env ?? process.env }
-  const homes = openAgentHomes(places)
+  const homes = options.homes ?? openAgentHomes(places)
   return ({ id, request, commit }) => {
     let stopped = false
     let terminate: (() => void) | null = null
@@ -128,7 +132,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
 
     const session = (args: string[], limitMs: number, login: HelperLogin | null): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...ownHome }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...HELPER_ADAPTERS[request.agent]?.env?.(places.env), ...ownHome }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
       if (login !== null) {
         const pipe = child.stdio[3] as Writable
         // A session that ended before reading it says why itself.
@@ -166,6 +170,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       if (stopped) terminate()
     })
 
+    const hide = typeof options.hide === 'function' ? options.hide() : options.hide
     const run = async (): Promise<Outcome> => {
       const adapter = HELPER_ADAPTERS[request.agent]
       if (adapter === undefined) return { kind: 'not-started', message: `${request.agent} cannot be run as a helper yet` }
@@ -213,7 +218,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       const work = join(dir, 'work')
       let cache: string | null = null
       try {
-        const copy = await makeCopy({ project: options.project, commit, dir, read: request.read, write: request.write, hide: options.hide })
+        const copy = await makeCopy({ project: options.project, commit, dir, read: request.read, write: request.write, hide })
         if (stopped) return { kind: 'stopped', message: 'the helper was stopped before it started' }
         cache = projectCacheDir(work, options.home)
         // The project folder itself is read-only to the helper, so the task stays as it was approved.
@@ -222,8 +227,10 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         writeFileSync(taskFile, request.task, { mode: 0o400, flag: 'wx' })
         const policy = join(dir, 'policy.json')
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
+        // The helper's own folder is one of those beside the patches, so a name next to it stands for them all: only a mount that holds every helper's folder holds this.
+        const kept = protectedPlaces(join(options.root, 'patches'), places.env)
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? [])].flatMap(path => ['--keep-out', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
         ], request.minutes * (options.minuteMs ?? 60_000), login)
         // Checked before it is recorded: the hosts told to the main agent come from here too.
@@ -246,8 +253,10 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         if (ran.code !== 0 || reply.error !== null) return { kind: refused.length === 0 ? 'agent-failed' : 'blocked', message: `${reply.error ?? `${request.agent} ended with exit code ${ran.code}`}${network}` }
         if (!ran.clean) return { kind: 'agent-failed', message: 'the helper\'s session did not end cleanly, so its files were not read' }
         rmSync(taskFile, { force: true })
-        const { patch, changes } = await collectResult(copy, { write: request.write, hide: options.hide })
+        const { patch, changes } = await collectResult(copy, { write: request.write, hide })
         if (givesAway('patch', patch)) return UNSAFE_RESULT
+        // The last moment a stop can still keep the result from the main agent.
+        if (stopped) return { kind: 'stopped', message: 'the helper was stopped' }
         const patchFile = join(dir, 'changes.patch')
         writeFileSync(patchFile, patch, { mode: 0o600, flag: 'wx' })
         options.publish(id, { summary: reply.text ?? '(the helper gave no closing message)', patch })

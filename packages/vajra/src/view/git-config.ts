@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { hostCommand, hostEnvironment } from '../guard/host-program.js'
 import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
@@ -21,10 +22,10 @@ export function discoverSubmoduleGitRepos(projectRoot: string, rootGitDir: strin
     let info: ReturnType<typeof lstatSync>
     try { info = lstatSync(modulesFile) } catch { return }
     if (!info.isFile() || info.isSymbolicLink()) return
-    const result = spawnSync('git', ['config', '--file', modulesFile, '--null', '--get-regexp', '^submodule\\..*\\.path$'], {
+    const result = spawnSync(hostCommand('git'), ['config', '--file', modulesFile, '--null', '--get-regexp', '^submodule\\..*\\.path$'], {
       cwd: projectRoot,
       encoding: 'utf8',
-      env: process.env,
+      env: hostEnvironment(),
       maxBuffer: 1024 * 1024,
     })
     if (result.status !== 0) return
@@ -408,7 +409,7 @@ function uniqueRepos(repos: readonly GitConfigRepo[]): GitConfigRepo[] {
 }
 
 function runGit(args: string[], cwd: string): { ok: true; stdout: string } | { ok: false; error: string } {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: process.env, maxBuffer: 8 * 1024 * 1024 })
+  const result = spawnSync(hostCommand('git'), args, { cwd, encoding: 'utf8', env: hostEnvironment(), maxBuffer: 8 * 1024 * 1024 })
   if (result.status === 0) return { ok: true, stdout: result.stdout ?? '' }
   return { ok: false, error: (result.stderr || result.error?.message || `exit status ${result.status}`).trim() }
 }
@@ -437,7 +438,7 @@ function typePath(repo: GitConfigRepo, origin: string, key: string): string[] {
   const args = ['config', '--type=path', '-z']
   if (file) args.push('--file', file)
   args.push('--get-all', key)
-  const result = spawnSync('git', args, { cwd: repo.cwd, encoding: 'utf8', env: process.env, maxBuffer: 1024 * 1024 })
+  const result = spawnSync(hostCommand('git'), args, { cwd: repo.cwd, encoding: 'utf8', env: hostEnvironment(), maxBuffer: 1024 * 1024 })
   if (result.status !== 0) {
     throw new GitConfigProtectionError(`Git could not resolve path setting ${key} from ${origin}: ${(result.stderr || result.error?.message || `exit status ${result.status}`).trim()}`)
   }
@@ -446,7 +447,7 @@ function typePath(repo: GitConfigRepo, origin: string, key: string): string[] {
 
 /** The `core.hooksPath` values in a file that is not in use now. One that Git cannot read has none: Git would stop at it as well. */
 function hooksPathsIn(repo: GitConfigRepo, file: string): string[] {
-  const result = spawnSync('git', ['config', '--type=path', '-z', '--file', file, '--get-all', 'core.hooksPath'], { cwd: repo.cwd, encoding: 'utf8', env: process.env, maxBuffer: 1024 * 1024 })
+  const result = spawnSync(hostCommand('git'), ['config', '--type=path', '-z', '--file', file, '--get-all', 'core.hooksPath'], { cwd: repo.cwd, encoding: 'utf8', env: hostEnvironment(), maxBuffer: 1024 * 1024 })
   return result.status === 0 ? (result.stdout ?? '').split('\0').filter(Boolean) : []
 }
 
@@ -464,10 +465,10 @@ interface Include {
 }
 
 function includePaths(repo: GitConfigRepo, origin: string, active: boolean): Include[] {
-  const result = spawnSync('git', ['config', '--type=path', '--file', origin, '--null', '--get-regexp', '^(include\\.path|includeif\\..*\\.path)$'], {
+  const result = spawnSync(hostCommand('git'), ['config', '--type=path', '--file', origin, '--null', '--get-regexp', '^(include\\.path|includeif\\..*\\.path)$'], {
     cwd: repo.cwd,
     encoding: 'utf8',
-    env: process.env,
+    env: hostEnvironment(),
     maxBuffer: 1024 * 1024,
   })
   if (result.status === 1 || (result.status !== 0 && !active)) return []

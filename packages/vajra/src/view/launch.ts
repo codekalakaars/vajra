@@ -1,3 +1,4 @@
+import { hostEnvironment } from '../guard/host-program.js'
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute } from 'node:path'
@@ -84,7 +85,7 @@ export function probeBubblewrap(pathValue: string = process.env.PATH ?? '', opti
     }
   }
   const path = identity.path
-  const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-pid', '--dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf-8', timeout: 10_000 })
+  const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-pid', '--dev', '/dev', '--proc', '/proc', 'true'], { env: hostEnvironment(), encoding: 'utf-8', timeout: 10_000 })
   if (tried.status === 0) {
     return {
       path,
@@ -116,7 +117,7 @@ export function probeNetworkNamespace(bwrapPath: string): NetworkNamespaceStatus
       return { works: false, detail: `cannot create a network namespace: ${reason}`, reason }
     }
   }
-  const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], { encoding: 'utf-8', timeout: 10_000 })
+  const tried = spawnSync(path, ['--ro-bind', '/', '/', '--unshare-net', '--dev', '/dev', '--proc', '/proc', 'true'], { env: hostEnvironment(), encoding: 'utf-8', timeout: 10_000 })
   if (tried.status === 0) return { works: true, detail: 'works: bubblewrap can create a private network namespace', reason: null }
   const reason = (tried.stderr || tried.error?.message || `exit status ${tried.status}`).trim()
   return { works: false, detail: `cannot create a network namespace: ${reason}`, reason }

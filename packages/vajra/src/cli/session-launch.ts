@@ -119,6 +119,7 @@ export interface SessionLaunchOptions {
   noConfigGrants?: boolean
   // Folders this session must not reach, checked against everything mounted for it.
   keepOut?: readonly string[]
+  keepUnchanged?: readonly string[]
   lockAgentSettings?: boolean
   // The login a helper gets, already read by whoever starts it. The session never reads the user's own file.
   agentLogin?: string
@@ -520,8 +521,9 @@ export function refuseReach(
   bwrapArgs: readonly string[],
   pinnedSettings: readonly { path: string; number: number }[] = [],
   helperHomes: readonly string[] = [],
+  unchanged: readonly string[] = [],
 ): void {
-  if (keepOut.length === 0 && helperHomes.length === 0) return
+  if (keepOut.length === 0 && helperHomes.length === 0 && unchanged.length === 0) return
   const holds = (folder: string, path: string): boolean => folder === '/' || path === folder || path.startsWith(`${folder}/`)
   const end = bwrapArgs.indexOf('--')
   for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
@@ -535,6 +537,10 @@ export function refuseReach(
     for (const wanted of keepOut) {
       const kept = realPathAnywhere(wanted)
       if (holds(source, kept) || (flag === '--bind' && holds(kept, source))) throw new Error(`vajra: this session would reach ${kept} through ${source}, which it must not; refusing to start`)
+    }
+    for (const wanted of flag === '--bind' ? unchanged : []) {
+      const kept = realPathAnywhere(wanted)
+      if (holds(source, kept) || holds(kept, source)) throw new Error(`vajra: this session could change ${kept} through ${source}, which it must not; refusing to start`)
     }
     for (const home of helperHomes) {
       if (pinned === undefined && (holds(source, home) || holds(home, source))) {
@@ -1219,7 +1225,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, privateServiceMounts, lockedSettings: pinnedSettings.map(({ path, number }) => ({ path, fd: number })), workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
     // Everything the agent keeps on this machine, not only its home: a program linked into its cache would open that.
     const agentState = isolatedProfiles.flatMap(profile => profile.write({ home, env: rawShellEnv })).map(realPathAnywhere)
-    refuseReach(options.keepOut ?? [], args, pinnedSettings, [...helperHomes.map(mount => mount.host), ...agentState])
+    refuseReach(options.keepOut ?? [], args, pinnedSettings, [...helperHomes.map(mount => mount.host), ...agentState], options.keepUnchanged ?? [])
   } catch (error) {
     closeSettingsFds()
     createdCgroup?.cleanup()

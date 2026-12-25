@@ -1,3 +1,4 @@
+import { hostCommand, hostEnvironment } from '../guard/host-program.js'
 import { spawn } from 'node:child_process'
 import { readFileSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -106,7 +107,7 @@ export const DISK_POLL_MAX_MS = 120_000
 export function diskUsage(paths: readonly string[], timeoutMs: number = DISK_SCAN_TIMEOUT_MS): Promise<number | null> {
   return new Promise(resolve => {
     if (paths.length === 0) { resolve(0); return }
-    const child = spawn('du', ['-sk', '-x', '--', ...paths], { stdio: ['ignore', 'pipe', 'ignore'] })
+    const child = spawn(hostCommand('du'), ['-sk', '-x', '--', ...paths], { env: hostEnvironment(), stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
     let timedOut = false
     child.stdout.on('data', chunk => { out += String(chunk) })

@@ -137,7 +137,7 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--delegate <file>` | Experimental: let Claude hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
+| `--delegate <file>` | Experimental: let Claude or OpenCode hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
 | `--no-clipboard-images` | Do not let this session receive an image you copy (on by default) |
 
 ### Option details
@@ -741,12 +741,16 @@ this is on can read an image you have copied whenever it asks, so use
 
 ## Handing a task to a helper
 
-**Experimental.** `vajra --delegate <file> claude` lets Claude ask Vajra to run
-OpenCode, Codex or another Claude as a helper. The option goes before the agent's
-name. The ceiling file lists the helpers and models that can run without your
-approval. Codex runs with its own sandbox off, because it cannot start inside
-Vajra, and Claude with its permission questions off, because nobody can answer
-them; Vajra's sandbox is the one that confines both.
+**Experimental.** Helpers are normally chosen in the
+[dashboard](dashboard.md#helpers). `vajra --delegate <file> claude` and
+`vajra --delegate <file> opencode` set the ceiling for one session instead:
+Claude can have OpenCode, Codex or another Claude as helpers, and OpenCode can
+have Codex and Claude. Passing `--delegate <file>` replaces the dashboard's saved
+choice whole for that session. The option goes before the agent's name. The
+ceiling file lists the helpers and models that can run without your approval.
+Codex runs with its own sandbox off, because it cannot start inside Vajra, and
+Claude with its permission questions off, because nobody can answer them; Vajra's
+sandbox is the one that confines both.
 
 ```json
 {
@@ -761,12 +765,19 @@ them; Vajra's sandbox is the one that confines both.
   "hide": ["src/keys/"],
   "hosts": [],
   "maxMinutes": 20,
-  "maxRuns": 10
+  "maxRuns": 10,
+  "maxRunsPerDay": 50,
+  "maxMinutesPerDay": 240
 }
 ```
 
 Replace `your-codex-model` with a model available to your Codex installation.
 
+- A `--delegate` file must name its folders: it cannot say the whole project.
+- `maxRunsPerDay` and `maxMinutesPerDay` are optional; without them the file
+  sets no daily limit. The daily count covers every session and project, in UTC
+  days. A task counts from before it starts, with all the minutes it asked for,
+  also when it fails or ends early.
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
 - A helper runs without the extra folders you granted that agent in your configuration.
@@ -781,7 +792,8 @@ Replace `your-codex-model` with a model available to your Codex installation.
 - The project is not changed. When the session ends, Vajra prints where each
   patch is and the command that applies it. Read it first. A patch is kept for 30
   days, then removed when a later `--delegate` session starts.
-- Claude is told which hosts a helper was refused, so it can ask for them.
+- The main agent is told which hosts a helper was refused, so it can ask for
+  them.
 - A Codex helper gets a temporary Codex home. Your login, settings, rules, skills
   and plugins are there read-only, your saved conversations are not, and what it
   saves there is removed at the end. It is not started if one of those files or
@@ -812,8 +824,8 @@ Replace `your-codex-model` with a model available to your Codex installation.
   its login, so a command it runs could still ask for another model.
 - A Codex or Claude helper needs `bubblewrap` 0.10, or an older one with your distribution's
   2024 security update. With any other, the helper does not start.
-- **What a helper reads can come back to Claude**, including the helper's own
-  login and, for OpenCode, its saved conversations.
+- **What a helper reads can come back to the main agent**, including the
+  helper's own login and, for OpenCode, its saved conversations.
 
 ## Session permissions
 

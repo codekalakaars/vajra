@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -26,7 +26,7 @@ async function session(t) {
     started.push(helper)
     return { done: helper.done, stop: () => { helper.stops += 1; helper.finish({ kind: 'ok', message: 'late' }) } }
   } })
-  const broker = startDelegateBroker({ parent: root, ceiling, desk })
+  const broker = startDelegateBroker({ parent: root, desk })
   const socket = join(broker.dir, 'ask.sock')
   for (let i = 0; i < 100 && !existsSync(socket); i++) await delay(5)
   writeDelegateShim(root, process.execPath, socket)
@@ -61,7 +61,7 @@ test('the folder and socket are the owner\'s only', async t => {
 test('the folder is a full path, also when the temporary folder is not', t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-broker-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const made = startDelegateBroker({ parent: relative(process.cwd(), root), ceiling, desk: {} })
+  const made = startDelegateBroker({ parent: relative(process.cwd(), root), desk: {} })
   t.after(() => made.close())
   assert.equal(dirname(made.dir), root)
 })
@@ -176,4 +176,15 @@ test('a wait ends with its connection', async t => {
   client.destroy()
   for (let i = 0; i < 50 && ended.length === 0; i++) await delay(10)
   assert.deepEqual(ended, [id])
+})
+
+test('a reply that could not be written whole is not left behind, and forgetting takes every reply away', async t => {
+  const { broker } = await session(t)
+  const id = 'a'.repeat(12)
+  // The patch cannot be written: a number is not data.
+  assert.throws(() => broker.publish(id, { summary: 'half a reply', patch: 7 }))
+  assert.deepEqual(readdirSync(join(broker.dir, 'results')), [])
+  broker.publish(id, { summary: 'whole', patch: Buffer.from('patch') })
+  broker.forget()
+  assert.deepEqual(readdirSync(join(broker.dir, 'results')), [])
 })

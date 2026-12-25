@@ -17,6 +17,11 @@ import { checkSettingName, isSettingName, parseSettingValue, settingDef, Setting
 import { writeProjectDefault } from '../session/settings-db.js'
 import { setGlobalDefault } from '../guard/user-config-write.js'
 import { PolicyFileError } from '../guard/policy-error.js'
+import { DelegateError } from '../delegate/ceiling.js'
+import { HELPER_ADAPTERS } from '../delegate/adapters.js'
+import { isHelperMain } from '../delegate/stored.js'
+import type { AgentName } from '../guard/agents.js'
+import { helpersView, listModels, saveHelpers } from './helpers.js'
 
 // Loopback only, a random token (exchanged once at login for a signed session cookie plus a derived header secret), exact Host/Origin checks and a nonce CSP: a confined session in open network mode shares the host network and can reach this port, and everything it recorded is untrusted text the page displays.
 // Apart from stopping a session through the same verified stop `vajra stop` uses and removing a finished
@@ -282,15 +287,18 @@ export function exportFilename(id: string, format: ExportFormat): string {
   return `vajra-session-${base}.${format === 'json' ? 'json' : 'md'}`
 }
 
-function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+// Larger for the one route that takes lists of models and paths: the longest ones the ceiling accepts, and the confirmation that names them again.
+const MAX_HELPERS_BODY = 4 * 1024 * 1024
+
+function readJson(req: IncomingMessage, max = MAX_BODY): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) return reject(new UiError(400, 'the request must be JSON'))
     let size = 0
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => {
       size += chunk.length
-      if (size > MAX_BODY) {
-        if (size - chunk.length <= MAX_BODY) reject(new UiError(400, 'the request is too large'))
+      if (size > max) {
+        if (size - chunk.length <= max) reject(new UiError(400, 'the request is too large'))
         return
       }
       chunks.push(chunk)
@@ -440,7 +448,7 @@ function pickDraft(value: unknown): Record<string, unknown> | null {
   }
 }
 
-const DELEGATION_WHAT = new Set(['agent', 'model', 'read', 'write', 'host', 'minutes', 'runs'])
+const DELEGATION_WHAT = new Set(['agent', 'model', 'read', 'write', 'host', 'minutes', 'runs', 'day-runs', 'day-minutes'])
 
 // The person approves what is shown here, so nothing is cut short: a request that cannot be shown whole is not offered at all.
 function pickDelegation(value: unknown): Record<string, unknown> | null {
@@ -479,6 +487,7 @@ function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
     problem: shownText(body.problem),
     overload: pickOverload(body.overload),
     delegation: pickDelegation(body.delegation),
+    helpersOn: body.helpersOn === true,
   }
 }
 
@@ -888,6 +897,35 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         return send(res, 200, listUiSessions())
       }
+      // Helpers for sessions yet to start. The project is the one a listed session ran in, never a path the page types, as for the other defaults.
+      if (url.pathname === '/api/helpers' || url.pathname === '/api/helpers/models') {
+        const projectOf = (id: unknown): string | null => {
+          if (id === null || id === undefined || id === '') return null
+          if (typeof id !== 'string') throw new UiError(400, '"session" must be a session id')
+          let project: unknown
+          try { project = findUiSession(id).meta.project } catch { throw new UiError(404, 'no session has that id') }
+          if (typeof project !== 'string' || project === '') throw new UiError(409, 'this session has no recorded project')
+          return project
+        }
+        try {
+          if (req.method === 'GET' && url.pathname === '/api/helpers') return send(res, 200, helpersView(projectOf(url.searchParams.get('session'))))
+          if (req.method === 'GET') {
+            const agent = url.searchParams.get('agent') ?? ''
+            if (!Object.hasOwn(HELPER_ADAPTERS, agent)) throw new UiError(400, 'that agent cannot be a helper')
+            return send(res, 200, { models: await listModels(agent as AgentName) })
+          }
+          if (req.method === 'POST' && url.pathname === '/api/helpers') {
+            const body = await readJson(req, MAX_HELPERS_BODY)
+            if (!isHelperMain(body.main)) throw new UiError(400, '"main" must be claude or opencode')
+            if (body.value === undefined) throw new UiError(400, '"value" must be the choices, or null to clear them')
+            const confirm = saveHelpers({ main: body.main, project: projectOf(body.session), value: body.value, confirm: body.confirm })
+            return send(res, 200, confirm === null ? { ok: true } : { ok: false, confirm: safe(confirm) })
+          }
+        } catch (error) {
+          if (error instanceof DelegateError || error instanceof PolicyFileError || error instanceof SettingsError) throw new UiError(400, error.message)
+          throw error
+        }
+      }
       if (req.method === 'GET' && url.pathname === '/api/system') {
         return send(res, 200, await collectSystemSnapshot())
       }
@@ -1156,6 +1194,11 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const forwarded = { id: requiredString(body, 'id', 64), digest: requiredString(body, 'digest', 64), allow: requiredBool(body, 'allow') }
           const answer = await callControl(pid, 'POST', '/api/delegation', forwarded)
           const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'helpers-off') {
+          await readJson(req)
+          const picked = pickPostAnswer(await callControl(pid, 'POST', '/api/helpers-off', {}))
           return send(res, picked.status, picked.body)
         }
         if (req.method === 'POST' && action === 'network/mode') {

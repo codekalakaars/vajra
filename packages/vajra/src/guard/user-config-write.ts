@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { PolicyFileError } from './policy-error.js'
 import { assertDirCreatable } from '../activity/log.js'
 import { normalizeUserAgent, parseUserConfig, userConfigPath, type UserConfig } from './user-config.js'
+import type { HelperMain } from '../delegate/stored.js'
 import { parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue } from '../settings/registry.js'
 
 // Reading and writing the user configuration file: atomic (a private temp file renamed over the target), refused through a
@@ -176,3 +177,14 @@ export function setGlobalDefault(name: SettingName, rawValue: unknown, path: str
   writeCandidate(path, top)
 }
 
+
+// The helpers one main agent may use in every project, as the dashboard saves them; null forgets the choice. The whole file is checked by the loader first, so a value a session would refuse is never written.
+export function setGlobalHelpers(main: HelperMain, value: Record<string, unknown> | null, path: string = userConfigPath(process.env)): void {
+  const top: Record<string, unknown> = readExistingRaw(path) ?? { version: 1 }
+  if (top.version === undefined) top.version = 1
+  if (value === null) delete sectionOf(top, main).helpers
+  else sectionOf(top, main).helpers = value
+  prune(top)
+  parseCandidate(top, path)
+  writeCandidate(path, top)
+}

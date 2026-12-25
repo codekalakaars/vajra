@@ -59,6 +59,12 @@ export function sharesSettings(settings: HelperSettings): boolean {
   return settings.files.length > 0 || settings.directories.length > 0 || settings.existingFile !== undefined
 }
 
+// Whether a helper of this kind gets nothing of the user's own folder but a copy of the login, so that it can also help an agent of the same kind.
+export function helpsItsOwnKind(name: AgentName): boolean {
+  const settings = AGENTS.find(agent => agent.name === name)?.helperSettings?.({ home: '/', env: {} })
+  return settings !== undefined && !sharesSettings(settings)
+}
+
 export interface AgentEnv {
   home: string
   env: Readonly<Record<string, string | undefined>>

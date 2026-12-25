@@ -357,6 +357,9 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
     lines.push(`limits.maxDisk: ${formatSize(defaultDiskCapAt(defaultPath))} (source: built-in)`)
   }
   lines.push(`limits.maxProcesses: ${limits?.maxProcesses ?? 'none'} (source: ${from(limitsSources?.maxProcesses)})`)
+  const helpers = effective?.helpers
+  const allowed = helpers?.ceiling === null || helpers === undefined ? null : [...helpers.ceiling.helpers].map(([name, models]) => `${name} (${models.join(', ')})`)
+  lines.push(`helpers: ${allowed === null ? 'off' : allowed.join(', ')} (source: ${helpers === undefined ? 'built-in' : `agents.${agent}`}); chosen in the dashboard, where a project can have its own`)
   return lines
 }
 
