@@ -5,6 +5,7 @@
 import { CONTROL_RENDER_JS } from '../panel/control-render.js'
 import { NETWORK_PRESETS } from '../guard/network-policy.js'
 import { systemCss, systemHtml, systemScript } from './system.js'
+import { helpersCss, helpersHtml, helpersScript } from './helpers-page.js'
 import { SIDEBAR_CSS, SIDEBAR_HTML, SIDEBAR_JS } from './sidebar.js'
 
 export function renderUiPage(nonce: string): string {
@@ -32,6 +33,7 @@ export function renderUiPage(nonce: string): string {
   #dashboard-stopped .copy-row { display: flex; gap: 8px; align-items: center; }
   #dashboard-stopped code { font: 13px ui-monospace, monospace; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; user-select: all; }
 ${systemCss}
+${helpersCss}
   #layout { display: flex; align-items: stretch; min-height: calc(100vh - 46px); }
   /* The controls name themselves; the labels stay for screen readers. */
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -294,7 +296,7 @@ ${systemCss}
 ${SIDEBAR_CSS}
 </style></head>
 <body>
-<header><h1>Vajra</h1><span id="status" class="status-pill" hidden></span><div id="header-right">${systemHtml}<span id="dashboard-stop-box"></span></div></header>
+<header><h1>Vajra</h1><span id="status" class="status-pill" hidden></span><div id="header-right">${helpersHtml}${systemHtml}<span id="dashboard-stop-box"></span></div></header>
 <div id="banner" hidden><span id="banner-text"></span></div>
 <div id="layout">
   ${SIDEBAR_HTML}
@@ -628,6 +630,7 @@ ${CONTROL_RENDER_JS}
   }
   function line(into, text, cls) { return into.appendChild(el('div', cls || '', text)); }
 ${systemScript}
+${helpersScript}
 
   // Everything control-shaped for the selected session starts again when the selection changes: the
   // expanded folders, the half-typed host and any edit still in flight belong to the session they were
@@ -2557,6 +2560,23 @@ ${SIDEBAR_JS}
       return;
     }
     if (!controlSettings) { line(into, 'Loading settings\\u2026', 'muted'); return; }
+    if (controlStatus && controlStatus.helpersOn) {
+      var helpersLine = el('div', 'rowline');
+      helpersLine.appendChild(el('span', '', 'This session can hand tasks to helpers.'));
+      var helpersOff = el('button', 'secondary', 'Turn off helpers now');
+      helpersOff.type = 'button';
+      helpersOff.title = 'Stops a running helper and refuses new ones until this session ends. What you chose for other sessions stays.';
+      helpersOff.onclick = function () {
+        helpersOff.disabled = true;
+        api('/api/sessions/' + encodeURIComponent(forId) + '/control/helpers-off', {}).then(function () {
+          if (forId !== selectedId) return;
+          show('Helpers are off for the rest of this session.', false);
+          pollDetail();
+        }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+      };
+      helpersLine.appendChild(helpersOff);
+      into.appendChild(helpersLine);
+    }
     var scopes = el('div', 'scope');
     scopes.setAttribute('role', 'group');
     scopes.setAttribute('aria-label', 'Where a change is saved');

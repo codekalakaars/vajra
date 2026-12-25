@@ -1,5 +1,6 @@
 import { basename } from 'node:path'
 import { safe } from '../activity/sanitize.js'
+import { isModelName } from './ceiling.js'
 import type { AgentName } from '../guard/agents.js'
 
 // The only code that knows one agent's own command line and output. The official program is run as it is.
@@ -17,6 +18,11 @@ export interface HelperAdapter {
   // The task is only ever a file's content, never an argument: arguments can be read by other users of the machine, and taken for options.
   command: (model: string, taskFile: string) => string[]
   reply: (stdout: string) => AgentReply
+  // Variables that keep the agent from handing its task on to agents of its own, which could use a model nobody allowed. This is the agent's own switch, so it does not stop a command that calls the agent again.
+  env?: (own: NodeJS.ProcessEnv) => Record<string, string>
+  // The agent's own command that prints the models it can use, and the names in what it prints.
+  listModels: readonly string[]
+  models: (stdout: string) => string[]
 }
 
 function field(value: unknown, name: string): unknown {
@@ -30,7 +36,27 @@ function cut(text: string, bytes: number): string {
 }
 
 // Checked against OpenCode 2.6.6: one JSON object a line; the reply is in "text" parts, and a failure is an "error" with a type and a message. The error's response body holds account details, so only those two are ever taken.
+const NO_SUBAGENTS = { permissions: [{ action: 'subagent', resource: '*', effect: 'deny' }], experimental: { subagent_depth: 0 } }
+
 const opencode: HelperAdapter = {
+  // OpenCode reads this last, after the project's own settings (checked with 2.6.7), so nothing in the copy turns it on again.
+  env: own => {
+    let settings: Record<string, unknown> = {}
+    try {
+      const value: unknown = JSON.parse(own.OPENCODE_CONFIG_CONTENT ?? '{}')
+      if (typeof value === 'object' && value !== null && !Array.isArray(value)) settings = value as Record<string, unknown>
+    } catch { /* the user's own is not plain JSON, and cannot be added to */ }
+    const { permissions, experimental } = settings
+    return {
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({
+        ...settings,
+        permissions: [...(Array.isArray(permissions) ? permissions : []), ...NO_SUBAGENTS.permissions],
+        experimental: { ...(typeof experimental === 'object' && experimental !== null ? experimental : {}), ...NO_SUBAGENTS.experimental },
+      }),
+    }
+  },
+  listModels: ['opencode', 'models'],
+  models: stdout => stdout.split('\n').map(line => line.trim()).filter(line => line.includes('/') && isModelName(line)),
   command: (model, taskFile) => ['opencode', 'run', '--auto', '--format', 'json', '--model', model, '--file', taskFile, 'Do the attached task'],
   reply: stdout => {
     let text: string | null = null
@@ -55,8 +81,17 @@ const opencode: HelperAdapter = {
 
 // Codex builds its own sandbox from namespaces, which Vajra refuses, so with it on every command fails. Vajra's session is what confines the helper.
 const codex: HelperAdapter = {
+  listModels: ['codex', 'debug', 'models'],
+  models: stdout => {
+    let catalog: unknown
+    try { catalog = field(JSON.parse(stdout), 'models') } catch { return [] }
+    if (!Array.isArray(catalog)) return []
+    return catalog.filter(entry => field(entry, 'visibility') !== 'hide').map(entry => field(entry, 'slug')).filter(isModelName)
+  },
   command: (model, taskFile) => [
     'codex', 'exec', '--json', '--sandbox', 'danger-full-access', '--model', model,
+    // Or it could hand the task on to a model nobody allowed. The second is needed because it overrides the first (0.180.0).
+    '--no-subagents', '--disable', 'multi_agent_v2',
     `Read and complete the task in ${basename(taskFile)}.`,
   ],
   reply: stdout => {

@@ -1,0 +1,187 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { controlCall } from './support/control-socket.mjs'
+import { ptyAvailable, spawnPty } from './support/pty.mjs'
+
+// Helpers saved in the dashboard, in whole sessions with stand-ins for the agents.
+
+const dist = join(import.meta.dirname, '..', 'dist')
+const cli = join(dist, 'cli', 'index.js')
+const load = path => import(pathToFileURL(join(dist, path)).href)
+const { controlSocketPath } = await load('session/control.js')
+const { HELPER_ADAPTERS } = await load('delegate/adapters.js')
+const { probeBubblewrap } = await load('view/launch.js')
+const { usedToday } = await load('delegate/usage.js')
+const { writeProjectHelpers } = await load('session/settings-db.js')
+const view = probeBubblewrap()
+const noPty = ptyAvailable()
+const options = { skip: !view.works ? `bubblewrap cannot build the view here: ${view.detail}` : noPty, timeout: 90_000 }
+
+const put = (root, path, data, mode = 0o600) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), data); chmodSync(join(root, path), mode) }
+const saved = (over = {}) => ({ enabled: true, helpers: { opencode: ['free/model'] }, read: ['./'], write: ['./'], hide: [], hosts: [], maxMinutes: 1, maxRuns: 3, ...over })
+const request = { task: 'add a line', agent: 'opencode', model: 'free/model', read: ['src/'], write: ['src/'], minutes: 1 }
+const ask = (what = request) => `printf '%s' '${JSON.stringify(what)}' > "$TMPDIR/r.json"
+id=$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1)
+vajra-delegate wait "$id"; echo "wait $?"`
+const said = text => `printf '%s\\n' '{"type":"text","part":{"text":"${text}"}}'`
+const addsLine = `echo two >> src/a.txt\n${said('added it')}`
+const looksForHelpers = `command -v vajra-delegate; echo "command $?"; ls /tmp/vajra-delegate; echo "socket $?"`
+
+function fixture(t, claude, opencode = addsLine, helpers = { claude: saved() }) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-saved-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const project = join(root, 'project')
+  const home = join(root, 'home')
+  for (const dir of ['project', 'tmp', 'home/.claude', 'home/.local/share/opencode', 'home/.config/opencode']) mkdirSync(join(root, dir), { recursive: true })
+  for (const [name, script] of [['claude', claude], ['opencode', opencode]]) put(root, `bin/${name}`, `#!/bin/sh\n${script}\n`, 0o755)
+  put(project, 'src/a.txt', 'one\n')
+  const configure = agents => {
+    put(home, '.config/vajra/config.json', JSON.stringify({ version: 1, agents }))
+    chmodSync(join(home, '.config/vajra'), 0o700)
+  }
+  configure(Object.fromEntries(Object.entries(helpers).map(([main, value]) => [main, { helpers: value }])))
+  const git = (...args) => execFileSync('git', args, { cwd: project, env: { PATH: process.env.PATH, HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }, stdio: ['ignore', 'pipe', 'pipe'] }).toString()
+  git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'one')
+  const env = { ...process.env, HOME: home, TMPDIR: join(root, 'tmp'), SHELL: '/bin/bash', PATH: `${join(root, 'bin')}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: '/dev/null', VAJRA_DASHBOARD: '0' }
+  for (const key of ['XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'VAJRA_GUARD', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT']) delete env[key]
+  const terminal = args => {
+    const pty = spawnPty({ argv: [process.execPath, cli, ...args], cwd: project, env, cols: 400 })
+    t.after(() => pty.kill())
+    return pty
+  }
+  const atTerminal = async args => {
+    const pty = terminal(args)
+    const { code } = await pty.waitExit(60_000)
+    return { code, out: pty.output().replaceAll('\r\n', '\n') }
+  }
+  const piped = args => new Promise(resolve => {
+    const child = spawn(process.execPath, [cli, ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    child.stdout.on('data', chunk => { out += chunk }); child.stderr.on('data', chunk => { out += chunk })
+    child.on('close', code => resolve({ code, out }))
+  })
+  return { root, project, home, git, env, configure, terminal, atTerminal, piped, activity: join(home, '.local/state/vajra/activity') }
+}
+
+const noHelpers = ({ out }) => {
+  assert.match(out, /^command [1-9]/m, out)
+  assert.match(out, /^socket [1-9]/m, out)
+}
+
+test('plain `vajra claude` at a terminal uses the saved helpers, and the run is counted', options, async t => {
+  const f = fixture(t, ask())
+  const { code, out } = await f.atTerminal(['claude'])
+  assert.equal(code, 0, out)
+  assert.match(out, /helpers: opencode \(free\/model\); at most 3 runs of 1 minutes/)
+  assert.match(out, /chosen in the dashboard for every project/)
+  assert.match(out, /ok: the helper finished and changed 1 file/)
+  assert.equal(readFileSync(join(f.project, 'src/a.txt'), 'utf-8'), 'one\n', 'nothing reached the project')
+  f.git('apply', /git apply '([^']+)'/.exec(out)[1])
+  assert.equal(readFileSync(join(f.project, 'src/a.txt'), 'utf-8'), 'one\ntwo\n')
+  assert.deepEqual(usedToday(f.activity), { runs: 1, minutes: 1 })
+})
+
+test('saved helpers apply nowhere else: a script, a headless run, `vajra run`, a shell or a --policy session', options, async t => {
+  const f = fixture(t, looksForHelpers)
+  put(f.root, 'policy.json', JSON.stringify({ version: 1 }))
+  noHelpers(await f.piped(['claude']))
+  noHelpers(await f.atTerminal(['--headless', 'claude']))
+  noHelpers(await f.atTerminal(['run', '--agent', 'claude', '--', 'claude']))
+  noHelpers(await f.atTerminal(['--policy', join(f.root, 'policy.json'), 'claude']))
+})
+
+test('a helper never gets helpers of its own', options, async t => {
+  const f = fixture(t, ask(), `{ command -v vajra-delegate; echo "command $?"; ls /tmp/vajra-delegate; echo "socket $?"; } > src/seen.txt 2>&1\n${said('looked')}`, { claude: saved(), opencode: saved({ helpers: { codex: ['m'] } }) })
+  const { out } = await f.atTerminal(['claude'])
+  f.git('apply', /git apply '([^']+)'/.exec(out)?.[1] ?? out)
+  noHelpers({ out: readFileSync(join(f.project, 'src/seen.txt'), 'utf-8') })
+})
+
+test('a project can turn helpers off, or on by itself', options, async t => {
+  const f = fixture(t, looksForHelpers)
+  writeProjectHelpers(f.activity, f.project, 'claude', { enabled: false })
+  noHelpers(await f.atTerminal(['claude']))
+  f.configure({})
+  writeProjectHelpers(f.activity, f.project, 'claude', saved())
+  const { out } = await f.atTerminal(['claude'])
+  assert.match(out, /^command 0$/m, out)
+  assert.match(out, /chosen in the dashboard for this project/)
+})
+
+test('a helper cannot be given what the session itself may not read', options, async t => {
+  const denied = { ...request, read: ['src/private/'], write: [] }
+  const f = fixture(t, `printf '%s' '${JSON.stringify(denied)}' | vajra-delegate start -; echo "denied $?"\n${ask()}`, `ls -A src > src/listing.txt\n${said('listed')}`)
+  put(f.project, 'src/private/plan.txt', 'private\n'); f.git('add', '-A'); f.git('commit', '-qm', 'two')
+  const { out } = await f.atTerminal(['--deny-read', 'src/private/', 'claude'])
+  assert.match(out, /hidden from helpers/)
+  assert.match(out, /^denied 1$/m)
+  f.git('apply', /git apply '([^']+)'/.exec(out)?.[1] ?? out)
+  assert.equal(readFileSync(join(f.project, 'src/listing.txt'), 'utf-8'), 'a.txt\nlisting.txt\n')
+})
+
+test('`vajra opencode` can have helpers too, but never another OpenCode', options, async t => {
+  const f = fixture(t, '', `vajra-delegate ceiling; printf '%s' '${JSON.stringify(request)}' | vajra-delegate start -; echo "start $?"`, { opencode: saved({ helpers: { codex: ['small'] } }) })
+  const { code, out } = await f.atTerminal(['opencode'])
+  assert.equal(code, 0, out)
+  assert.match(out, /"codex":/)
+  assert.match(out, /opencode cannot be a helper in this session/)
+  assert.match(out, /^start 1$/m)
+  f.configure({ opencode: { helpers: saved() } })
+  const refused = await f.atTerminal(['opencode'])
+  assert.equal(refused.code, 125, refused.out)
+  assert.match(refused.out, /opencode cannot help opencode/)
+})
+
+test('turning helpers off stops the running one at once, and a restart does not bring them back', options, async t => {
+  const f = fixture(t, `if [ -e "$HOME/.claude/again" ]; then ${looksForHelpers}; exit 0; fi
+printf '%s' '${JSON.stringify(request)}' | vajra-delegate start - > "$TMPDIR/id"
+vajra-delegate wait "$(cut -d: -f1 "$TMPDIR/id")"; echo "wait $?"; touch "$HOME/.claude/again"
+vajra-delegate ceiling; echo "ceiling $?"; sleep 60`, 'echo up > "$HOME/.local/share/opencode/up"; sleep 60')
+  const pty = f.terminal(['claude'])
+  await pty.waitFor(() => existsSync(join(f.home, '.local/share/opencode/up')), 'the helper to start')
+  const { listSessions } = await load('activity/log.js')
+  const row = listSessions(f.activity).find(session => session.meta.agent === 'claude')
+  const socket = controlSocketPath(row.meta.pid, f.env)
+  assert.equal((await (await controlCall(socket, '/api/status')).json()).helpersOn, true)
+  assert.equal((await controlCall(socket, '/api/helpers-off', { method: 'POST', body: {} })).status, 200)
+  await pty.waitFor(() => /ceiling 1/.test(pty.output()), 'the agent to be told')
+  assert.match(pty.output(), /stopped: the helper was stopped/)
+  assert.equal((await (await controlCall(socket, '/api/status')).json()).helpersOn, false)
+  assert.equal((await controlCall(socket, '/api/helpers-off', { method: 'POST', body: {} })).status, 409)
+  const before = pty.mark()
+  process.kill(row.meta.pid, 'SIGUSR2')
+  await pty.waitExit(60_000)
+  noHelpers({ out: pty.textSince(before).replaceAll('\r\n', '\n') })
+})
+
+test('a daily limit that is used up makes the next request wait for the developer', options, async t => {
+  const f = fixture(t, `${ask()}\nvajra-delegate start "$TMPDIR/r.json"; vajra-delegate stop "$(vajra-delegate start "$TMPDIR/r.json" | cut -d: -f1)"`, addsLine, { claude: saved({ maxRunsPerDay: 1 }) })
+  const { out } = await f.atTerminal(['claude'])
+  assert.match(out, /and 1 runs a day/)
+  assert.match(out, /waiting for approval|waiting/)
+  assert.deepEqual(usedToday(f.activity), { runs: 1, minutes: 1 })
+})
+
+test('a project without a commit gets no helpers, and still runs', options, async t => {
+  const f = fixture(t, looksForHelpers)
+  rmSync(join(f.project, '.git'), { recursive: true }); f.git('init', '-q')
+  const result = await f.atTerminal(['claude'])
+  noHelpers(result)
+  assert.match(result.out, /helpers are off in this session: .*at least one Git commit/)
+})
+
+test('an OpenCode helper cannot hand its task on, whatever the user or the project set', () => {
+  const settings = own => JSON.parse(HELPER_ADAPTERS.opencode.env(own === undefined ? {} : { OPENCODE_CONFIG_CONTENT: own }).OPENCODE_CONFIG_CONTENT)
+  const allow = { action: 'subagent', resource: '*', effect: 'allow' }
+  for (const own of [undefined, '{ // not JSON', '[]', JSON.stringify({ theme: 'x', permissions: [allow], experimental: { subagent_depth: 4, other: 1 } })]) {
+    const made = settings(own)
+    assert.deepEqual(made.permissions.at(-1), { ...allow, effect: 'deny' })
+    assert.equal(made.experimental.subagent_depth, 0)
+  }
+  assert.equal(settings(JSON.stringify({ theme: 'x' })).theme, 'x')
+})

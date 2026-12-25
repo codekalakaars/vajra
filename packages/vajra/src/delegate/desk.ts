@@ -219,7 +219,7 @@ export function createDesk(options: DeskOptions): Desk {
     ceiling: () => ceiling,
     setCeiling,
     revoke: () => {
-      if (closed || ceiling === null) return
+      if (closed || revoked) return
       options.note('delegation: helpers were turned off by the developer')
       revoked = true
       setCeiling(null)

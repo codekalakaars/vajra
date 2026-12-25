@@ -1,7 +1,7 @@
 import { describeValue } from '../guard/policy-error.js'
 import type { AgentName } from '../guard/agents.js'
 import { HELPER_ADAPTERS } from './adapters.js'
-import { DelegateError, covers, parseCeiling, type Ceiling } from './ceiling.js'
+import { DelegateError, covers, isHidden, parseCeiling, type Ceiling } from './ceiling.js'
 import type { ConfigView } from './shown.js'
 
 // What the developer allows helpers in every session of one main agent, chosen in the dashboard and kept in the user configuration (agents.<main>.helpers) or for one project in vajra.db.
@@ -54,12 +54,12 @@ export function widening(before: Ceiling | null, after: Ceiling | null): string[
   }
   more('helpers may read', after.read, before?.read ?? [])
   more('helpers may propose changes to', after.write, before?.write ?? [])
-  const shown = (before?.hide ?? []).filter(entry => !after.hide.some(hidden => entry === hidden || (hidden.endsWith('/') && covers(hidden, entry))))
+  const shown = (before?.hide ?? []).filter(entry => !isHidden(after.hide, entry))
   if (shown.length > 0) out.push(`no longer hidden: ${shown.join(', ')}`)
   const hosts = after.hosts.filter(host => !(before?.hosts ?? []).includes(host))
   if (hosts.length > 0) out.push(`helpers may reach ${hosts.join(', ')}`)
   const limit = (what: string, now: number | undefined, had: number | undefined): void => {
-    if (before === null || now === had || (now !== undefined && (had === undefined || now < had))) return
+    if (before !== null && (now === had || (now !== undefined && (had === undefined || now < had)))) return
     out.push(now === undefined ? `no limit on ${what}` : `up to ${now} ${what}`)
   }
   limit('minutes for each run', after.maxMinutes, before?.maxMinutes)

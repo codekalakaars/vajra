@@ -163,8 +163,12 @@ function agentName(value: unknown, label: string): AgentName {
 }
 
 // The model reaches a command line, so it can never look like an option.
+export function isModelName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 200 && /^[A-Za-z0-9][A-Za-z0-9._/:@#-]*$/.test(value)
+}
+
 function model(value: unknown, label: string): string {
-  if (typeof value !== 'string' || value.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9._/:@#-]*$/.test(value)) throw new DelegateError(`${label}: ${describeValue(value)} is not a model name`)
+  if (!isModelName(value)) throw new DelegateError(`${label}: ${describeValue(value)} is not a model name`)
   return value
 }
 
