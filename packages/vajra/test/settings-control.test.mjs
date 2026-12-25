@@ -119,14 +119,15 @@ test('a choice that loosens confinement needs its own confirmation sentence, exa
 
 test('a setting that can change live is applied live only when something registered to take it, and the answer says so', async t => {
   const { call, state, rows } = await panel(t)
-  const first = await (await call('/api/settings', { name: 'clipboardImages', value: false })).json()
+  const on = { name: 'clipboardImages', value: true, confirm: settingDef('clipboardImages').loosens(true) }
+  const first = await (await call('/api/settings', on)).json()
   assert.equal(first.live, false, 'declared live but nothing registered to take it: it waits for the restart')
   assert.equal((await rows()).clipboardImages.pendingRestart, true)
-  const unregistered = await (await call('/api/settings', { name: 'clipboardImages', value: true })).json()
+  const unregistered = await (await call('/api/settings', { name: 'clipboardImages', value: false })).json()
   assert.equal(unregistered.live, false)
   const taken = []
   state.onLive('clipboardImages', value => { taken.push(value); return true })
-  const second = await (await call('/api/settings', { name: 'clipboardImages', value: true })).json()
+  const second = await (await call('/api/settings', on)).json()
   assert.equal(second.live, true)
   assert.deepEqual(taken, [true])
 })

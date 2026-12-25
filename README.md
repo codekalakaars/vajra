@@ -153,8 +153,9 @@ Read this before trusting Vajra with an agent you do not trust:
 - **A command rule with words stops mistakes, not a determined agent.** The
   full path, another tool or a few lines of code get round `npm publish`. Keep
   the registry off the allowlist if publishing must be impossible.
-- **An image you copy can be read by the agent** while you are at the keyboard,
-  unless you start with `--no-clipboard-images`. Clipboard text is never read.
+- **An image you copy can be read by the agent** in a session started with
+  `--clipboard-images` (off by default), even while you are away. Clipboard text
+  is never read.
 - **A helper's reading can come back to the main agent** (experimental, off until
   you allow helpers), including the helper's own login and, for OpenCode, its
   saved conversations.

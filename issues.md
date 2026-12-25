@@ -77,7 +77,7 @@ in and active. WSL1 has neither Landlock nor namespaces and must be refused.
 
 Per-session settings are scattered or only reachable from flags. There is no one
 place in the dashboard to see and toggle them, and no way to set defaults that
-new sessions pick up. The clipboard image setting (default on, with an opt-out)
+new sessions pick up. The clipboard image setting (`--clipboard-images`)
 is the first one that needs a home, and more will follow.
 
 **Wanted**

@@ -840,8 +840,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   const shims = mkdtempSync(join(outerTmpdir(), 'vajra-shims-'))
   chmodSync(shims, 0o700)
-  // The run's clipboard broker is made on first use in runSession, so the images it saved last through a restart. Whether this launch's shell gets it is the setting's decision (--no-clipboard-images is its flag; a default or the Settings tab can turn it off too), and a headless run never does.
-  const clipboardOn = options.clipboardBroker !== undefined && resolution.settings.clipboardImages.value !== false && options.headless !== true
+  // The run's clipboard broker is made on first use in runSession, so the images it saved last through a restart. Whether this launch's shell gets it is the setting's decision (off unless --clipboard-images, a default or the Settings tab turns it on), and a headless run never does.
+  const clipboardOn = options.clipboardBroker !== undefined && resolution.settings.clipboardImages.value === true && options.headless !== true
   const broker: Broker | null = clipboardOn && options.clipboardBroker !== undefined ? options.clipboardBroker() : null
   broker?.setServing(true)
   const isolatedHome = isolatedProfiles.length !== 0

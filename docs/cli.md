@@ -138,7 +138,8 @@ after `run` takes the value after `run`.
 | Option | Effect |
 |--------|--------|
 | `--delegate <file>` | Experimental: let Claude or OpenCode hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
-| `--no-clipboard-images` | Do not let this session receive an image you copy (on by default) |
+| `--clipboard-images` | Let this session receive an image you copy ([off by default](#pasting-an-image)) |
+| `--no-clipboard-images` | Do not let it, whatever your defaults say |
 
 ### Option details
 
@@ -707,7 +708,19 @@ A session can be an id, a name, a unique prefix, or `last`.
 ## Pasting an image
 
 Vajra does not give the shell your display, so an agent cannot read your
-clipboard itself. Instead each interactive session runs a small private broker:
+clipboard itself. Pasting an image is off unless you turn it on, for one run or
+for every new session:
+
+```bash
+vajra --clipboard-images claude
+vajra settings set clipboardImages on --global
+```
+
+**While it is on, the agent can read any image you copy**, even while you are away
+from the keyboard. Leave it off when you copy pictures the agent must not see.
+Text is never read.
+
+With it on, the session runs a small private broker:
 
 - A shell command asking for the clipboard's image (`xclip -selection clipboard
   -t image/png -o`, or `wl-paste --type image/png`) is answered by Vajra, which
@@ -719,25 +732,24 @@ clipboard itself. Instead each interactive session runs a small private broker:
 - Only a PNG or JPEG is ever read, up to 20 MiB, and only after its type is listed
   first. Text on the clipboard is never requested, so a copied password is not
   touched. The data is checked as an image before it is handed over.
-- A request is served only while you are at the keyboard: the broker looks at the
-  access time of the terminal the session runs in, which the kernel updates when
-  input is read, and refuses if there has been none for about ten seconds (or
-  there is no terminal). A real paste always passes, because the keystroke
-  itself refreshes it. This keeps an agent that runs while you are away from
-  collecting images you copy later. It counts any input to the terminal, not
-  only your typing, and it narrows the exposure without removing it.
+- A request is refused if the terminal has had no input for about ten seconds, or
+  there is no terminal. The broker looks at the access time of the terminal the
+  session runs in, which the kernel updates when input is read. A real paste
+  always passes, because the keystroke itself refreshes it. **This is not proof
+  that you are there:** a terminal answers some questions a program asks it, and
+  that answer counts as input. It stops an agent that asks by accident, not one
+  that means to.
 - One real read answers every request made within two seconds.
 - The broker and its folder last for the whole run, so a restart keeps the images
   saved before it, and a path the agent was given still works.
 - Each image the session is given is noted in `vajra activity show`, and
   `vajra session permissions` shows whether the setting was on.
 - The folder is private to the session and removed when the run ends, not at a restart.
-- `--no-clipboard-images` turns it off for a run. A headless run never has it.
+- `--no-clipboard-images` keeps it off for a run when your default is on. A
+  headless run never has it.
 
 You need `xclip` (X11) or `wl-clipboard` (Wayland) installed on the host; with
-neither, the paste says which to install. An agent running in a session where
-this is on can read an image you have copied whenever it asks, so use
-`--no-clipboard-images` when something sensitive may be on your clipboard.
+neither, the paste says which to install.
 
 ## Handing a task to a helper
 

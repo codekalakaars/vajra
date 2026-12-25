@@ -148,7 +148,7 @@ test('the session\'s settings are checked again on the way in, survive for the r
 
 test('the Settings answer says what is pending a restart, skips settings nothing acts on, and gives each choice its confirmation', () => {
   const applied = resolveSettings({})
-  const next = resolveSettings({ session: { network: 'open', clipboardImages: false } })
+  const next = resolveSettings({ session: { network: 'open', clipboardImages: true } })
   const view = settingsView(next, applied, name => name === 'network' || name === 'clipboardImages')
   const row = name => view.settings.find(entry => entry.name === name)
   assert.equal(view.pendingRestart, true)
@@ -160,6 +160,8 @@ test('the Settings answer says what is pending a restart, skips settings nothing
   assert.equal(row('network').choices.find(choice => choice.value === 'restricted').confirm, null)
   assert.equal(row('git').choices.find(choice => choice.value === 'commit').notDefault !== null, true)
   assert.equal(row('clipboardImages').wired, true)
+  assert.match(row('clipboardImages').choices.find(choice => choice.value === true).confirm, /read any image you copy, even while you are away/)
+  assert.equal(row('clipboardImages').choices.find(choice => choice.value === false).confirm, null)
   assert.equal(row('clipboardImages').pendingRestart, true, 'the broker is made as the launch is built, so a change waits for the restart')
   assert.equal(settingsView(applied, applied, () => false).pendingRestart, false)
   // A setting nothing acts on yet is stored and shown, and never asks for a restart.

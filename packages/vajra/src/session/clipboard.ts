@@ -19,7 +19,7 @@ const READ_TIMEOUT_MS = 3000
 // One real read of the clipboard answers every request made within this window, so a paste that asks "what types?" and then "give me the image" reads it once, and an agent asking in a loop cannot hammer the clipboard owner.
 const CACHE_MS = 2000
 const KEEP_IMAGES = 20
-// A request is served only if the developer's terminal has had input this recently. A paste always has: the keystroke itself refreshes the terminal's access time, which the kernel updates at most once every eight seconds, so a real paste never looks older than that and the limit leaves a margin above it.
+// A request is served only if the developer's terminal has had input this recently. A paste always has: the keystroke itself refreshes the terminal's access time, which the kernel updates at most once every eight seconds, so a real paste never looks older than that and the limit leaves a margin above it. It is no proof of a person: a program can ask the terminal a question and the terminal's answer refreshes the same time. That is why images are off unless asked for.
 export const TYPING_WINDOW_MS = 10_000
 
 // How long ago the terminal this process runs in last had input, from the access time of its device (the kernel updates it when input is read, not when output is written), or null when there is no terminal to ask, in which case nothing can be shown to be at the keyboard.

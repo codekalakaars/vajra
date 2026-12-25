@@ -41,6 +41,13 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   records and control sockets. The same went for a link in such a folder, and for a
   `PATH` entry right beside the default folders, such as `~/.local/state/bin`. Vajra
   now refuses to start there and says why.
+- **Pasting an image is now off by default.** The check that you were at the
+  keyboard could be met by the agent itself, because a terminal's automatic answer
+  to a program counts as input. In 0.0.2 an agent could therefore read an image you
+  had copied while you were away. Turn it on with `--clipboard-images` for one run,
+  or `vajra settings set clipboardImages on --global`; while it is on, the agent can
+  read any image you copy. In 0.0.2, use `--no-clipboard-images`. Text was never
+  read.
 - **Programs Vajra starts itself are not taken from an agent's folders.** If your
   `PATH` names a folder an agent can write, such as a project's
   `node_modules/.bin`, a program one session left there under the name `git` or
