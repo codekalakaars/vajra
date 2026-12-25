@@ -66,8 +66,9 @@ using `Authorization: Bearer <token>`.
 
 **On the left**, at the top, a compact segmented **Sessions** / **Commands**
 control chooses which kind of session the list shows, grouped **Running**
-then **Earlier** (100 at most). The header shows just **Vajra** and one quiet
-**N running** pill for every running session; the segmented control carries
+then **Earlier** (100 at most). The header shows **Vajra**, one quiet **N
+running** pill for every running session, and on the right the **Helpers**
+button, the machine chip and **Stop dashboard**; the segmented control carries
 only plain counts. **Sessions** is the default: sessions whose record names an
 agent (`claude`, `opencode` or `codex`), including a headless
 `vajra run -- claude`, and plain interactive `vajra` shells (no command). A
@@ -114,7 +115,7 @@ blocked — Review in Files` or `2 hosts refused — Review in Network`.
 | **Files** | **File permissions** first (see below), then a **Git: read only · change in Settings** line, then **Changed files** (files created, modified and deleted, with project-relative paths, and traced file operations; the system zone is folded under **System files**), then **Blocked attempts** — the attempts the policy denied, with project-relative paths, a short hint, its `vajra why` command in a copyable chip, and **Stage allow** on an attempt a rights change could allow (see below). A session started without `--trace` or `--trace-reads` records no file operations and says so: denied attempts and their **N denied** badges need one of those flags. |
 | **Network** | One status line (**Restricted — the agent can reach N hosts**, or **Open — the agent shares your network**), then the host list grouped by preset with friendly names (hosts you allowed yourself are marked **added by you**), an **Add a host** row, and **Blocked hosts** with **Allow** and a folded per-project command. A **Waiting for restart** box lists the difference only when the running shell and pending rules differ. **All traffic** starts collapsed. A **Change in Settings** link opens the Settings tab for the network mode. |
 | **Activity** | One tab with a **Timeline** / **By program** switch. **Timeline** lists files changed and timed rows newest first, grouped by day and minute; times show as a clock time with the relative time in the title, and search filters the text. Toggle chips **Commands**, **Network**, **Files** and **Notes** turn row kinds on or off (pressed is filled, unpressed outlined); notes and the shell's own startup line are off by default, with a **Shell startup** chip to show the startup line. **By program** groups commands by program with count and last-run time, without process ids, and expands to the exact command lines; it filters by program or line. |
-| **Settings** | The session's settings, each laid out as a label and value control, one short description line, and a muted **from: built-in / global default / project default / typed for this run / this session** tag, with longer explanations under **More**; recording is shown as **Off**, **Commands**, **Commands + file changes** or **Everything incl. reads** while storing the same values. A compact **This session / Project default / Global default** switch picks where a change is saved (see below). Only for a running session the dashboard can reach. |
+| **Settings** | The session's settings, each laid out as a label and value control, one short description line, and a muted **from: built-in / global default / project default / typed for this run / this session** tag, with longer explanations under **More**; recording is shown as **Off**, **Commands**, **Commands + file changes** or **Everything incl. reads** while storing the same values. A compact **This session / Project default / Global default** switch picks where a change is saved (see below). When the session can hand tasks to helpers, **Turn off helpers now** sits above the settings. Only for a running session the dashboard can reach. |
 
 The page refreshes every 2 seconds and keeps your selection, your filters and
 your Sessions/Commands choice. If it loses the server it says so and retries by
@@ -173,6 +174,7 @@ paths, processes, command lines, environment or mount table.
 | **Apply and restart shell** | Shown when a change already in this session's pending rules needs a restart, with the reasons and the restart preview (what resumes, what ends). **Apply the network change now** is shown instead when only a live host change is pending. Neither is offered while file or Git changes are merely staged. |
 | **Restart session** | Restarts it under this session's pending rules and resumes the agent. The button reads **Restart to apply the new rules** when the pending rules differ from the running shell. |
 | **Stop session** | Asks you to confirm, then stops it, as `vajra stop` does. |
+| **Turn off helpers now** (Settings tab) | Stops a running helper and refuses new ones until this session ends, restarts included. What you chose for other sessions stays. |
 | **Stop dashboard** (header) | A small secondary button that asks you to confirm in the page, then stops the dashboard server as `vajra ui --stop` does. Running sessions keep running; start the dashboard again with `vajra ui` or a new session. |
 | **Remove** (session **More** menu) | Deletes that finished session's record (ended or stale), after asking you to confirm. Running sessions have no Remove. **Remove all** (a quiet text button on the Earlier heading) deletes the earlier sessions shown in the current view (Sessions or Commands); with a search or status filter on, only those shown. |
 | **Allow now** (Network tab) | Adds a refused host to the selected session's pending rules and running proxy. It works on the agent's next attempt, with no restart, and is recorded as a new permissions revision. |
@@ -366,6 +368,57 @@ from a terminal with [`vajra settings`](cli.md#vajra-settings) and
 An ended session has no Settings to change; what it had is in
 `vajra session permissions`, whose revisions now list each setting and its source.
 
+## Helpers
+
+The **Helpers** button in the header opens a window for `vajra claude` and
+`vajra opencode`. The **Main agent** switch chooses which one you are setting.
+The window sets whether the agent may hand tasks to helpers, which helper agents
+and exact models, which files, extra hosts, and limits: minutes for each task,
+tasks in a session, tasks a day and minutes a day.
+
+- **Where it applies:** **Every project** saves the choice in `config.json` under
+  `agents.claude.helpers` or `agents.opencode.helpers`; **Only <project>** saves
+  it for the project of the selected session in `vajra.db`. A project's own
+  choice replaces the general one whole, and **Use the general choice again**
+  clears it.
+- **Agents and models:** Claude can have OpenCode and Codex as helpers;
+  OpenCode can have Codex. Claude cannot be a helper yet, and the same agent
+  cannot help itself, because both would use the same login and settings folder.
+  **Show all models** asks the agent's own command (`opencode models` or
+  `codex debug models`) in a confined session on an empty folder. A name can
+  also be typed. An agent with no models chosen cannot help.
+- **Files:** choose **The whole project, except files that look like secrets**,
+  with or without **It may propose changes, which you apply yourself**, or
+  **Only what I list** with folders to read, folders to propose changes in and
+  paths to hide. The whole project means the files of the last commit, without
+  files that look like secrets and without what the session itself may not
+  read. A helper works on its own copy; you apply its patch.
+- **Limits:** minutes at most for each task, tasks at most in a session, and
+  optional tasks and minutes at most a day (empty means no limit). The daily
+  count covers every session and project. A task counts from before it starts,
+  with all the minutes it asked for, also when it fails or ends early. The day
+  is the UTC day. Tokens and cost are not limited, because only the helper
+  itself could report them. Anything beyond the limits waits for your answer in
+  the dashboard, as with `--delegate`.
+- **Network:** extra hosts besides the helper's own model service.
+
+Saving a choice that allows more asks you to confirm a sentence naming what it
+adds. Allowing less needs no confirmation. The saved choice applies to sessions
+started later, and to a running one at its next restart. It applies only to
+`vajra claude` and `vajra opencode` typed at a terminal: not `--headless`, a
+script without a terminal, `vajra run`, a shell, a session started with
+`--policy`, or a helper itself. `--delegate <file>` replaces it whole for one
+session.
+
+Vajra starts a helper with a chosen model and turns off the agent's own
+sub-agents. It cannot stop a misled helper from calling its provider with your
+login in another way. The project needs at least one commit. If helpers cannot
+be used, the session says why and runs without them.
+
+In a running session's **Settings** tab, **Turn off helpers now** stops a
+running helper and refuses new ones until that session ends, restarts included.
+What you chose for other sessions stays.
+
 ## Automatic start
 
 A session starts the dashboard when **stdin and stderr are both a terminal**,
@@ -480,7 +533,7 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/sessions/<id>` | One session's detail. |
 | `GET /api/sessions/<id>/export?format=md\|json` | The export (`md` by default; another format is 400). |
 | `GET /api/sessions/<id>/control` | What a pending change needs, and refused hosts. |
-| `GET /api/sessions/<id>/control/status` | The session's status: pending change and preview, staged (unsaved) file and Git changes with any conflict against changes in the session's pending policy, Git mode, problem, overload. |
+| `GET /api/sessions/<id>/control/status` | The session's status: pending change and preview, staged (unsaved) file and Git changes with any conflict against changes in the session's pending policy, Git mode, problem, overload, whether helpers are on, and any helper request waiting for an answer. |
 | `GET /api/sessions/<id>/control/network` | Applied network rules, this session's pending rules, recent denials, and the mode confirmation texts. |
 | `GET /api/sessions/<id>/control/activity` | The running session's bounded activity answer, including blocked file attempts (`blockedFiles`, each marked offerable only when a staged rights change could allow it). |
 | `GET /api/sessions/<id>/control/list?path=<rel>` | One folder's entries with their rights, for the permissions tree. Only `path` is taken from the query. |
@@ -498,6 +551,10 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/sessions/<id>/control/settings` | Every setting: value, deciding layer, each layer's value, what the running shell has, what clearing falls back to. Labels, sentences and choices come from this build's registry, never from the session. |
 | `POST /api/sessions/<id>/control/settings` | Body `{"name": "<setting>", "value": <value>\|null, "confirm": "<sentence>"}`; sets (or, with `null`, clears) this session's own value. An unknown name, a value outside the registry's list, or a loosening value without its exact sentence is 400 and changes nothing. Answers with the new rows. |
 | `POST /api/sessions/<id>/defaults` | Body `{"scope": "project"\|"global", "name": …, "value": …\|null, "confirm": …}`; stores a default for new sessions, for the project the named session ran in or for every project, with the same checks; Git commit mode is refused. Handled by the dashboard itself, not forwarded; works for any listed session. |
+| `GET /api/helpers` | The Helpers window's answer: for `claude` and `opencode`, the helper agents and whether they are installed, the every-project and project choices, and today's runs and minutes by model. An optional `session` query names the project from that listed session. |
+| `POST /api/helpers` | Body `{"main": "claude"\|"opencode", "value": <choices>\|null, "session": "<id>", "confirm": "<sentence>"}`; saves the every-project choice in `config.json`, or with `session` the project's own choice in `vajra.db` (`null` clears it). A change that allows more answers `{"ok": false, "confirm": "<sentence>"}` until sent back as `confirm`; otherwise `{"ok": true}`. |
+| `GET /api/helpers/models?agent=<agent>` | The model names the agent's own command printed, asked in a confined session on an empty folder: `opencode` or `codex` only. |
+| `POST /api/sessions/<id>/control/helpers-off` | Turns helpers off for the rest of that session: stops a running helper and refuses new ones until it ends, restarts included. 409 when helpers are not on. |
 | `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed and recording a revision. |
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |

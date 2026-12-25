@@ -55,6 +55,22 @@ shell cannot see it (tested). No file is fine: the built-in defaults apply.
 | `commands` | `block` and `allow` lists of [command rules](command-rules.md) | An agent's section is applied after the default |
 | `tracing` | | `"off"`, `"exec"`, `"full"` or `"reads"`: what a session records (a [session setting](settings.md)); `--trace` and the other recording flags beat it for one run |
 | `clipboardImages` | | `true` or `false`: whether a session can be handed an image you copy ([settings.md](settings.md#clipboardimages)); `--no-clipboard-images` beats it for one run |
+| `helpers` | | Only under `agents.claude` and `agents.opencode`: whether that agent may hand tasks to helpers, and with which agents, models, files, hosts and limits, chosen in the dashboard's [Helpers window](dashboard.md#helpers). A project can have its own choice. |
+
+For example, the `helpers` value under `agents.claude`:
+
+```json
+{
+  "enabled": true,
+  "helpers": { "opencode": ["opencode-go/subq-savant-1.4-free"] },
+  "read": ["./"],
+  "write": ["./"],
+  "maxMinutes": 20,
+  "maxRuns": 10,
+  "maxRunsPerDay": 50,
+  "maxMinutesPerDay": 240
+}
+```
 
 `default` applies to every launch; an agent's section overrides it field by field
 (lists are combined). A plain shell, `--agent all` or `--agent none` uses only
