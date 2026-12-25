@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { probeBubblewrap } from '../dist/view/launch.js'
@@ -12,10 +12,12 @@ const cli = join(import.meta.dirname, '..', 'dist', 'cli', 'index.js')
 const view = probeBubblewrap()
 const options = { skip: view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`, timeout: 60_000 }
 
-function start(t, { settings = 'home/.config', records = 'home/.local/state', path = [], args = [], command = ['claude'], separate = false, project = 'project', written = true, grants }) {
+function start(t, { settings = 'home/.config', records = 'home/.local/state', path = [], args = [], command = ['claude'], separate = false, project = 'project', written = true, grants, link, whole = false }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-own-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const dir of [project, 'home/.claude', 'home/.local/share/opencode', 'project/conf', 'project/src', 'tmp', 'bin', 'granted', ...path]) mkdirSync(join(root, dir), { recursive: true })
+  // A link an agent could swap, on the way to a place it cannot reach.
+  if (link !== undefined) { mkdirSync(join(root, 'apart')); symlinkSync(join(root, 'apart'), join(root, link)) }
   const own = join(root, settings, 'vajra')
   if (written) { mkdirSync(own, { recursive: true, mode: 0o700 }); chmodSync(own, 0o700) }
   const text = JSON.stringify({ version: 1, ...(grants === undefined ? {} : { default: { grants } }) }).replaceAll('ROOT', root)
@@ -30,6 +32,7 @@ function start(t, { settings = 'home/.config', records = 'home/.local/state', pa
   const run = spawnSync(process.execPath, [cli, ...args, '--headless', ...(separate ? ['--'] : []), ...command], { cwd: join(root, project), env, encoding: 'utf-8', timeout: 50_000 })
   const touched = [join(own, 'new'), join(root, records, 'vajra', 'new')].filter(existsSync)
   assert.equal(existsSync(join(own, 'config.json')) ? readFileSync(join(own, 'config.json'), 'utf-8') : null, written ? text : null)
+  if (!whole && !written && run.status !== 0) assert.equal(existsSync(own), false, 'nothing is left behind')
   return { ...run, touched }
 }
 
@@ -51,12 +54,14 @@ test('a session that could change Vajra\'s settings does not start', options, t 
   const why = /could change Vajra's settings in .*XDG_CONFIG_HOME/
   refuses(t, { settings: 'home/.claude' }, why)
   refuses(t, { settings: 'home/.local/share/opencode/deep/er', command: ['opencode'] }, why)
+  refuses(t, { settings: 'home/.claude/link', link: 'home/.claude/link' }, why)
   refuses(t, { settings: 'project/conf', args: ['--allow-edit', 'conf/'] }, why)
   refuses(t, { settings: 'project/conf', args: ['--allow-write', 'conf/vajra/config.json'] }, why)
 })
 
 test('a session in the settings folder itself does not start when it could add the file', options, t => {
-  refuses(t, { settings: 'project/..', project: 'vajra', written: false }, /could change Vajra's settings/)
+  // Also when the file is there: replacing it on the host would take its read-only mount away.
+  for (const written of [true, false]) refuses(t, { settings: 'project/..', project: 'vajra', written, whole: true }, /could change Vajra's settings/)
   // As in a session on one's own ~/.config before Vajra has any settings: a new folder at the top may be added, so Vajra adds its own first.
   starts(t, { settings: 'project', written: false })
   starts(t, { settings: 'project' })
@@ -66,6 +71,9 @@ test('a session that could reach Vajra\'s records and control sockets does not s
   const why = /could reach Vajra's records and control sockets in .*XDG_STATE_HOME/
   refuses(t, { records: 'home/.claude' }, why)
   refuses(t, { records: 'home/.local/share/opencode', command: ['opencode'] }, why)
+  refuses(t, { records: 'home/.claude/link/deeper', link: 'home/.claude/link' }, why)
+  // The default place, opened by a PATH entry beside it.
+  refuses(t, { path: ['home/.local/state/bin'] }, /could reach Vajra's records.* take away the PATH entry or grant/)
   refuses(t, { records: 'home/x/tools', path: ['home/x/tools/bin'] }, why)
 })
 
@@ -74,6 +82,10 @@ test('settings and records kept anywhere else change nothing', options, t => {
   starts(t, { command: ['opencode'] })
   // Both in one folder, with what stands in for one of OpenCode's own folders beside them.
   starts(t, { settings: 'home/own', records: 'home/own', command: ['opencode'] })
+  // Beside Vajra's own tool caches, which a session does get.
+  starts(t, { records: 'home/.cache' })
+  // A link that no agent can change.
+  starts(t, { settings: 'home/link', records: 'home/link', link: 'home/link' })
   // One agent's folder is not in another agent's session.
   starts(t, { settings: 'home/.claude', records: 'home/.claude', command: ['opencode'] })
   starts(t, { settings: 'home/.claude', command: ['echo', 'started'], args: ['run'], separate: true })
@@ -82,4 +94,10 @@ test('settings and records kept anywhere else change nothing', options, t => {
   starts(t, { settings: 'project/conf', args: ['--allow-edit', 'src/'] })
   starts(t, { settings: 'home/x/tools', path: ['home/x/tools/bin'] })
   starts(t, { grants: { write: ['ROOT/granted'] } })
+})
+
+test('a start that fails leaves no settings folder behind in the project', options, t => {
+  const { status, stderr } = start(t, { settings: 'project', written: false, args: ['--policy', '/nowhere/policy.json'] })
+  assert.equal(status, 125, stderr)
+  assert.equal(start(t, { settings: 'project', records: 'home/.claude', written: false }).status, 125)
 })

@@ -26,7 +26,9 @@ export function ownRecords(env: NodeJS.ProcessEnv = process.env): string[] {
   const activity = activityRoot(env)
   const state = dirname(activity)
   const allowed = [...standIns({ home: env.HOME ?? homedir(), env }).map(path => basename(path)), 'delegations']
-  const present = existsSync(state) ? readdirSync(state).filter(name => !allowed.includes(name)) : []
+  // Beside them when XDG_STATE_HOME is ~/.cache; every session gets its own project's.
+  const caches = join(env.HOME ?? homedir(), '.cache', 'vajra', 'projects')
+  const present = existsSync(state) ? readdirSync(state).filter(name => !allowed.includes(name) && join(state, name) !== caches) : []
   return [...new Set([activity, ...['vajra.db', 'control', ...present].map(name => join(state, name))])]
 }
 

@@ -361,7 +361,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(configuredMaxMemoryBytes !== undefined ? { maxMemoryBytes: configuredMaxMemoryBytes } : {}),
         ...(configuredMaxCpuCores !== undefined ? { maxCpuCores: configuredMaxCpuCores } : {}),
       }
-      const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
+      const undoSettingsPlace = keepSettingsPlace(projectRoot)
+      const launch = timingMeasure('prepare-launch', () => { try { return prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         resolution,
         settings: settingsInput,
         ...(request.kind === 'command' ? { command: request.command } : {}),
@@ -394,7 +395,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(traceMode === 'off' ? {} : { trace: true, ...(traceMode === 'reads' ? { traceReads: true } : {}), ...(traceMode === 'exec' ? { traceExecOnly: true } : {}) }),
         cgroup: { mode: cgroupMode, limits: cgroupLimits, ...(options.cgroupDir !== undefined ? { parentDir: options.cgroupDir } : {}) },
         workingDir: options.workingDir,
-      }))
+      }) } catch (error) { undoSettingsPlace(); throw error } })
       // With the finished mounts in hand: a session that could reach what decides about its helpers has none. The command is there and says so.
       const helpersOff = options.delegation?.check(launch.args) ?? null
       if (helpersOff !== null) launch.messages.push(`vajra: helpers are off in this session: ${helpersOff}`)
@@ -614,8 +615,6 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
   if (stateInsideProject(projectRoot)) {
     throw new Error('the state directory is inside the project, where the confined shell could read Vajra\'s record and reach a session\'s control socket to allow its own hosts. Set XDG_STATE_HOME to a folder outside the project (the default, under your home, is fine)')
   }
-
-  keepSettingsPlace(projectRoot)
 
   // The one read of a policy file for this run, and only the file the developer named: passing
   // --policy is the consent for its terms. It seeds the pending policy the dashboard edits; every
