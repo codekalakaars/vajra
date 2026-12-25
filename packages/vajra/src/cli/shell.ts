@@ -41,7 +41,7 @@ import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
-import { importedPolicyHash, loadLaunchPolicy, prepareLaunch, readSessionPolicy, startClipboardBroker, type LaunchPolicyOptions, type LaunchPolicyResolution, type SessionLaunch, type SessionPolicySource } from './session-launch.js'
+import { keepSettingsPlace, importedPolicyHash, loadLaunchPolicy, prepareLaunch, readSessionPolicy, startClipboardBroker, type LaunchPolicyOptions, type LaunchPolicyResolution, type SessionLaunch, type SessionPolicySource } from './session-launch.js'
 import { timingMark, timingMeasure, timingMeasureAsync } from '../timing.js'
 import { classifyChange, type ChangeReport } from '../session/change.js'
 import { startOverloadGuard } from '../session/overload-guard.js'
@@ -361,6 +361,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(configuredMaxMemoryBytes !== undefined ? { maxMemoryBytes: configuredMaxMemoryBytes } : {}),
         ...(configuredMaxCpuCores !== undefined ? { maxCpuCores: configuredMaxCpuCores } : {}),
       }
+      keepSettingsPlace(projectRoot)
       const launch = timingMeasure('prepare-launch', () => prepareLaunch(projectRoot, bwrap, request.kind === 'shell' ? request.resume : null, {
         resolution,
         settings: settingsInput,

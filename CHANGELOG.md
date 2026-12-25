@@ -35,6 +35,12 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Vajra's own settings and records stay out of an agent's reach wherever you
+  keep them.** With `XDG_CONFIG_HOME` or `XDG_STATE_HOME` set to a folder an agent
+  gets, such as `~/.claude`, a session could change the settings or reach the
+  records and control sockets. The same went for a link in such a folder, and for a
+  `PATH` entry right beside the default folders, such as `~/.local/state/bin`. Vajra
+  now refuses to start there and says why.
 - **Programs Vajra starts itself are not taken from an agent's folders.** If your
   `PATH` names a folder an agent can write, such as a project's
   `node_modules/.bin`, a program one session left there under the name `git` or

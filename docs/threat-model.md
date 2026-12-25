@@ -494,8 +494,9 @@ used at launch still refuses rules the kernel cannot express.
 **Read Vajra's record, add a hash to the trusted-policy list, or reach a session's control socket from the shell because the state directory is inside the project (`XDG_STATE_HOME` set into the project, or the project being `$HOME`)**
 
 - the state is hidden from the shell only by being outside what the view shows, so a session refuses to start (exit 125, nothing created) when the state directory is inside the project, links resolved, even when it does not exist yet
+- A session also refuses to start when a folder it gets would let it change Vajra's settings, or reach its records or control sockets, wherever `XDG_CONFIG_HOME` and `XDG_STATE_HOME` put them. Every place on the way is checked, links included. Not stopped: an empty settings folder inside the project that the host deletes during a session.
 
-*Tests:* `packages/vajra/test/state-in-project.test.mjs` (the check, the refusal and that nothing is made, a state directory outside the project)
+*Tests:* `packages/vajra/test/state-in-project.test.mjs` (the check, the refusal and that nothing is made, a state directory outside the project), `packages/vajra/test/own-places.test.mjs` (settings and records in folders an agent gets, by links, and places that stay allowed)
 
 **Restart a session from the shell (`vajra restart`, or the dashboard's Restart button) or signal a reused pid**
 
