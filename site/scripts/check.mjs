@@ -394,6 +394,11 @@ for (const file of allFiles.filter((path) => path.endsWith('.css'))) {
     const shown = [...readDist('changelog.html').matchAll(/<section class="log" id="v([^"]+)"[\s\S]*?<time datetime="([^"]+)"/g)].map((m) => `${m[1]} ${m[2]}`);
     if (shown.join() !== released.join()) fail(`changelog.html: releases must match CHANGELOG.md (${released.join(', ')}), found: ${shown.join(', ') || 'none'}`);
     if (shown[0]?.split(' ')[0] !== SITE_CONFIG.version) fail(`changelog.html: the newest release must be ${SITE_CONFIG.version}, the version in src/config/site-config.mjs`);
+    // Code there never wraps, so a longer piece widens the whole page on a phone unless it says where it may break.
+    for (const [, code] of readDist('changelog.html').matchAll(/<code>([\s\S]*?)<\/code>/g)) {
+      const longest = Math.max(...code.split('<wbr>').map((part) => part.replace(/&[^;]+;/g, 'x').trim().length));
+      if (longest > 30) fail(`changelog.html: "${code}" is too wide for a phone; put <wbr> where it may break`);
+    }
   }
 
   // Every content page: lang, title, meta description, main landmark, one
