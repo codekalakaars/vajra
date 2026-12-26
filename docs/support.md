@@ -2,15 +2,15 @@
 
 Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 
-**On this page:** [Support promise](#support-promise-for-002) ·
+**On this page:** [Support promise](#support-promise-for-003) ·
 [Requirements](#requirements) · [Kernels](#landlock-abi-and-kernels) ·
 [Old kernels](#what-vajra-does-on-a-kernel-below-the-floor) ·
 [Installing](#installing-without-a-build-toolchain) ·
 [State files](#state-files-and-upgrades) · [Testing](#what-has-been-tested)
 
-## Support promise for 0.0.2
+## Support promise for 0.0.3
 
-0.0.2 is the second public release of the CLI, and it is experimental.
+0.0.3 is the third public release of the CLI, and it is experimental.
 
 ### Supported
 
@@ -20,7 +20,7 @@ Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 | Tools | `bubblewrap` (only 0.9.0 measured, no version floor), Node 22.13+; building also needs pnpm and Rust |
 | Agents | Claude Code, OpenCode, Codex, with their measured [host lists](agent-hosts.md). Other hosts are allowed by adding `host:443` |
 | Ecosystems (measured) | Node (npm, pnpm; yarn and bun via the npm preset), Python pip, Go, Rust (`cargo fetch`), Maven and Gradle (Maven Central; the Gradle plugin portal is not proven enough), Composer, Deno, C/C++ with make or cmake. See [ecosystems.md](ecosystems.md) |
-| CLI | Every command in [cli.md](cli.md), explicit policy files (`--policy`), your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity and permissions records, [session settings](settings.md), [command rules](command-rules.md), pasting an image, overload protection and disk caps |
+| CLI | Every command in [cli.md](cli.md), explicit policy files (`--policy`), your configuration, the dashboard, restricted networking and loopback, read-only Git with opt-in commit mode, activity and permissions records, [session settings](settings.md), [command rules](command-rules.md), pasting an image (off by default), overload protection and disk caps |
 
 ### Experimental
 

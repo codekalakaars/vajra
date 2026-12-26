@@ -40,7 +40,7 @@ well-printed technical monograph, not a startup landing page.
 
 Every claim comes from the repository's `README.md`, `docs/` or
 `docs/threat-model.md`. Read them. Never invent numbers, users, testimonials,
-logos, benchmarks or features. Vajra 0.0.2 is **experimental**; say so.
+logos, benchmarks or features. Vajra 0.0.3 is **experimental**; say so.
 Do not call it unbreakable, secure or complete.
 
 ## Links

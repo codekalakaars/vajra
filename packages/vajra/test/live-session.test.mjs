@@ -150,7 +150,7 @@ for (;;) { appendFileSync('src/answers', await ask() + '\\n'); await new Promise
 })
 
 test('a settings change after a removal records the network as it now is, and a removal keeps the changed setting', { skip }, async t => {
-  const s = await session(t)
+  const s = await session(t, undefined, { flags: ['--clipboard-images'] })
   for (let i = 0; i < 200 && !existsSync(join(s.project, 'src', 'ready')); i++) await delay(50)
   assert.equal((await s.call('/api/network/allow', { host: 'second.example:443' })).body.live, true)
   assert.equal((await s.call('/api/network/remove', { host: 'first.example:443' })).body.live, true)
@@ -174,7 +174,7 @@ const started = async s => {
 }
 
 test('a live settings change records only itself, not another setting that waits for the restart', { skip }, async t => {
-  const s = await session(t)
+  const s = await session(t, undefined, { flags: ['--clipboard-images'] })
   await started(s)
   const before = s.recorded().permissions.at(-1).record.settings.tracing.value
   const waiting = (await s.call('/api/settings', { name: 'tracing', value: before === 'off' ? 'exec' : 'off' })).body

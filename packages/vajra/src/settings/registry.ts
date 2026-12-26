@@ -121,13 +121,14 @@ export const SETTINGS: readonly SettingDef[] = [
     description: 'lets the agent receive an image you copy, through a broker on the host, without any host clipboard access from the shell (not for a headless run, which has nobody to paste).',
     type: 'boolean',
     values: [true, false],
-    builtIn: true,
+    // Off unless asked for: the broker can tell that the terminal had input, not that a person typed it, because a terminal's answer to a program's question is input too.
+    builtIn: false,
     // The broker is made (or not) as the launch is built and its folder is mounted into the view. Off is live (the broker answers "turned off" from the next paste); on is live while this session still has its broker, and otherwise waits for the restart that builds one.
     apply: 'live',
     liveNote: 'Off applies now. On applies now while this session still has its clipboard broker; a session that started with images off needs a restart to get one.',
-    storage: { global: 'default.clipboardImages (or agents.<agent>.clipboardImages)', project: 'vajra.db project_settings', cli: null },
+    storage: { global: 'default.clipboardImages (or agents.<agent>.clipboardImages)', project: 'vajra.db project_settings', cli: '--clipboard-images' },
     wired: true,
-    loosens: () => null,
+    loosens: value => (value === true ? 'Turn clipboard images on: until it is off again the agent can read any image you copy, even while you are away from the keyboard.' : null),
     notDefault: () => null,
   },
 ]

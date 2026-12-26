@@ -177,7 +177,7 @@ function settingsInputFor(options: SessionRunOptions, headless: boolean, session
       ...(options.traceExecOnly === true ? { traceExecOnly: true } : {}),
       ...(options.traceReads === true ? { traceReads: true } : {}),
       ...(options.overload?.enabled !== undefined ? { overloadEnabled: options.overload.enabled } : {}),
-      ...(options.clipboardImages === false ? { clipboardImages: false } : {}),
+      ...(options.clipboardImages !== undefined ? { clipboardImages: options.clipboardImages } : {}),
     },
   }
 }
@@ -438,7 +438,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         revise({
           settings: Object.fromEntries(SETTINGS.map(def => [def.name, { value: resolved[def.name].value, source: resolved[def.name].source }])),
           // The broker still exists after a live "off", but the session can no longer be handed an image, which is what this field says.
-          ...(permissions.clipboard === undefined ? {} : { clipboard: { images: permissions.clipboard.images && resolved.clipboardImages.value !== false } }),
+          ...(permissions.clipboard === undefined ? {} : { clipboard: { images: permissions.clipboard.images && resolved.clipboardImages.value === true } }),
         })
       }
       try {

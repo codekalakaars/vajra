@@ -305,7 +305,7 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   if (effective?.git !== undefined) lines.push(`git: ${effective.git} (source: ${from(effective.gitSource)})`)
   else lines.push(`git: read-only (source: built-in)`)
   lines.push(`tracing: ${effective?.tracing ?? 'exec'} (source: ${from(effective?.tracingSource)})`)
-  lines.push(`clipboardImages: ${effective?.clipboardImages === false ? 'off' : 'on'} (source: ${from(effective?.clipboardImagesSource)})`)
+  lines.push(`clipboardImages: ${effective?.clipboardImages === true ? 'on' : 'off'} (source: ${from(effective?.clipboardImagesSource)})`)
   const userNetwork = effective?.network
   const agentPresets = agent === 'default' ? AGENTS.flatMap(profile => [...profile.networkPresets]) : [...(AGENTS.find(profile => profile.name === agent)?.networkPresets ?? [])]
   let ecosystemPresets: string[] = []
