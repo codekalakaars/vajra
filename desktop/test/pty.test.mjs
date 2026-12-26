@@ -54,6 +54,25 @@ test('nothing is written once the descriptor is another file', async () => {
   assert.equal(terminalAt(file), null)
 })
 
+test('input for a program that outlives its terminal never reaches the next one', async () => {
+  const options = { name: 'xterm', cols: 80, rows: 24, cwd: '/', env: { PATH: '/bin:/usr/bin' } }
+  const old = spawnPty('/bin/sh', ['-c', 'exec 0<&- 1>&- 2>&-; trap "" HUP; exec sleep 3'], options)
+  old.onData(() => {})
+  await sleep(500)
+  const next = spawnPty('/bin/sh', ['-c', 'stty raw -echo; head -c 6'], options)
+  let out = ''
+  next.onData(data => { out += data })
+  await sleep(300)
+  old.write('STRAY!')
+  old.resize(33, 11)
+  await sleep(200)
+  next.write('intact')
+  await sleep(300)
+  assert.equal(out, 'intact')
+  old.kill('SIGKILL')
+  next.kill('SIGKILL')
+})
+
 test('a real terminal gets a large input whole, and input or a new size after it ended does no harm', async () => {
   const pty = spawnPty('/bin/sh', ['-c', 'stty raw -echo; printf ready; head -c 1000000 | cksum'], { name: 'xterm', cols: 80, rows: 24, cwd: '/', env: { PATH: '/bin:/usr/bin' } })
   let out = ''

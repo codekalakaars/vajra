@@ -219,6 +219,16 @@ async function main() {
     tcp.close()
     check('no view can send data out through WebRTC', heard.udp === 0 && heard.tcp === 0, JSON.stringify(heard))
 
+    const saving = []
+    const seeSave = (_event, item) => saving.push(item)
+    terminal.session.on('will-download', seeSave)
+    await run(terminal, 'const a = document.createElement("a"); a.href = "data:text/plain,x"; a.download = "Vajra-update.sh"; a.click(); 1')
+    await sleep(1500)
+    const offered = saving.filter(item => { try { return item.getState() !== 'cancelled' } catch { return false } })
+    for (const item of offered) item.cancel()
+    terminal.session.off('will-download', seeSave)
+    check('a terminal view cannot offer a file to save', offered.length === 0, String(offered.length))
+
     // A page that has dropped the app's own handlers, on the keys and clicks that paste in a browser.
     await clipboard.writeText('copied-secret')
     await run(terminal, `window.got = []; window.addEventListener('paste', event => { got.push(event.clipboardData.getData('text/plain')); event.stopImmediatePropagation() }, true)

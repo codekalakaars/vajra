@@ -43,8 +43,8 @@ which saves its sign-in token nowhere. Closing a tab or the app ends its
 sessions. If the app is killed, that dashboard closes itself after ten idle
 minutes.
 
-A folder that overlaps the app itself is refused, because an agent there could
-change what the app runs.
+A folder that overlaps the app, or the Vajra it runs, is refused, because an agent
+there could change what runs outside the sandbox.
 
 | Key | Does |
 |---|---|
@@ -66,7 +66,8 @@ output and report its size. It has no Node, no network and no way to the
 dashboard view, where rules are changed and requests approved. What a program
 prints cannot write the clipboard, open a link or name a tab. Should such a view be
 taken over by a flaw in the terminal library, it could still send keys to its own
-session and replace what is on the clipboard after you press a key in it.
+session and replace what is on the clipboard after you press a key in it. A flaw in
+the window engine as well could open more, network connections included.
 
 As with the dashboard in a browser, other programs running as you, outside
 Vajra, can still act as you.

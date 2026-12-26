@@ -124,6 +124,8 @@ export async function startApp(host: AppHost) {
   await electronSession.defaultSession.setProxy({ mode: 'fixed_servers', proxyRules: NOWHERE, proxyBypassRules: '<-loopback>' })
   const webRequests = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }
   electronSession.defaultSession.webRequest.onBeforeRequest(webRequests, (_details, done) => done({ cancel: true }))
+  // The app's own pages have nothing to save; the dashboard's export does.
+  electronSession.defaultSession.on('will-download', event => event.preventDefault())
   denyPermissions(electronSession.defaultSession, () => false)
   const dashboardSession = electronSession.fromPartition(DASHBOARD_PARTITION)
   await dashboardSession.setProxy({ mode: 'fixed_servers', proxyRules: NOWHERE, proxyBypassRules: '<-loopback>' })

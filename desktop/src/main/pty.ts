@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import type { Pty, Spawn } from './sessions.js'
 
 const require = createRequire(import.meta.url)
-const library = require('node-pty') as { spawn: (...args: Parameters<Spawn>) => Pty & { readonly fd: number } }
+const library = require('node-pty') as { spawn: (...args: Parameters<Spawn>) => Pty & { readonly fd: number; on(event: 'close', listener: () => void): void } }
 
 export const MAX_QUEUED = 4 * 1024 * 1024
 const RETRY_MS = 10
@@ -80,12 +80,16 @@ export const spawnPty: Spawn = (file, args, options) => {
   const { fd } = pty
   const terminal = terminalAt(fd)
   const input = new InputWriter(fd, () => terminal !== null && terminalAt(fd) === terminal)
-  pty.onExit(() => input.stop())
+  // A program can close its terminal and live on, and the next terminal may then get the same descriptor.
+  let open = true
+  const closed = (): void => { open = false; input.stop() }
+  pty.on('close', closed)
+  pty.onExit(closed)
   return {
     pid: pty.pid,
     write: data => { input.push(data) },
     // The program may have ended a moment before its exit is reported.
-    resize: (cols, rows) => { try { pty.resize(cols, rows) } catch {} },
+    resize: (cols, rows) => { if (open && terminalAt(fd) === terminal) try { pty.resize(cols, rows) } catch {} },
     kill: signal => pty.kill(signal),
     pause: () => pty.pause(),
     resume: () => pty.resume(),

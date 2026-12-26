@@ -1,7 +1,7 @@
 // Finding the installed vajra and saying exactly how it is started. The app holds no copy of Vajra.
 
 import { execFile } from 'node:child_process'
-import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export const AGENTS = ['shell', 'claude', 'opencode', 'codex'] as const
@@ -167,6 +167,32 @@ export async function findUsable(env: NodeJS.ProcessEnv): Promise<Usable> {
   return { programs: { ...programs, flags }, problem }
 }
 
+/** The folders holding the code `vajra` runs unconfined: its package and what that depends on. */
+export function codeFolders(vajra: string): string[] {
+  const entries = [real(vajra)]
+  try {
+    // A launcher script such as vajra-local names the file it runs.
+    const text = readFileSync(vajra, 'utf-8').slice(0, 4096)
+    if (!needsNode(vajra)) for (const [found] of text.matchAll(/\/[^"'\n]+\.[cm]?js/g)) entries.push(real(found))
+  } catch {}
+  const folders = new Set<string>()
+  const add = (path: string): void => {
+    // Everything npm installed together sits under the first node_modules.
+    const at = path.split(sep).indexOf('node_modules')
+    folders.add(at === -1 ? path : path.split(sep).slice(0, at + 1).join(sep))
+  }
+  for (const entry of entries) {
+    let folder = dirname(entry)
+    while (folder !== dirname(folder) && !existsSync(join(folder, 'package.json'))) folder = dirname(folder)
+    if (folder === dirname(folder)) continue
+    add(folder)
+    const modules = join(folder, 'node_modules')
+    const names = (at: string): string[] => { try { return readdirSync(at).filter(name => !name.startsWith('.')) } catch { return [] } }
+    for (const name of names(modules).flatMap(one => one.startsWith('@') ? names(join(modules, one)).map(inner => join(one, inner)) : [one])) add(real(join(modules, name)))
+  }
+  return [...folders]
+}
+
 /** The folder a session works in, resolved, or an error in words for the person. */
 export function checkProject(folder: string, programs: Programs, appRoot?: string): string {
   if (!isAbsolute(folder)) throw new Error('The folder must be a full path.')
@@ -179,6 +205,9 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
   }
   for (const program of [programs.vajra, programs.node]) {
     if (isInside(program, project)) throw new Error(`Vajra or Node is installed inside this project (${program}), where an agent could change it. Install it outside the project.`)
+  }
+  for (const code of codeFolders(programs.vajra)) {
+    if (isInside(code, project) || isInside(project, code)) throw new Error(`That folder overlaps the Vajra this app runs (${code}), so an agent there could change it. Pick another folder, or use a Vajra installed elsewhere.`)
   }
   // An agent that could write here could change what the app itself runs.
   if (appRoot !== undefined && (isInside(appRoot, project) || isInside(project, appRoot))) {

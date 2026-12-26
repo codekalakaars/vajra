@@ -47,6 +47,25 @@ test('".." after a link goes up from where the link points, as the system does',
   assert.equal(safePath([`${outside}/jump/../bin`, outside].join(':'), [guarded]), outside)
 })
 
+test('a project may not overlap the code vajra runs, wherever the command itself is', () => {
+  // As a checkout is laid out, with a launcher script elsewhere.
+  const checkout = folder('checkout')
+  const main = join(folder('checkout', 'packages', 'vajra', 'dist', 'cli'), 'index.js')
+  program(main, '#!/usr/bin/env node\n')
+  const library = folder('checkout', 'packages', 'sandbox', 'src')
+  for (const name of ['vajra', 'sandbox']) writeFileSync(join(checkout, 'packages', name, 'package.json'), '{}')
+  symlinkSync(join(checkout, 'packages', 'sandbox'), join(folder('checkout', 'packages', 'vajra', 'node_modules', '@codekalakaars'), 'vajra-sandbox'))
+  const launcher = program(join(outside, 'vajra-dev'), `#!/bin/sh\nexec node "${main}" "$@"\n`)
+  for (const command of [main, launcher]) {
+    for (const bad of [checkout, join(checkout, 'packages', 'vajra', 'dist'), library]) assert.throws(() => checkProject(bad, { vajra: command, node }), /Vajra/, `${command} ${bad}`)
+    assert.equal(checkProject(project, { vajra: command, node }), project)
+  }
+  // As npm installs it.
+  const installed = program(join(folder('lib', 'node_modules', '@codekalakaars', 'vajra', 'dist'), 'index.js'), '#!/usr/bin/env node\n')
+  writeFileSync(join(root, 'lib', 'node_modules', '@codekalakaars', 'vajra', 'package.json'), '{}')
+  assert.throws(() => checkProject(folder('lib', 'node_modules', 'commander'), { vajra: installed, node }), /Vajra/)
+})
+
 test('a session gets no dashboard tab, no app variables and no in-project PATH', () => {
   const env = sessionEnv({ PATH: `${inside}:${outside}`, HOME: '/h', ELECTRON_RUN_AS_NODE: '1', npm_config_x: '1', VAJRA_DESKTOP_VAJRA: vajra, VAJRA_DASHBOARD: '1' }, { vajra, node }, project, app)
   assert.equal(env.VAJRA_DASHBOARD, '0')
