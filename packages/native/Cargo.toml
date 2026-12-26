@@ -1,6 +1,6 @@
 [package]
 name = "vajra-native"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 description = "Native Linux operations for Vajra: process control and Landlock confinement"
 authors = ["Vajra Contributors"]

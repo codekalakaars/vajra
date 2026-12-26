@@ -16,7 +16,7 @@ start rather than run a weaker sandbox.
 
 ## Install
 
-Vajra 0.0.2 is experimental. It needs Linux on x86_64 or arm64 with glibc,
+Vajra 0.0.3 is experimental. It needs Linux on x86_64 or arm64 with glibc,
 Node 22.13 or later and bubblewrap:
 
 ```bash
@@ -188,7 +188,7 @@ that proves it, and the residual risks — is in
 - [Quick start](docs/quickstart.md) — install, first run,
   allowing a host, restarting a session.
 - [Command reference](docs/cli.md) — every command, flag and exit code.
-- [Supported systems](docs/support.md) — the 0.0.2 support promise:
+- [Supported systems](docs/support.md) — the 0.0.3 support promise:
   kernel, architecture, agents and ecosystems.
 - [Session policy](docs/project-policy.md) — the policy-file format you can
   pass for one run with `--policy`, and why a checkout `.vajra.json` is

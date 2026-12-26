@@ -6,6 +6,17 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-26
+
+The third release, still an experimental one. It fixes security problems in 0.0.2,
+so please upgrade. If you used 0.0.2, two things behave differently:
+
+- Pasting an image is off until you turn it on with `--clipboard-images`, or
+  `vajra settings set clipboardImages on --global`.
+- Vajra refuses to start where a session could change Vajra's own settings or
+  reach its records, for example with `XDG_CONFIG_HOME` set to a folder an agent
+  gets.
+
 ### Added
 
 - **Choose helpers in the dashboard (experimental).** A Helpers window sets which
