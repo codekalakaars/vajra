@@ -13,6 +13,7 @@ const MAX_ENTRIES = 200
 const MAX_PATH = 1024
 const MAX_MINUTES = 24 * 60
 const MAX_RUNS = 1000
+const MAX_DAY_MINUTES = 7 * 24 * 60
 
 export interface Ceiling {
   helpers: ReadonlyMap<AgentName, readonly string[]>
@@ -22,6 +23,14 @@ export interface Ceiling {
   hosts: readonly string[]
   maxMinutes: number
   maxRuns: number
+  // Counted over every session and project of this user (usage.ts). Absent means no daily limit.
+  maxRunsPerDay?: number
+  maxMinutesPerDay?: number
+}
+
+export interface DayUse {
+  runs: number
+  minutes: number
 }
 
 export interface DelegateRequest {
@@ -35,7 +44,7 @@ export interface DelegateRequest {
 }
 
 export interface Beyond {
-  what: 'agent' | 'model' | 'read' | 'write' | 'host' | 'minutes' | 'runs'
+  what: 'agent' | 'model' | 'read' | 'write' | 'host' | 'minutes' | 'runs' | 'day-runs' | 'day-minutes'
   value: string
 }
 
@@ -46,7 +55,9 @@ export type RequestCheck =
   // Malformed, or naming something no approval can give.
   | { kind: 'never'; reason: string }
 
-const CEILING_KEYS = new Set(['version', 'helpers', 'read', 'write', 'hide', 'hosts', 'maxMinutes', 'maxRuns'])
+const CEILING_KEYS = new Set(['version', 'helpers', 'read', 'write', 'hide', 'hosts', 'maxMinutes', 'maxRuns', 'maxRunsPerDay', 'maxMinutesPerDay'])
+// The whole project. Only limits saved in the dashboard may say it, where the page spells out what it means: a --delegate file names its folders, and a request names the files and folders it needs, so the copy's own top folder, where the task file is, is never writable.
+export const WHOLE_PROJECT = './'
 const REQUEST_KEYS = new Set(['task', 'agent', 'model', 'read', 'write', 'hosts', 'minutes'])
 
 function record(value: unknown, label: string, keys: ReadonlySet<string>): Record<string, unknown> {
@@ -109,6 +120,7 @@ function startsWithParts(parts: readonly string[], start: readonly string[]): bo
 
 // A folder entry covers itself and all below it; a file entry covers only that file.
 export function covers(entry: string, wanted: string): boolean {
+  if (entry === WHOLE_PROJECT) return true
   const have = parse(entry)
   const want = parse(wanted)
   if (!have.folder) return !want.folder && entry === wanted
@@ -122,12 +134,12 @@ export function isHidden(hide: readonly string[], wanted: string): boolean {
   return hide.some(entry => startsWithParts(parts, parse(entry).parts))
 }
 
-function paths(value: unknown, label: string, required: boolean): string[] {
-  return list(value, label, required).map(entry => path(entry, label))
+function paths(value: unknown, label: string, required: boolean, whole = false): string[] {
+  return list(value, label, required).map(entry => (whole && entry === WHOLE_PROJECT ? entry : path(entry, label)))
 }
 
-function writePaths(value: unknown, label: string, read: readonly string[]): string[] {
-  const out = paths(value, label, false)
+function writePaths(value: unknown, label: string, read: readonly string[], whole = false): string[] {
+  const out = paths(value, label, false, whole)
   for (const entry of out) {
     if (!entry.endsWith('/')) throw new DelegateError(`${label}: ${describeValue(entry)} must be a folder, written with a / at the end`)
     if (!read.some(have => covers(have, entry))) throw new DelegateError(`${label}: ${describeValue(entry)} must also be readable; add it to "read"`)
@@ -151,12 +163,18 @@ function agentName(value: unknown, label: string): AgentName {
 }
 
 // The model reaches a command line, so it can never look like an option.
+export function isModelName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 200 && /^[A-Za-z0-9][A-Za-z0-9._/:@#-]*$/.test(value)
+}
+
 function model(value: unknown, label: string): string {
-  if (typeof value !== 'string' || value.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9._/:@#-]*$/.test(value)) throw new DelegateError(`${label}: ${describeValue(value)} is not a model name`)
+  if (!isModelName(value)) throw new DelegateError(`${label}: ${describeValue(value)} is not a model name`)
   return value
 }
 
-export function parseCeiling(value: unknown): Ceiling {
+// `saved` is for limits chosen in the dashboard: they may name the whole project, and may read nothing, so that every request waits for approval.
+export function parseCeiling(value: unknown, options: { saved?: boolean } = {}): Ceiling {
+  const saved = options.saved === true
   const top = record(value, 'the ceiling', CEILING_KEYS)
   if (top.version !== 1) throw new DelegateError(`the ceiling: "version" must be 1, not ${describeValue(top.version)}`)
   const named = top.helpers
@@ -167,8 +185,8 @@ export function parseCeiling(value: unknown): Ceiling {
     helpers.set(agent, list(models, `"helpers.${agent}"`, true).map(entry => model(entry, `"helpers.${agent}"`)))
   }
   if (helpers.size === 0) throw new DelegateError('"helpers" must name at least one agent')
-  const read = paths(top.read, '"read"', true)
-  const write = writePaths(top.write, '"write"', read)
+  const read = paths(top.read, '"read"', !saved, saved)
+  const write = writePaths(top.write, '"write"', read, saved)
   const hide = paths(top.hide, '"hide"', false)
   // A right that can never be used is a mistake in the file, and the developer should hear about it.
   for (const entry of [...read, ...write]) {
@@ -179,6 +197,8 @@ export function parseCeiling(value: unknown): Ceiling {
     hosts: hosts(top.hosts, '"hosts"'),
     maxMinutes: whole(top.maxMinutes, '"maxMinutes"', MAX_MINUTES),
     maxRuns: whole(top.maxRuns, '"maxRuns"', MAX_RUNS),
+    ...(top.maxRunsPerDay === undefined ? {} : { maxRunsPerDay: whole(top.maxRunsPerDay, '"maxRunsPerDay"', MAX_RUNS) }),
+    ...(top.maxMinutesPerDay === undefined ? {} : { maxMinutesPerDay: whole(top.maxMinutesPerDay, '"maxMinutesPerDay"', MAX_DAY_MINUTES) }),
   }
 }
 
@@ -200,8 +220,16 @@ function parseRequest(value: unknown): DelegateRequest {
   }
 }
 
-// `runs` is how many helpers this session has already started.
-export function checkRequest(ceiling: Ceiling, value: unknown, runs: number): RequestCheck {
+// Whether one more run of `minutes` still fits today's limits.
+export function overDay(ceiling: Ceiling, today: DayUse, minutes: number): Beyond[] {
+  const out: Beyond[] = []
+  if (ceiling.maxRunsPerDay !== undefined && today.runs + 1 > ceiling.maxRunsPerDay) out.push({ what: 'day-runs', value: String(today.runs + 1) })
+  if (ceiling.maxMinutesPerDay !== undefined && today.minutes + minutes > ceiling.maxMinutesPerDay) out.push({ what: 'day-minutes', value: String(today.minutes + minutes) })
+  return out
+}
+
+// `runs` is how many helpers this session has already started; `today` what every session of this user has started today.
+export function checkRequest(ceiling: Ceiling, value: unknown, runs: number, today: DayUse = { runs: 0, minutes: 0 }): RequestCheck {
   let request: DelegateRequest
   try {
     request = parseRequest(value)
@@ -221,5 +249,6 @@ export function checkRequest(ceiling: Ceiling, value: unknown, runs: number): Re
   for (const host of request.hosts) if (!ceiling.hosts.includes(host)) beyond.push({ what: 'host', value: host })
   if (request.minutes > ceiling.maxMinutes) beyond.push({ what: 'minutes', value: String(request.minutes) })
   if (runs >= ceiling.maxRuns) beyond.push({ what: 'runs', value: String(runs + 1) })
+  beyond.push(...overDay(ceiling, today, request.minutes))
   return beyond.length === 0 ? { kind: 'fits', request } : { kind: 'beyond', request, beyond }
 }

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
-import { resolveAgents, type AgentProfile } from './agents.js'
+import { resolveAgents, type AgentProfile, type HelperSettings } from './agents.js'
 import { findExecutable } from './launch.js'
 import { buildGuardPolicy, type GuardPolicy, type PathProbe } from './policy.js'
 import { realPathAnywhere } from '../session/opencode-state.js'
@@ -26,6 +26,7 @@ export interface ShellGuardPolicy extends GuardPolicy {
   // The host folder at `dir` is not bound; Landlock grants `dir`, which resolves to the owned folder there.
   redirectedDirs: { dir: string; source: string }[]
   privateServiceDirs: string[]
+  helperSettings?: HelperSettings[]
 }
 
 function concealedNames(dir: string, hide: (name: string) => boolean): string[] {
@@ -36,7 +37,7 @@ function concealedNames(dir: string, hide: (name: string) => boolean): string[] 
   }
 }
 
-export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = []): ShellGuardPolicy {
+export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = [], lockAgentSettings = false): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
   const pathValue = env.PATH ?? ''
   const launchers = new Set(launcherDirs)
@@ -50,6 +51,10 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     .map(name => findExecutable(name, realPathValue))
     .filter((found): found is string => found !== null)
     .map(found => dirname(realpathSync(found)))
+  // A helper with a home of its own gets that folder, and nothing else its agent keeps on this machine.
+  const helperHome = (profile: AgentProfile) => lockAgentSettings ? profile.helperSettings?.({ home, env }).home : undefined
+  const readsOf = (profile: AgentProfile): string[] => helperHome(profile) === undefined ? profile.read({ home, env }) : []
+  const writesOf = (profile: AgentProfile): string[] => { const own = helperHome(profile); return own === undefined ? profile.write({ home, env }) : [own] }
   const concealedSpecs = (profile: AgentProfile) => profile.concealed?.({ home, env }) ?? []
   const concealedDirs = profiles.flatMap(profile => concealedSpecs(profile)
     .filter(spec => spec.redirectSource === undefined)
@@ -75,8 +80,8 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
       const own = concealedSpecs(profile).filter(spec => spec.redirectSource === undefined).map(spec => ({ writable: spec.writable, entries: concealedNames(spec.dir, spec.hide).map(name => join(spec.dir, name)) }))
       return {
         name: profile.name,
-        read: [...profile.read({ home, env }), ...own.filter(spec => !spec.writable).flatMap(spec => spec.entries)],
-        write: [...profile.write({ home, env }), ...own.filter(spec => spec.writable).flatMap(spec => spec.entries)],
+        read: [...readsOf(profile), ...own.filter(spec => !spec.writable).flatMap(spec => spec.entries)],
+        write: [...writesOf(profile), ...own.filter(spec => spec.writable).flatMap(spec => spec.entries)],
         ...(profile.note ? { note: profile.note } : {}),
       }
     }),
@@ -120,7 +125,7 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
   if (linkedWritableGitPaths.length > 0) policy.summary.push(`linked git writable ${linkedWritableGitPaths.join(', ')} (commit mode)`)
   const candidates = [
     ...pathValue.split(delimiter).filter(entry => entry.startsWith('/')),
-    ...profiles.flatMap(profile => [...profile.read({ home, env }), ...profile.write({ home, env })]),
+    ...profiles.flatMap(profile => [...readsOf(profile), ...writesOf(profile)]),
     join(home, '.rustup'), join(home, '.gitconfig'), join(home, '.config/git'),
     '/opt', ...runtimeDirs, cacheDir,
   ]
@@ -133,7 +138,7 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     } catch { return [] }
   })
   const agentState = profiles.map(profile => {
-    const paths = [...profile.write({ home, env }), ...profile.read({ home, env })]
+    const paths = [...writesOf(profile), ...readsOf(profile)]
       .map(path => probe(path))
       .filter((found): found is PathProbe => found !== null && found.real !== '/')
       .map(found => found.real)
@@ -145,8 +150,13 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     }
     return { name: profile.name, paths: [...new Set(paths)] }
   })
-  const privateServiceDirs = profiles.flatMap(profile => profile.privateServiceDirs?.({ home, env }) ?? [])
-  return { ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs, privateServiceDirs }
+  const privateServiceDirs = profiles.flatMap(profile =>
+    lockAgentSettings && profile.helperSettings !== undefined ? [] : profile.privateServiceDirs?.({ home, env }) ?? [],
+  )
+  return {
+    ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs, privateServiceDirs,
+    ...(lockAgentSettings ? { helperSettings: profiles.flatMap(profile => profile.helperSettings?.({ home, env }) ?? []) } : {}),
+  }
 }
 
 // A grant that is or contains the private HOME/tmp must not become a bind over the private mount; Landlock keeps the rule, the view simply omits the path.

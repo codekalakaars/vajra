@@ -13,7 +13,7 @@ hand. Workflows only build and check.
 
 ## Cutting a release (manual)
 
-Replace `X.Y.Z` with the version, for example `0.0.2`.
+Replace `X.Y.Z` with the version, for example `0.0.3`.
 
 **1. Prepare the tree** (clean):
 
@@ -103,7 +103,7 @@ npm view @codekalakaars/vajra@X.Y.Z version
 
 ## What ships
 
-Five packages at one version (currently `0.0.2` in the tree):
+Five packages at one version (currently `0.0.3` in the tree):
 
 | Package | Contents |
 |---------|----------|

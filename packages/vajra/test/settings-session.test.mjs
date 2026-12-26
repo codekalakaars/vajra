@@ -15,6 +15,7 @@ const cli = join(dist, 'cli', 'index.js')
 const load = path => import(pathToFileURL(join(dist, path)).href)
 const { probeBubblewrap, probeNetworkNamespace } = await load('view/launch.js')
 const { controlSocketPath } = await load('session/control.js')
+const { settingDef } = await load('settings/registry.js')
 const view = probeBubblewrap()
 const netns = view.path === null ? { works: false } : probeNetworkNamespace(view.path)
 const skip = view.works && netns.works ? false : `no bubblewrap or network namespace here: ${view.detail}`
@@ -222,13 +223,17 @@ test('clipboard images follow the setting: on by built-in, and a project default
     return fx.record('last').at(-1).record
   }
   const built = await start([], 'a')
-  assert.deepEqual([built.clipboard.images, built.settings.clipboardImages], [true, { value: true, source: 'builtIn' }])
-  assert.equal(fx.vajra(['settings', 'set', 'clipboardImages', 'off']).status, 0)
+  assert.deepEqual([built.clipboard.images, built.settings.clipboardImages], [false, { value: false, source: 'builtIn' }])
+  const set = fx.vajra(['settings', 'set', 'clipboardImages', 'on'])
+  assert.equal(set.status, 0)
+  assert.match(set.stderr.replace(/\s+/g, ' '), /warning: Turn clipboard images on: .* even while you are away/)
   const stored = await start([], 'b')
-  assert.deepEqual([stored.clipboard.images, stored.settings.clipboardImages], [false, { value: false, source: 'project' }])
-  assert.equal(fx.vajra(['settings', 'clear', 'clipboardImages']).status, 0)
+  assert.deepEqual([stored.clipboard.images, stored.settings.clipboardImages], [true, { value: true, source: 'project' }])
   const flagged = await start(['--no-clipboard-images'], 'c')
-  assert.deepEqual([flagged.clipboard.images, flagged.settings.clipboardImages], [false, { value: false, source: 'cli' }])
+  assert.deepEqual([flagged.clipboard.images, flagged.settings.clipboardImages], [false, { value: false, source: 'cli' }], 'the flag beats a default that is on')
+  assert.equal(fx.vajra(['settings', 'clear', 'clipboardImages']).status, 0)
+  const asked = await start(['--clipboard-images'], 'd')
+  assert.deepEqual([asked.clipboard.images, asked.settings.clipboardImages], [true, { value: true, source: 'cli' }])
 })
 
 // ---- Live changes: the two settings a running session can take with no restart ----
@@ -270,7 +275,7 @@ function liveSession(t, { flags = [], script, extraEnv = {} }) {
 const PASTER = 'echo x >> out/runs; while true; do if err=$(vajra-paste 2>&1 >/dev/null); then echo ok >> out/pastes; else echo "$err" >> out/err; echo fail >> out/pastes; fi; timeout --foreground 0.2 head -n 1 >/dev/null 2>&1; done'
 
 test('clipboard images turn off and back on in a running session with no restart, and each change is a revision', { skip, timeout: 120_000 }, async t => {
-  const { fx, lines, until, open } = liveSession(t, { script: PASTER })
+  const { fx, lines, until, open } = liveSession(t, { flags: ['--clipboard-images'], script: PASTER })
   const { api, rows, audit } = await open()
   await until(() => lines('pastes').includes('ok'), 'a first paste to work')
   assert.equal(audit().length, 1)
@@ -304,7 +309,9 @@ test('a session that started with clipboard images off cannot turn them on live:
   const { api, rows, audit } = await open()
   const row = (await rows()).clipboardImages
   assert.deepEqual([row.value, row.source], [false, 'cli'])
-  const on = await (await api('/api/settings', { name: 'clipboardImages', value: true })).json()
+  const bare = await api('/api/settings', { name: 'clipboardImages', value: true })
+  assert.equal(bare.status, 400, 'turning images on needs its confirmation')
+  const on = await (await api('/api/settings', { name: 'clipboardImages', value: true, confirm: settingDef('clipboardImages').loosens(true) })).json()
   assert.equal(on.live, false)
   const pending = (await rows()).clipboardImages
   assert.deepEqual([pending.value, pending.applied, pending.pendingRestart], [true, false, true])

@@ -6,6 +6,72 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-26
+
+The third release, still an experimental one. It fixes security problems in 0.0.2,
+so please upgrade. If you used 0.0.2, two things behave differently:
+
+- Pasting an image is off until you turn it on with `--clipboard-images`, or
+  `vajra settings set clipboardImages on --global`.
+- Vajra refuses to start where a session could change Vajra's own settings or
+  reach its records, for example with `XDG_CONFIG_HOME` set to a folder an agent
+  gets.
+
+### Added
+
+- **Choose helpers in the dashboard (experimental).** A Helpers window sets which
+  agents may help `vajra claude` and `vajra opencode`, with which models and
+  files, and how much: minutes for each task, tasks in a session, and tasks and
+  minutes a day. It is saved for every project or for one, and is off until you
+  allow it. OpenCode can now hand out tasks too, to Codex and
+  Claude. A running session can
+  turn its helpers off at once.
+- **Codex can be a helper (experimental).** `vajra --delegate <file> claude` can
+  now hand a task to Codex as well as OpenCode. It gets your Codex login and
+  settings read-only in a temporary Codex home, without the key that renews the
+  login and without your saved conversations. A result that holds the login is
+  refused.
+  Codex's own sandbox is off there, because it cannot start inside Vajra's.
+- **Claude can be a helper too (experimental).** Claude can hand a task to a second
+  Claude, for example one with a smaller model. It gets a copy of your login that
+  cannot be renewed, in a temporary folder, and none of your settings,
+  instructions, skills or saved conversations. It has no agents of its own, no web
+  search, and no access to your account's connectors.
+
+### Documentation
+
+- The docs said that Codex runs its own sandbox inside Vajra's. With Codex 0.180.0
+  it cannot start there, and the commands Codex runs fail. [Agents](docs/agents.md)
+  now says how to turn it off.
+
+### Security
+
+- **Vajra's own settings and records stay out of an agent's reach wherever you
+  keep them.** With `XDG_CONFIG_HOME` or `XDG_STATE_HOME` set to a folder an agent
+  gets, such as `~/.claude`, a session could change the settings or reach the
+  records and control sockets. The same went for a link in such a folder, and for a
+  `PATH` entry right beside the default folders, such as `~/.local/state/bin`. Vajra
+  now refuses to start there and says why.
+- **Pasting an image is now off by default.** The check that you were at the
+  keyboard could be met by the agent itself, because a terminal's automatic answer
+  to a program counts as input. In 0.0.2 an agent could therefore read an image you
+  had copied while you were away. Turn it on with `--clipboard-images` for one run,
+  or `vajra settings set clipboardImages on --global`; while it is on, the agent can
+  read any image you copy. In 0.0.2, use `--no-clipboard-images`. Text was never
+  read.
+- **Programs Vajra starts itself are not taken from an agent's folders.** If your
+  `PATH` names a folder an agent can write, such as a project's
+  `node_modules/.bin`, a program one session left there under the name `git` or
+  `du` ran outside the sandbox when a later session started. Vajra now skips such
+  folders when it looks for `git`, `du`, the clipboard tools, `xdg-open` and what
+  `vajra doctor --fix` runs. Your own shell still uses your `PATH` as it is.
+- **More Git setups are protected.** In four uncommon setups, a command could
+  change what your next Git command ran outside the sandbox: an include path that
+  leaves a writable folder by `..`; a hook or config file with a second name (a
+  hard link) in a writable folder; a hooks folder or file named by a conditional
+  include that is not in use yet; and a `~/.gitconfig` that links into a writable
+  folder. Vajra now keeps the files read-only, or refuses to start and says why.
+
 ## [0.0.2] - 2026-12-22
 
 The second release, still an experimental one. If you used 0.0.1, four things

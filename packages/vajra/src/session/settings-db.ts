@@ -1,4 +1,5 @@
 import { dbPresent, withDb } from './permissions-db.js'
+import { HELPER_MAINS, parseHelperPolicy, type HelperMain, type HelperPolicy } from '../delegate/stored.js'
 import { checkSettingName, isSettingName, parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue, type SettingValues } from '../settings/registry.js'
 
 // Defaults stored for one project, in vajra.db beside the permission records. Not in the checkout: a repository cannot
@@ -20,6 +21,10 @@ export interface ProjectDefaults {
   // database could hold), reported so a launch can say it ignored them and not apply them silently.
   ignored: string[]
 }
+
+// Rows of the same table that are not settings: which helpers one main agent may use in this project.
+const helperRow = (main: HelperMain): string => `helpers.${main}`
+const HELPER_ROWS = new Set(HELPER_MAINS.map(helperRow))
 
 function decode(name: string, text: string | null): { value: SettingValue } | { ignored: string } | null {
   if (text === null) return null
@@ -45,6 +50,7 @@ export function readProjectDefaults(activityDir: string, project: string): Proje
       WHERE seq IN (SELECT MAX(seq) FROM project_settings WHERE project = ? GROUP BY name) ORDER BY name`).all(project)
     for (const row of rows) {
       const name = String(row.name)
+      if (HELPER_ROWS.has(name)) continue
       const decoded = decode(name, row.value === null ? null : String(row.value))
       if (decoded === null) continue
       if ('ignored' in decoded) ignored.push(decoded.ignored)
@@ -80,9 +86,26 @@ export function projectDefaultHistory(activityDir: string, project: string): Pro
   if (!dbPresent(activityDir)) return []
   return withDb(activityDir, db => db.prepare('SELECT seq, name, value, recorded_at FROM project_settings WHERE project = ? ORDER BY seq')
     .all(project)
+    .filter(row => !HELPER_ROWS.has(String(row.name)))
     .map(row => {
       let value: SettingValue | null = null
       try { if (row.value !== null) value = JSON.parse(String(row.value)) as SettingValue } catch {}
       return { seq: Number(row.seq), name: String(row.name), value, recordedAt: Number(row.recorded_at) }
     }))
+}
+
+// This project's own choice of helpers, or null when it has none and the general one applies. A stored value that cannot be read throws: falling back to the general choice could allow what this project was told not to.
+export function readProjectHelpers(activityDir: string, project: string, main: HelperMain): HelperPolicy | null {
+  if (!dbPresent(activityDir)) return null
+  const row = withDb(activityDir, db => db.prepare('SELECT value FROM project_settings WHERE project = ? AND name = ? ORDER BY seq DESC LIMIT 1').get(project, helperRow(main)))
+  if (row === undefined || row.value === null) return null
+  return parseHelperPolicy(JSON.parse(String(row.value)), main)
+}
+
+export function writeProjectHelpers(activityDir: string, project: string, main: HelperMain, value: Record<string, unknown> | null, now = Date.now()): void {
+  if (project === '' || project.length > 4096) throw new SettingsError('the project must be a folder path')
+  const encoded = value === null ? null : JSON.stringify(parseHelperPolicy(value, main).kept)
+  withDb(activityDir, db => {
+    db.prepare('INSERT INTO project_settings (project, name, value, recorded_at) VALUES (?, ?, ?, ?)').run(project, helperRow(main), encoded, now)
+  })
 }

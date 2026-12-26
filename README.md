@@ -16,7 +16,7 @@ start rather than run a weaker sandbox.
 
 ## Install
 
-Vajra 0.0.2 is experimental. It needs Linux on x86_64 or arm64 with glibc,
+Vajra 0.0.3 is experimental. It needs Linux on x86_64 or arm64 with glibc,
 Node 22.13 or later and bubblewrap:
 
 ```bash
@@ -153,10 +153,12 @@ Read this before trusting Vajra with an agent you do not trust:
 - **A command rule with words stops mistakes, not a determined agent.** The
   full path, another tool or a few lines of code get round `npm publish`. Keep
   the registry off the allowlist if publishing must be impossible.
-- **An image you copy can be read by the agent** while you are at the keyboard,
-  unless you start with `--no-clipboard-images`. Clipboard text is never read.
-- **A helper's reading can come back to Claude** (`--delegate`, experimental),
-  OpenCode's own login and saved conversations included.
+- **An image you copy can be read by the agent** in a session started with
+  `--clipboard-images` (off by default), even while you are away. Clipboard text
+  is never read.
+- **A helper's reading can come back to the main agent** (experimental, off until
+  you allow helpers), including the helper's own login and, for OpenCode, its
+  saved conversations.
 - **Git commit mode** lets the agent move any branch, and some hidden Git
   state is detected after the fact rather than prevented.
 - **The dashboard token is powerful, and sits on a command line.** Anyone
@@ -186,7 +188,7 @@ that proves it, and the residual risks — is in
 - [Quick start](docs/quickstart.md) — install, first run,
   allowing a host, restarting a session.
 - [Command reference](docs/cli.md) — every command, flag and exit code.
-- [Supported systems](docs/support.md) — the 0.0.2 support promise:
+- [Supported systems](docs/support.md) — the 0.0.3 support promise:
   kernel, architecture, agents and ecosystems.
 - [Session policy](docs/project-policy.md) — the policy-file format you can
   pass for one run with `--policy`, and why a checkout `.vajra.json` is

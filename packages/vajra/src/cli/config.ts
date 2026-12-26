@@ -305,7 +305,7 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
   if (effective?.git !== undefined) lines.push(`git: ${effective.git} (source: ${from(effective.gitSource)})`)
   else lines.push(`git: read-only (source: built-in)`)
   lines.push(`tracing: ${effective?.tracing ?? 'exec'} (source: ${from(effective?.tracingSource)})`)
-  lines.push(`clipboardImages: ${effective?.clipboardImages === false ? 'off' : 'on'} (source: ${from(effective?.clipboardImagesSource)})`)
+  lines.push(`clipboardImages: ${effective?.clipboardImages === true ? 'on' : 'off'} (source: ${from(effective?.clipboardImagesSource)})`)
   const userNetwork = effective?.network
   const agentPresets = agent === 'default' ? AGENTS.flatMap(profile => [...profile.networkPresets]) : [...(AGENTS.find(profile => profile.name === agent)?.networkPresets ?? [])]
   let ecosystemPresets: string[] = []
@@ -357,6 +357,9 @@ function showLines(config: UserConfig | null, env: Readonly<Record<string, strin
     lines.push(`limits.maxDisk: ${formatSize(defaultDiskCapAt(defaultPath))} (source: built-in)`)
   }
   lines.push(`limits.maxProcesses: ${limits?.maxProcesses ?? 'none'} (source: ${from(limitsSources?.maxProcesses)})`)
+  const helpers = effective?.helpers
+  const allowed = helpers?.ceiling === null || helpers === undefined ? null : [...helpers.ceiling.helpers].map(([name, models]) => `${name} (${models.join(', ')})`)
+  lines.push(`helpers: ${allowed === null ? 'off' : allowed.join(', ')} (source: ${helpers === undefined ? 'built-in' : `agents.${agent}`}); chosen in the dashboard, where a project can have its own`)
   return lines
 }
 

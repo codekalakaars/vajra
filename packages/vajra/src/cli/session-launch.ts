@@ -1,6 +1,6 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
@@ -15,7 +15,8 @@ import { floorLimits, limitsSettingsJson, processLimitRank, type LimitSource, ty
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
-import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes } from '../guard/agents.js'
+import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes, type HelperSettings } from '../guard/agents.js'
+import { helperLogin } from '../delegate/login.js'
 import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from '../guard/opencode-args.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
@@ -45,6 +46,7 @@ import { resolveSettings, SETTINGS, SOURCE_TEXT, settingText, type ResolvedSetti
 import { cliSettingValues, globalSettingValues } from '../settings/layers.js'
 import { currentActivityLog } from '../activity/session.js'
 import { DELEGATE_DIR } from '../delegate/broker.js'
+import { ownRecords } from '../delegate/protected.js'
 import { writeDelegateShim } from '../delegate/client.js'
 import { CLIP_DIR, TYPING_WINDOW_MS, startBroker, terminalInputAge, type Broker } from '../session/clipboard.js'
 import { cpuMaxValue, parsePidsEvents, resolveSessionCgroup, SANDBOX_CGROUP_DIR, type CgroupLimits, type CgroupMode, type CreatedCgroup } from '../session/cgroup.js'
@@ -82,6 +84,9 @@ export interface SessionLaunch {
   cleanup: () => void
   gitAudit: GitAuditSnapshot | null
   gitConfigScrubbed: ScrubbedConfigMount[]
+  settingsFds?: readonly number[]
+  // A temporary folder outside the project cache, which the disk cap must count too.
+  temporaryRoot?: string
   traceSocket?: { outerFd: number; innerFd: number }
   inbound?: { dir: string; ports: number[] }
   cgroup?: { path: string; name: string; parentDir: string; mode: 'auto' | 'explicit'; limits: CgroupLimits; pidsMaxEvents?: number }
@@ -115,6 +120,10 @@ export interface SessionLaunchOptions {
   noConfigGrants?: boolean
   // Folders this session must not reach, checked against everything mounted for it.
   keepOut?: readonly string[]
+  keepUnchanged?: readonly string[]
+  lockAgentSettings?: boolean
+  // The login a helper gets, already read by whoever starts it. The session never reads the user's own file.
+  agentLogin?: string
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
   sessionPolicyOrigin?: string
   /** Bind git config files unscrubbed: credentials in them become readable in the shell. */
@@ -508,20 +517,95 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
 }
 
 // The last word on a helper's view: read from the mounts bubblewrap is about to make, so it holds for every way a folder can get in. Nothing writable may overlap a folder the session must not reach, and nothing readable may hold one. A readable folder inside one is left alone: that is where its program may be installed.
-export function refuseReach(keepOut: readonly string[], bwrapArgs: readonly string[]): void {
-  if (keepOut.length === 0) return
+export function refuseReach(
+  keepOut: readonly string[],
+  bwrapArgs: readonly string[],
+  pinnedSettings: readonly { path: string; number: number }[] = [],
+  helperHomes: readonly string[] = [],
+  unchanged: readonly string[] = [],
+): void {
+  if (keepOut.length === 0 && helperHomes.length === 0 && unchanged.length === 0) return
   const holds = (folder: string, path: string): boolean => folder === '/' || path === folder || path.startsWith(`${folder}/`)
   const end = bwrapArgs.indexOf('--')
   for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
     if (!flag.startsWith('--') || !/bind|overlay/.test(flag)) continue
     // Another kind of mount would need reading in its own way, so it is refused until someone adds it here.
-    if (flag !== '--bind' && flag !== '--ro-bind') throw new Error(`vajra: this session uses ${flag}, which cannot be checked against the folders it must not reach; refusing to start`)
-    const source = realPathAnywhere(bwrapArgs[index + 1] as string)
+    const pinned = flag === '--ro-bind-fd'
+      ? pinnedSettings.find(entry => String(entry.number) === bwrapArgs[index + 1] && entry.path === bwrapArgs[index + 2])
+      : undefined
+    if (flag !== '--bind' && flag !== '--ro-bind' && pinned === undefined) throw new Error(`vajra: this session uses ${flag}, which cannot be checked against the folders it must not reach; refusing to start`)
+    const source = pinned?.path ?? realPathAnywhere(bwrapArgs[index + 1] as string)
     for (const wanted of keepOut) {
       const kept = realPathAnywhere(wanted)
       if (holds(source, kept) || (flag === '--bind' && holds(kept, source))) throw new Error(`vajra: this session would reach ${kept} through ${source}, which it must not; refusing to start`)
     }
+    for (const wanted of flag === '--bind' ? unchanged : []) {
+      const kept = realPathAnywhere(wanted)
+      if (holds(source, kept) || holds(kept, source)) throw new Error(`vajra: this session could change ${kept} through ${source}, which it must not; refusing to start`)
+    }
+    for (const home of helperHomes) {
+      if (pinned === undefined && (holds(source, home) || holds(home, source))) {
+        throw new Error(`vajra: this session would expose the original agent home ${home} through ${source}; refusing to start`)
+      }
+    }
   }
+}
+
+// Every place the kernel passes on its way along a path, the end last, also when that is not there yet. Whoever can change one of them, link or folder, decides where the path leads next time.
+export function placesAlong(path: string): string[] {
+  const places: string[] = []
+  const left = resolve(path).split('/')
+  let at = '/'
+  let links = 0
+  while (left.length > 0) {
+    const part = left.shift() as string
+    if (part === '' || part === '.') continue
+    if (part === '..') { at = dirname(at); continue }
+    const next = join(at, part)
+    places.push(next)
+    let target: string | null = null
+    try { target = readlinkSync(next) } catch { /* not a link */ }
+    // The kernel gives up after 40, and so does the path.
+    if (target === null || (links += 1) > 40) { at = next; continue }
+    if (isAbsolute(target)) at = '/'
+    left.unshift(...target.split('/'))
+  }
+  return places
+}
+
+// Vajra's settings and records are out of view in the default places. XDG_CONFIG_HOME, XDG_STATE_HOME or a PATH entry beside them can put them in a folder an agent gets, so every session is checked, by its finished mounts.
+export function refuseOwnPlaces(bwrapArgs: readonly string[], projectRoot: string, create: readonly string[], env: NodeJS.ProcessEnv = process.env): void {
+  const holds = (folder: string, path: string): boolean => folder === '/' || path === folder || path.startsWith(`${folder}/`)
+  // The file, not its folder: records and what stands in for an agent's folder may be kept beside it.
+  const settings = join(realPathAnywhere(dirname(userConfigPath(env))), basename(userConfigPath(env)))
+  // Records inside the project are refused before a launch is prepared (stateInsideProject).
+  const records = ownRecords(env).map(realPathAnywhere).filter(place => !holds(projectRoot, place))
+  const refuse = (what: string, through: string, fix: string): never => { throw new Error(`this session ${what} through ${displaySafe(through)}, so it does not start. Set ${fix} to a folder that no agent gets, or take away the PATH entry or grant that opens this one`) }
+  const along = { settings: placesAlong(userConfigPath(env)), records: placesAlong(dirname(activityRoot(env))) }
+  const end = bwrapArgs.indexOf('--')
+  for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
+    if (flag !== '--bind' && flag !== '--ro-bind') continue
+    const source = realPathAnywhere(bwrapArgs[index + 1] as string)
+    // Reading is enough here: a control socket answers whoever can open it.
+    if (records.some(place => holds(source, place) || (flag === '--bind' && holds(place, source))) || (flag === '--bind' && source !== projectRoot && along.records.some(place => holds(source, place)))) refuse(`could reach Vajra's records and control sockets in ${displaySafe(dirname(records[0] as string))}`, source, 'XDG_STATE_HOME')
+    // The project itself is mounted whole and is never writable as a whole; each part that is has a mount of its own.
+    if (flag === '--bind' && source !== projectRoot && along.settings.some(place => holds(source, place))) refuse(`could change Vajra's settings in ${displaySafe(settings)}`, source, 'XDG_CONFIG_HOME')
+  }
+  if (!holds(projectRoot, settings)) return
+  // A right to add files is not a mount. What is not there yet can be added where the last folder that is there allows it; and a file that is there loses its read-only mount when the host replaces it, and is then one more file to add.
+  let last = dirname(settings)
+  while (last !== projectRoot && !existsSync(last)) last = dirname(last)
+  const folder = relative(projectRoot, last)
+  if (create.includes(folder === '' ? '' : `${folder}/`)) refuse(`could change Vajra's settings in ${displaySafe(settings)}`, 'the files it may add in the project', 'XDG_CONFIG_HOME')
+}
+
+// In a project that would hold the settings, such as the home folder, the agent may add files at the top. Vajra's folder is made first, before the rights are laid out, and is then like any folder that was there: not the agent's to fill.
+// It stays if the start then fails: taking it away could take it from another session that has just started.
+export function keepSettingsPlace(projectRoot: string, env: NodeJS.ProcessEnv = process.env): void {
+  const folder = realPathAnywhere(dirname(userConfigPath(env)))
+  if (!folder.startsWith(`${projectRoot}/`) || existsSync(folder)) return
+  // If it cannot be made, refuseOwnPlaces decides.
+  try { mkdirSync(folder, { recursive: true, mode: 0o700 }) } catch { /* see above */ }
 }
 
 // A bind of the Codex home preserves ordinary saves, including rename. A child mount on that
@@ -565,6 +649,67 @@ function preparePrivateServiceDirs(paths: readonly string[], projectRoot: string
     }
   }
   return mounts
+}
+
+interface HelperSettingsMount {
+  host: string
+  source: string
+  entries: { fd: number; path: string }[]
+}
+
+function prepareHelperSettings(spec: HelperSettings, temp: string, index: number, fds: number[], agentLogin: string | undefined): HelperSettingsMount {
+  const host = realPathAnywhere(spec.home)
+  const source = join(temp, `agent-home-${index}`)
+  mkdirSync(source, { mode: 0o700 })
+  chmodSync(source, 0o700)
+  for (const name of spec.serviceDirs) mkdirSync(join(source, name), { mode: 0o700 })
+  const entries: HelperSettingsMount['entries'] = []
+  const result = { host, source, entries }
+  if (agentLogin !== undefined) {
+    // Beside the helper's home, where nothing in the session can reach it but through this mount.
+    const copy = join(temp, `agent-login-${index}`)
+    writeFileSync(copy, JSON.stringify(helperLogin(agentLogin, spec.loginFormat)), { flag: 'wx', mode: 0o600 })
+    const fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW)
+    fds.push(fd)
+    writeFileSync(join(source, spec.login), '', { flag: 'wx', mode: 0o600 })
+    entries.push({ path: join(host, spec.login), fd })
+  }
+  let homeFd: number
+  try {
+    homeFd = openSync(host, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result
+    throw new Error(`vajra: cannot open agent settings folder ${host}; refusing to start: ${error}`)
+  }
+  try {
+    // Resolve the entries through the open home and hand bubblewrap their checked descriptors.
+    // Host saves can replace names without changing what the helper initially gets.
+    const openedHome = `/proc/self/fd/${homeFd}`
+    const files = new Set([...spec.files, ...readdirSync(openedHome).filter(name => spec.existingFile?.(name) === true)])
+    for (const [name, directory] of [...Array.from(files, name => [name, false] as const), ...spec.directories.map(name => [name, true] as const)]) {
+      const path = join(host, name)
+      const candidate = join(openedHome, name)
+      const info = lstatSync(candidate, { throwIfNoEntry: false })
+      if (info === undefined) continue
+      if (info.isSymbolicLink()) throw new Error(`vajra: agent settings path ${path} is a symbolic link. Replace it with a real ${directory ? 'directory' : 'file'}`)
+      if (directory ? !info.isDirectory() : !info.isFile()) {
+        throw new Error(`vajra: agent settings path ${path} must be a ${directory ? 'directory' : 'regular file'}`)
+      }
+      // A second name could be of a file the helper must not read, such as a saved conversation.
+      if (!directory && info.nlink > 1) throw new Error(`vajra: agent settings path ${path} has a second name (a hard link). Replace it with a copy`)
+      const fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
+      fds.push(fd)
+      const opened = fstatSync(fd)
+      if (opened.dev !== info.dev || opened.ino !== info.ino) throw new Error(`vajra: agent settings path ${path} changed while opening it`)
+      const placeholder = join(source, name)
+      if (directory) mkdirSync(placeholder, { mode: 0o700 })
+      else writeFileSync(placeholder, '', { flag: 'wx', mode: 0o600 })
+      entries.push({ path, fd })
+    }
+  } finally {
+    closeSync(homeFd)
+  }
+  return result
 }
 
 export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: string[] | null, options: SessionLaunchOptions = {}): SessionLaunch {
@@ -616,6 +761,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const enforcement = judgeEnforcement(currentCapabilities(process.env), process.env)
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(process.env[ALLOW_ROOT] === '1' ? { [ALLOW_ROOT]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
   for (const profile of resolution.chosen) Object.assign(vajraOverrides, profile.setEnv ?? {})
+  for (const profile of options.lockAgentSettings === true ? resolution.chosen : []) {
+    for (const name of profile.helperSettings?.({ home, env: developerEnv }).withoutEnv ?? []) delete developerEnv[name]
+  }
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = resolution.direct
   const chosen = resolution.chosen
@@ -629,7 +777,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     standaloneAdded = adjusted.length !== options.command.length - 1
     launchCommand = [options.command[0] as string, ...adjusted]
   }
-  const madeState = createAgentState(direct && chosen.length === 1 ? chosen : [], rawShellEnv)
+  const isolatedProfiles = options.lockAgentSettings === true ? chosen.filter(profile => profile.helperSettings !== undefined) : []
+  const madeState = createAgentState(direct && chosen.length === 1 && isolatedProfiles.length === 0 ? chosen : [], rawShellEnv)
   const envAgentProfiles = chosen
   const confinedEnv = buildConfinedEnv({
     policy: policy.env,
@@ -670,6 +819,15 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   }
 
   const cacheDir = projectCacheDir(projectRoot, home)
+  for (const profile of isolatedProfiles) {
+    const spec = profile.helperSettings?.({ home, env: rawShellEnv })
+    if (spec === undefined) continue
+    const agentHome = realPathAnywhere(spec.home)
+    const cache = realPathAnywhere(cacheDir)
+    if (agentHome === '/' || agentHome === cache || isUnder(agentHome, cache)) {
+      throw new Error(`vajra: the project cache is inside the original agent home ${agentHome}; refusing to start`)
+    }
+  }
   ensureProjectCache(cacheDir)
   // Startup lines are built for the terminal they will be printed on: wrapped to its width there, and one stable line per label when stderr is piped.
   const outputWidth = terminalWidth(process.stderr)
@@ -682,11 +840,15 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   const shims = mkdtempSync(join(outerTmpdir(), 'vajra-shims-'))
   chmodSync(shims, 0o700)
-  // The run's clipboard broker is made on first use in runSession, so the images it saved last through a restart. Whether this launch's shell gets it is the setting's decision (--no-clipboard-images is its flag; a default or the Settings tab can turn it off too), and a headless run never does.
-  const clipboardOn = options.clipboardBroker !== undefined && resolution.settings.clipboardImages.value !== false && options.headless !== true
+  // The run's clipboard broker is made on first use in runSession, so the images it saved last through a restart. Whether this launch's shell gets it is the setting's decision (off unless --clipboard-images, a default or the Settings tab turns it on), and a headless run never does.
+  const clipboardOn = options.clipboardBroker !== undefined && resolution.settings.clipboardImages.value === true && options.headless !== true
   const broker: Broker | null = clipboardOn && options.clipboardBroker !== undefined ? options.clipboardBroker() : null
   broker?.setServing(true)
-  const tmpSource = mkdtempSync(join(cacheDir, 'view-tmp-'))
+  const isolatedHome = isolatedProfiles.length !== 0
+  const tmpSource = mkdtempSync(join(isolatedHome ? '/tmp' : cacheDir, 'view-tmp-'))
+  const forgetTmp = isolatedHome ? removeIfKilled([tmpSource]) : undefined
+  const sessionTmpSource = isolatedHome ? join(tmpSource, 'tmp') : tmpSource
+  if (isolatedHome) mkdirSync(sessionTmpSource, { mode: 0o700 })
   chmodSync(tmpSource, 0o700)
   const tmpDir = `/tmp/${tmpSource.split('/').at(-1)}`
   const runtimeDir = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
@@ -722,13 +884,33 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const linkedWritePaths = linkedCommit && linkedWorktree ? linkedWorktree.writableGrants : []
   // Folders holding a socket the shell may ask something of Vajra through.
   const askDirs = [...(broker === null ? [] : [CLIP_DIR]), ...(options.delegateDir === undefined ? [] : [DELEGATE_DIR])]
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths)
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths, options.lockAgentSettings === true)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
-  const privateServiceMounts = preparePrivateServiceDirs(
-    grantPolicy.privateServiceDirs,
-    projectRoot,
-    grants.readWrite,
-  )
+  const privateServiceMounts = preparePrivateServiceDirs(grantPolicy.privateServiceDirs, projectRoot, grants.readWrite)
+  const settingsFds: number[] = []
+  const helperHomes: HelperSettingsMount[] = []
+  const closeSettingsFds = (): void => {
+    for (const fd of settingsFds.splice(0)) closeSync(fd)
+  }
+  const overlaps = (first: string, second: string): boolean => first === second || isUnder(first, second) || isUnder(second, first)
+  try {
+    for (const [index, spec] of (grantPolicy.helperSettings ?? []).entries()) {
+      const helperHome = realPathAnywhere(spec.home)
+      if (helperHome === '/' || overlaps(projectRoot, helperHome) || helperHome === home || isUnder(helperHome, home) || overlaps(helperHome, tmpSource)) {
+        throw new Error(`vajra: cannot mount a temporary agent home at ${helperHome}; refusing to start`)
+      }
+      const mount = prepareHelperSettings(spec, tmpSource, index, settingsFds, options.agentLogin)
+      helperHomes.push(mount)
+      grantPolicy.readWrite = [...grantPolicy.readWrite.filter(path => !overlaps(path, mount.host)), mount.host]
+      grantPolicy.readExecute = [...grantPolicy.readExecute.filter(path => path !== mount.host && !isUnder(mount.host, path)), ...mount.entries.map(entry => entry.path)]
+    }
+  } catch (error) {
+    closeSettingsFds()
+    for (const dir of [shims, tmpSource]) rmSync(dir, { recursive: true, force: true })
+    forgetTmp?.()
+    scrubStore.cleanup()
+    throw error
+  }
   // Landlock's rule on the host-backed parent does not reach the tmpfs mounted at each child.
   for (const path of privateServiceMounts) {
     if (grants.readWrite.includes(dirname(path)) && !grantPolicy.readWrite.includes(path)) grantPolicy.readWrite.push(path)
@@ -759,7 +941,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // starts, and the folder in the shell is a real one whose changes persist in the copy. Seeding happens
   // here, on the host, before anything is mounted; a copy that cannot be made refuses the start rather
   // than fall back to a session whose state would vanish or leak.
-  const redirectedMounts: { source: string; dest: string }[] = []
+  const redirectedMounts: { source: string; dest: string }[] = helperHomes.map(({ source, host }) => ({ source, dest: host }))
   const redirectedSkipped: string[] = []
   let redirectedSkippedCount = 0
   {
@@ -793,8 +975,11 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       redirectedMounts.push({ source: realpathSync(spec.source), dest })
     }
   }
-  const viewReadOnlyGrants = grants.readOnly.filter(path => !concealedPaths.has(path))
-  const viewReadWriteGrants = grants.readWrite.filter(path => !concealedPaths.has(path))
+  const inHelperHome = (path: string): boolean => helperHomes.some(({ host }) => path === host || isUnder(host, path))
+  const viewReadOnlyGrants = grants.readOnly.filter(path => !concealedPaths.has(path) && !inHelperHome(path))
+  const viewReadWriteGrants = grants.readWrite.filter(path => !concealedPaths.has(path) && !inHelperHome(path))
+  const reportedReadOnlyGrants = [...grants.readOnly.filter(path => !inHelperHome(path)), ...helperHomes.flatMap(mount => mount.entries.map(entry => entry.path))]
+  const reportedReadWriteGrants = [...grants.readWrite.filter(path => !inHelperHome(path)), ...helperHomes.map(mount => mount.host)]
   const workingDir = options.workingDir ?? projectRoot
   const quiet = options.headless === true || options.verbose !== true
   // `--trace`: one end stays with the outer supervisor; the other is passed to bubblewrap as an inherited fd and reaches the inner guard as fd 3, where it is closed before the command runs.
@@ -839,6 +1024,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   if (resolution.userPresetIgnored) messages.push('vajra: preset from your configuration ignored because a session policy is in force; the policy wins\n')
   messages.push(...resolution.floorLines)
   messages.push(...resolution.settingsNotes)
+  if (resolution.settings.clipboardImages.source === 'cli' && clipboardOn) messages.push('vajra: warning: --clipboard-images: the agent can read any image you copy while this session runs, even while you are away\n')
   // A default (or a Settings-tab choice) that loosens something is said at the start, with where it came from, so it is never a surprise: a flag typed for the run already prints its own warning.
   for (const def of SETTINGS) {
     const chosen = resolution.settings[def.name]
@@ -1039,9 +1225,9 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   ].filter(mount => existsSync(mount.source))
   // The linked worktree's pieces are mounted by the view plan, never as generic grants: a generic bind of a writable piece would land before the plan's read-only pins over it.
   const linkedGrantPaths = new Set([...(linkedWorktree?.grants ?? []), ...linkedWritePaths, ...(linkedCommit && linkedWorktree ? [join(linkedWorktree.commonDir, 'logs'), ...linkedWorktree.protectedBinds] : [])])
-  const readWriteGrants = [...viewReadWriteGrants.filter(path => !linkedGrantPaths.has(path)).map(path => ({ source: path, dest: path })), { source: tmpSource, dest: tmpDir }]
+  const readWriteGrants = [...viewReadWriteGrants.filter(path => !linkedGrantPaths.has(path)).map(path => ({ source: path, dest: path })), { source: sessionTmpSource, dest: tmpDir }]
   const homeAliases = grantPolicy.viewAliases.filter(alias => isUnder(home, alias.path))
-  const boundRoots = [...grants.readOnly, ...grants.readWrite, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64', projectRoot]
+  const boundRoots = [...viewReadOnlyGrants, ...viewReadWriteGrants, '/usr', '/etc', '/bin', '/sbin', '/lib', '/lib64', projectRoot]
   const isBound = (path: string) => boundRoots.some(root => path === root || path.startsWith(`${root}/`))
   const symlinkAliases = grantPolicy.viewAliases.filter(alias => !isUnder(home, alias.path) && !isBound(alias.path))
   const homeEntries = [
@@ -1057,7 +1243,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const homeStage = stageHome(home, homeEntries, homeAliases)
 
   // If Vajra is killed (SIGKILL cannot be caught) these would stay behind: a helper removes them when this process is gone.
-  const forgetKilled = removeIfKilled([shims, tmpSource, homeStage, ...(broker === null ? [] : [broker.dir]), ...(options.delegateDir === undefined ? [] : [options.delegateDir]), ...(scrubStore.directory ? [scrubStore.directory] : [])])
+  const forgetKilled = removeIfKilled([shims, ...(isolatedHome ? [] : [tmpSource]), homeStage, ...(broker === null ? [] : [broker.dir]), ...(options.delegateDir === undefined ? [] : [options.delegateDir]), ...(scrubStore.directory ? [scrubStore.directory] : [])])
 
   let createdCgroup: CreatedCgroup | undefined
   let cgroupUnavailable: SessionLaunch['cgroupUnavailable']
@@ -1090,11 +1276,18 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     }
     return { path: createdCgroup.path, name: createdCgroup.name, parentDir: createdCgroup.parentDir, mode, limits: cgroupOptions.limits }
   })()
+  // fd 3 stays available for tracing. Each bind consumes its descriptor before the guard runs.
+  const pinnedSettings = helperHomes.flatMap(mount => mount.entries).map((entry, index) => ({ ...entry, number: index + 4 }))
   let args: string[]
   try {
-    args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, privateServiceMounts, workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
-    refuseReach(options.keepOut ?? [], args)
+    if (pinnedSettings.some(({ fd }, index) => fd !== settingsFds[index]) || pinnedSettings.length !== settingsFds.length) throw new Error('vajra: the agent settings to mount do not match the files that were checked; refusing to start')
+    args = bubblewrapArgs({ projectRoot, view, command: inner, readOnlyGrants: viewReadOnlyGrants.filter(path => path !== SHIM_DIR && !linkedGrantPaths.has(path)), readWriteGrants, viewAliases: symlinkAliases, home: { source: homeStage, dest: home }, readOnlyMounts, concealedDirs: concealedMounts, redirectedMounts, privateServiceMounts, lockedSettings: pinnedSettings.map(({ path, number }) => ({ path, fd: number })), workingDir, ...(restricted ? { network: { socketPath: (options.network as NetworkSession).socketPath, sandboxSocketPath: SANDBOX_EGRESS_SOCKET, ...(inbound === undefined ? {} : { inboundDir: inbound.dir }) } } : {}), ...(createdCgroup === undefined ? {} : { cgroup: { source: createdCgroup.path, dest: SANDBOX_CGROUP_DIR } }) })
+    // Everything the agent keeps on this machine, not only its home: a program linked into its cache would open that.
+    const agentState = isolatedProfiles.flatMap(profile => profile.write({ home, env: rawShellEnv })).map(realPathAnywhere)
+    refuseReach(options.keepOut ?? [], args, pinnedSettings, [...helperHomes.map(mount => mount.host), ...agentState], options.keepUnchanged ?? [])
+    refuseOwnPlaces(args, projectRoot, policy.create)
   } catch (error) {
+    closeSettingsFds()
     createdCgroup?.cleanup()
     throw error
   }
@@ -1121,13 +1314,15 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       commandMasks: masks.map(({ program, dest }) => ({ program, dest })),
       clipboard: { images: broker !== null },
       view: { writable: [...view.writable], creatable: [...view.creatable], hidden: [...view.hidden] },
-      kernel: { project: policy.kernel, readOnly: [...grants.readOnly], readWrite: [...grants.readWrite], cache: cacheDir, tmp: tmpDir },
+      kernel: { project: policy.kernel, readOnly: reportedReadOnlyGrants, readWrite: reportedReadWriteGrants, cache: cacheDir, tmp: tmpDir },
       ignored: resolution.floorLines.map(line => line.trim()),
       settings: Object.fromEntries(SETTINGS.map(def => [def.name, { value: resolution.settings[def.name].value, source: resolution.settings[def.name].source }])),
       consent: { trusted: resolution.consent.trusted, fileHash: resolution.consent.fileHash, looser: resolution.consent.loose.map(item => item.key) },
     },
     gitAudit,
     gitConfigScrubbed: [...view.gitConfigScrubbed, ...globalScrubMounts],
+    ...(settingsFds.length === 0 ? {} : { settingsFds }),
+    ...(isolatedHome ? { temporaryRoot: tmpSource } : {}),
     ...(traceSocket === undefined ? {} : {
       traceSocket,
       traceZones: {
@@ -1138,8 +1333,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
         granted: [...resolution.grantRead, ...resolution.grantWrite],
         grantRead: [...resolution.grantRead],
         grantWrite: [...resolution.grantWrite],
-        policyRead: [...grants.readOnly],
-        policyWrite: [...grants.readWrite],
+        policyRead: reportedReadOnlyGrants,
+        policyWrite: reportedReadWriteGrants,
         denials: {
           project: projectRoot,
           hidden: view.hidden,
@@ -1153,8 +1348,8 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
             : resolution.policySource === 'dashboard' ? 'the dashboard policy' : `the ${resolution.effectivePreset} session policy`,
           git: policy.git,
           policyFile: join(projectRoot, POLICY_FILE),
-          readOnlyGrants: grants.readOnly,
-          readWriteGrants: grants.readWrite,
+          readOnlyGrants: reportedReadOnlyGrants,
+          readWriteGrants: reportedReadWriteGrants,
           agentState: grantPolicy.agentState.flatMap(state => state.paths),
           toolCache: [cacheDir, tmpDir],
           grantedRead: resolution.grantRead,
@@ -1168,12 +1363,14 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     ...(cgroupUnavailable === undefined ? {} : { cgroupUnavailable }),
     messages,
     ...(noticeBase !== null && restricted && !learning ? { refreshNotice: (allow: readonly string[]) => refreshNotice(shims, { ...noticeBase, network: { mode: 'restricted' as const, allow } }) } : {}),
-    opencodeSessionCapture: join(tmpSource, OPENCODE_CAPTURE_FILE),
+    opencodeSessionCapture: join(sessionTmpSource, OPENCODE_CAPTURE_FILE),
     endLeftovers: () => endSandbox(homeStage),
     cleanup: () => {
+      closeSettingsFds()
       scrubStore.cleanup()
       for (const path of [shims, tmpSource, homeStage]) if (!removeTree(path)) process.stderr.write(`vajra: warning: could not remove ${displaySafe(path)}\n`)
       forgetKilled()
+      forgetTmp?.()
       if (createdCgroup !== undefined) {
         const events = parsePidsEvents(((): string | null => { try { return readFileSync(join(createdCgroup.path, 'pids.events'), 'utf-8') } catch { return null } })())
         if (events !== null && launchCgroup !== undefined) launchCgroup.pidsMaxEvents = events

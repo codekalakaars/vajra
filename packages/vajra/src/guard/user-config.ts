@@ -9,6 +9,8 @@ import { parseOverloadPolicy, type OverloadSettings } from './overload-policy.js
 import { parseLimitsPolicy, type LimitsSettings } from './limits-policy.js'
 import { parseCommandsPolicy, type CommandLayer, type CommandsPolicy } from './command-policy.js'
 import { parseSettingValue, SettingsError } from '../settings/registry.js'
+import { DelegateError } from '../delegate/ceiling.js'
+import { HELPER_MAINS, isHelperMain, parseHelperPolicy, type HelperPolicy } from '../delegate/stored.js'
 
 export { floorLimits } from './limits-policy.js'
 export { floorOverload } from './overload-policy.js'
@@ -20,7 +22,7 @@ export { PolicyFileError }
 export const USER_CONFIG_AGENTS: readonly AgentName[] = AGENTS.map(agent => agent.name)
 
 const TOP_KEYS = new Set(['version', 'default', 'agents'])
-const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits', 'tracing', 'clipboardImages', 'commands'])
+const SETTING_KEYS = new Set(['preset', 'network', 'env', 'grants', 'git', 'overload', 'limits', 'tracing', 'clipboardImages', 'commands', 'helpers'])
 const GRANT_KEYS = new Set(['read', 'write'])
 
 const SYSTEM_DIRS = ['/usr', '/etc', '/var', '/bin', '/sbin', '/opt', '/proc', '/sys', '/dev', '/run', '/tmp']
@@ -59,6 +61,8 @@ export interface UserSettings {
   tracing?: 'off' | 'exec' | 'full' | 'reads'
   clipboardImages?: boolean
   commands?: CommandsPolicy
+  // Only in the section of an agent that can hand out tasks: who may help it, chosen in the dashboard.
+  helpers?: HelperPolicy
   specified: boolean
 }
 
@@ -93,6 +97,7 @@ export interface EffectiveUserSettings {
   clipboardImagesSource?: string
   // The command rules of each section that has any, the default first, so a rule can say which one it came from.
   commands: CommandLayer[]
+  helpers?: HelperPolicy
   defaultContributed: boolean
   agentContributed: boolean
 }
@@ -160,10 +165,10 @@ const emptySettings = (): UserSettings => ({
   grants: { read: [], write: [] }, specified: false,
 })
 
-function parseSettings(value: unknown, path: string, where: string, home: string): UserSettings {
+function parseSettings(value: unknown, path: string, where: string, home: string, agent: AgentName | null = null): UserSettings {
   const record = plainObject(value, path, where)
   for (const key of Object.keys(record)) {
-    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits, tracing, clipboardImages, commands`)
+    if (!SETTING_KEYS.has(key)) fail(path, `unknown key "${key}" in ${where}; known keys are preset, network, env, grants, git, overload, limits, tracing, clipboardImages, commands, helpers`)
   }
   const out = emptySettings()
   out.specified = Object.keys(record).length > 0
@@ -216,6 +221,15 @@ function parseSettings(value: unknown, path: string, where: string, home: string
     }
   }
   if (record.commands !== undefined) out.commands = parseCommandsPolicy(record.commands, path, `${where}.commands`)
+  if (record.helpers !== undefined) {
+    if (!isHelperMain(agent)) fail(path, `${where}.helpers: only ${HELPER_MAINS.map(name => `"agents.${name}"`).join(' and ')} can have helpers`)
+    try {
+      out.helpers = parseHelperPolicy(record.helpers, agent as (typeof HELPER_MAINS)[number])
+    } catch (error) {
+      if (error instanceof DelegateError) fail(path, `${where}: ${error.message}`)
+      throw error
+    }
+  }
   out.grants = parseGrants(record.grants, path, `${where}.grants`, home)
   return out
 }
@@ -304,7 +318,7 @@ export function parseUserConfig(value: unknown, path: string, env: Readonly<Reco
         fail(path, `"agents.${rawName}" duplicates the "agents.${name}" section; keep only one of them`)
       }
       const label = `"agents.${rawName}"`
-      const settings = parseSettings(rawSettings, path, label, home)
+      const settings = parseSettings(rawSettings, path, label, home, name as AgentName)
       validateMerged(path, mergeSettings(defaults, settings), label)
       agents[name as AgentName] = settings
     }
@@ -357,6 +371,16 @@ export function loadUserConfig(path: string = userConfigPath(), env: Readonly<Re
   return parseUserConfig(raw, path, env)
 }
 
+// Every folder outside a project the developer lets some agent write, whichever it is. A file that cannot be used names none here: a session refuses it with its own message.
+export function configuredWriteGrants(env: Readonly<Record<string, string | undefined>> = process.env): string[] {
+  try {
+    const config = loadUserConfig(userConfigPath(env), env)
+    return config === null ? [] : [config.default, ...Object.values(config.agents)].flatMap(section => section.grants.write)
+  } catch {
+    return []
+  }
+}
+
 export function effectiveUserSettings(config: UserConfig, agent: AgentName | null): EffectiveUserSettings {
   const base = config.default
   const over = agent === null ? undefined : config.agents[agent]
@@ -382,6 +406,7 @@ export function effectiveUserSettings(config: UserConfig, agent: AgentName | nul
       ...(base.commands === undefined ? [] : [{ source: 'default', ...base.commands }]),
       ...(over?.commands === undefined ? [] : [{ source: agentLabel as string, ...over.commands }]),
     ],
+    ...(over?.helpers !== undefined ? { helpers: over.helpers } : {}),
     defaultContributed: base.specified,
     agentContributed: over?.specified ?? false,
   }

@@ -291,6 +291,10 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/vajra-bwrap
           fi
 
+      - name: Use DNS that gives public addresses
+        shell: bash
+        run: bash scripts/ci-public-dns.sh
+
       # Tools pinned to the versions in docs/ecosystems.md (apt's Maven predates MAVEN_ARGS, which needs 3.9+); each download is best-effort, so a failure leaves that case to skip instead of failing the job.
       - name: Install registry tools (best effort)
         continue-on-error: true

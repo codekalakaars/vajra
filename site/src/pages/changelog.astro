@@ -13,6 +13,37 @@ const REPO = 'https://github.com/codekalakaars/vajra'
 <h1>What changed in Vajra</h1>
 <p class="lead">The main changes in each release. Vajra is <strong>experimental</strong>, so a new version can change how it behaves.</p>
 
+<section class="log" id="v0.0.3" aria-labelledby="v0.0.3-title">
+<div class="log-head">
+<h2 id="v0.0.3-title">0.0.3</h2>
+<p class="log-date"><time datetime="2026-12-26">26 December 2026</time></p>
+<p class="log-links"><a target="_blank" rel="noopener noreferrer" href={`${REPO}/releases/tag/v0.0.3`}>Release notes</a><a target="_blank" rel="noopener noreferrer" href={`${REPO}/blob/v0.0.3/CHANGELOG.md`}>Every change</a></p>
+</div>
+<div class="log-body">
+<p class="log-summary">Security fixes, and helpers you choose in the dashboard. Please upgrade from 0.0.2.</p>
+
+<h3>If you used 0.0.2</h3>
+<ul>
+<li>Pasting an image is off until you turn it on, with <code>--clipboard-images</code> or <code>vajra settings set clipboardImages on --global</code>. While it is on, the agent can read any image you copy.</li>
+<li>Vajra refuses to start where a session could change Vajra&rsquo;s own settings or reach its records, for example with <code>XDG_CONFIG_HOME</code> set to a folder an agent gets.</li>
+</ul>
+
+<h3>New</h3>
+<ul>
+<li><strong>Choose helpers in the dashboard (experimental).</strong> Set which agents may help <code>vajra claude</code> and <code>vajra opencode</code>, with which models and files, and how much a day. It is off until you allow it.</li>
+<li><strong>Codex and Claude can be helpers (experimental).</strong> Each works in a sandbox of its own, with a login that cannot be renewed. OpenCode can hand out tasks too.</li>
+</ul>
+
+<h3>Security</h3>
+<ul>
+<li>In 0.0.2 an agent could read an image you had copied, even while you were away. Text was never read. If you stay on 0.0.2, use <code>--no-clipboard-images</code>.</li>
+<li>A program left by an agent in a <code>PATH</code> folder it can write, under a name such as <code>git</code>, no longer runs outside the sandbox when a later session starts.</li>
+<li>Vajra&rsquo;s own settings and records stay out of an agent&rsquo;s reach wherever you keep them.</li>
+<li>Four more Git setups are protected.</li>
+</ul>
+</div>
+</section>
+
 <section class="log" id="v0.0.2" aria-labelledby="v0.0.2-title">
 <div class="log-head">
 <h2 id="v0.0.2-title">0.0.2</h2>

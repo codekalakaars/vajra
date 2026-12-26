@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpath
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
 import { timingMeasure } from '../timing.js'
-import { discoverGitConfigProtection, discoverSubmoduleGitRepos, GitConfigProtectionError, type GitConfigRepo } from './git-config.js'
+import { discoverGitConfigProtection, discoverSubmoduleGitRepos, GitConfigProtectionError, refuseWritableSecondNames, type GitConfigRepo } from './git-config.js'
 import { detectLinkedWorktree, LinkedWorktreeError, type LinkedWorktree } from './linked-worktree.js'
 import { ScrubbedConfigError, ScrubbedConfigStore, type ScrubbedConfigMount } from './scrubbed-git-config.js'
 
@@ -178,9 +178,15 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
     ? [...new Set([...gitPins, ...(linked as LinkedWorktree).protectedBinds])].sort()
     : gitPins
   if (linkedCommit) ensureLinkedCommitPieces(linked as LinkedWorktree)
-  let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[], hookTargets: [] as string[] }
+  let configProtection = { paths: [] as string[], warnings: [] as string[], configFiles: [] as string[], hookTargets: [] as string[], sources: [] as string[] }
   try {
-    configProtection = timingMeasure('git-config-protection', () => discoverGitConfigProtection(projectReal, [...repos, ...leading], config, writable, hidden, gitMode === 'commit', creatable))
+    configProtection = timingMeasure('git-config-protection', () => discoverGitConfigProtection(projectReal, [...repos, ...leading], config, writable, hidden, gitMode === 'commit', creatable, protectedGit))
+    const commitLinked = linkedCommit ? (linked as LinkedWorktree) : null
+    refuseWritableSecondNames(
+      configProtection.sources,
+      [...writable.map(rel => join(projectReal, rel)), ...(commitLinked?.writableBinds ?? [])],
+      [...protectedGit, ...configProtection.paths, ...(commitLinked?.binds.filter(path => !commitLinked.writableBinds.includes(path)) ?? [])],
+    )
   } catch (error) {
     if (error instanceof GitConfigProtectionError) throw new ViewPolicyError(error.message)
     throw error

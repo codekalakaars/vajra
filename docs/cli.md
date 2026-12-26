@@ -137,8 +137,9 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--delegate <file>` | Experimental: let Claude hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
-| `--no-clipboard-images` | Do not let this session receive an image you copy (on by default) |
+| `--delegate <file>` | Experimental: let Claude or OpenCode hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
+| `--clipboard-images` | Let this session receive an image you copy ([off by default](#pasting-an-image)) |
+| `--no-clipboard-images` | Do not let it, whatever your defaults say |
 
 ### Option details
 
@@ -707,7 +708,19 @@ A session can be an id, a name, a unique prefix, or `last`.
 ## Pasting an image
 
 Vajra does not give the shell your display, so an agent cannot read your
-clipboard itself. Instead each interactive session runs a small private broker:
+clipboard itself. Pasting an image is off unless you turn it on, for one run or
+for every new session:
+
+```bash
+vajra --clipboard-images claude
+vajra settings set clipboardImages on --global
+```
+
+**While it is on, the agent can read any image you copy**, even while you are away
+from the keyboard. Leave it off when you copy pictures the agent must not see.
+Text is never read.
+
+With it on, the session runs a small private broker:
 
 - A shell command asking for the clipboard's image (`xclip -selection clipboard
   -t image/png -o`, or `wl-paste --type image/png`) is answered by Vajra, which
@@ -719,48 +732,67 @@ clipboard itself. Instead each interactive session runs a small private broker:
 - Only a PNG or JPEG is ever read, up to 20 MiB, and only after its type is listed
   first. Text on the clipboard is never requested, so a copied password is not
   touched. The data is checked as an image before it is handed over.
-- A request is served only while you are at the keyboard: the broker looks at the
-  access time of the terminal the session runs in, which the kernel updates when
-  input is read, and refuses if there has been none for about ten seconds (or
-  there is no terminal). A real paste always passes, because the keystroke
-  itself refreshes it. This keeps an agent that runs while you are away from
-  collecting images you copy later. It counts any input to the terminal, not
-  only your typing, and it narrows the exposure without removing it.
+- A request is refused if the terminal has had no input for about ten seconds, or
+  there is no terminal. The broker looks at the access time of the terminal the
+  session runs in, which the kernel updates when input is read. A real paste
+  always passes, because the keystroke itself refreshes it. **This is not proof
+  that you are there:** a terminal answers some questions a program asks it, and
+  that answer counts as input. It stops an agent that asks by accident, not one
+  that means to.
 - One real read answers every request made within two seconds.
 - The broker and its folder last for the whole run, so a restart keeps the images
   saved before it, and a path the agent was given still works.
 - Each image the session is given is noted in `vajra activity show`, and
   `vajra session permissions` shows whether the setting was on.
 - The folder is private to the session and removed when the run ends, not at a restart.
-- `--no-clipboard-images` turns it off for a run. A headless run never has it.
+- `--no-clipboard-images` keeps it off for a run when your default is on. A
+  headless run never has it.
 
 You need `xclip` (X11) or `wl-clipboard` (Wayland) installed on the host; with
-neither, the paste says which to install. An agent running in a session where
-this is on can read an image you have copied whenever it asks, so use
-`--no-clipboard-images` when something sensitive may be on your clipboard.
+neither, the paste says which to install.
 
 ## Handing a task to a helper
 
-**Experimental.** `vajra --delegate <file> claude` lets Claude ask Vajra to run
-OpenCode as a helper. The option goes before the agent's name. The file is the
-ceiling: the most any helper may get.
+**Experimental.** Helpers are normally chosen in the
+[dashboard](dashboard.md#helpers). `vajra --delegate <file> claude` and
+`vajra --delegate <file> opencode` set the ceiling for one session instead:
+Claude can have OpenCode, Codex or another Claude as helpers, and OpenCode can
+have Codex and Claude. Passing `--delegate <file>` replaces the dashboard's saved
+choice whole for that session. The option goes before the agent's name. The
+ceiling file lists the helpers and models that can run without your approval.
+Codex runs with its own sandbox off, because it cannot start inside Vajra, and
+Claude with its permission questions off, because nobody can answer them; Vajra's
+sandbox is the one that confines both.
 
 ```json
 {
   "version": 1,
-  "helpers": { "opencode": ["opencode-go/subq-savant-1.4-free"] },
+  "helpers": {
+    "opencode": ["opencode-go/subq-savant-1.4-free"],
+    "codex": ["your-codex-model"],
+    "claude": ["claude-haiku-5-5"]
+  },
   "read": ["src/", "test/", "package.json"],
   "write": ["test/"],
   "hide": ["src/keys/"],
   "hosts": [],
   "maxMinutes": 20,
-  "maxRuns": 10
+  "maxRuns": 10,
+  "maxRunsPerDay": 50,
+  "maxMinutesPerDay": 240
 }
 ```
 
+Replace `your-codex-model` with a model available to your Codex installation.
+
+- A `--delegate` file must name its folders: it cannot say the whole project.
+- `maxRunsPerDay` and `maxMinutesPerDay` are optional; without them the file
+  sets no daily limit. The daily count covers every session and project, in UTC
+  days. A task counts from before it starts, with all the minutes it asked for,
+  also when it fails or ends early.
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
-- Folders you granted OpenCode in your configuration are not given to a helper.
+- A helper runs without the extra folders you granted that agent in your configuration.
 - A helper is not started if it could reach the project some other way, such as a
   project inside `~/.cache/opencode`, or a `PATH` folder that holds the project.
   Vajra names the folder.
@@ -772,9 +804,40 @@ ceiling: the most any helper may get.
 - The project is not changed. When the session ends, Vajra prints where each
   patch is and the command that applies it. Read it first. A patch is kept for 30
   days, then removed when a later `--delegate` session starts.
-- Claude is told which hosts a helper was refused, so it can ask for them.
-- **What a helper reads can come back to Claude**, and that includes OpenCode's
-  own login and saved conversations.
+- The main agent is told which hosts a helper was refused, so it can ask for
+  them.
+- A Codex helper gets a temporary Codex home. Your login, settings, rules, skills
+  and plugins are there read-only, your saved conversations are not, and what it
+  saves there is removed at the end. It is not started if one of those files or
+  folders is a symbolic link, or a file has a second name (a hard link).
+- A Codex helper gets a copy of your login without the key that renews it. If the
+  login has run out, the helper does not start and says so: run Codex once
+  yourself, then try again.
+- A result that contains your Codex login is refused. This finds a plain copy of a
+  key of 12 characters or more, not one that was disguised, and not other keys,
+  such as one in `config.toml`. Give helpers only work you trust them with.
+- The `.env` file of the Codex home is not given to a helper. Vajra does not support
+  Bedrock logins for one.
+- A Claude helper gets a temporary Claude folder that holds only a copy of your
+  login, without the key that renews it. Your settings, `CLAUDE.md`, skills, hooks,
+  plugins and saved conversations are not there, because the main Claude can write
+  that folder and could use it to change what a helper does. Put what a helper
+  needs in its task or in the project.
+- A Claude helper can run commands and read, search and edit files. It has no
+  agents of its own, no web search, no MCP servers, and none of the connectors of
+  your Claude account, such as mail.
+- A Claude helper uses the login in `~/.claude/.credentials.json` (or under
+  `CLAUDE_CONFIG_DIR`), or `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
+  `CLAUDE_CODE_OAUTH_TOKEN` if one is set. Other ways to sign in are not supported,
+  such as an API key made with `/login`, a Console account without a key,
+  `apiKeyHelper`, or Bedrock. The rules above for a login that has run out, and for
+  a result that contains the login, apply to Claude too.
+- The models in the file are the ones Vajra starts a helper with. A helper can use
+  its login, so a command it runs could still ask for another model.
+- A Codex or Claude helper needs `bubblewrap` 0.10, or an older one with your distribution's
+  2024 security update. With any other, the helper does not start.
+- **What a helper reads can come back to the main agent**, including the
+  helper's own login and, for OpenCode, its saved conversations.
 
 ## Session permissions
 

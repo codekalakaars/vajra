@@ -1,4 +1,4 @@
-.TH VAJRA 1 "" "vajra 0.0.2" "User Commands"
+.TH VAJRA 1 "" "vajra 0.0.3" "User Commands"
 .SH NAME
 \fBvajra\fR \- Confine a shell so an AI coding agent running inside it cannot go haywire
 .SH SYNOPSIS
@@ -143,10 +143,13 @@ Do not record commands or file operations: turn off the recording an interactive
 Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
 .TP
 .B \-\-delegate <file>
-Let Claude hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`). The file is read once, and must be outside the project
+Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project
+.TP
+.B \-\-clipboard\-images
+Let this session receive an image you copy (off by default): Ctrl+V in Claude Code, and vajra\-paste for other agents. The agent can then read any image you copy while the session runs, even while you are away
 .TP
 .B \-\-no\-clipboard\-images
-Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra\-paste for other agents)
+Do not let this session receive an image you copy, whatever the defaults say
 .TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)
@@ -822,10 +825,13 @@ Do not record commands or file operations: turn off the recording an interactive
 Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
 .TP
 .B \-\-delegate <file>
-Let Claude hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`). The file is read once, and must be outside the project
+Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project
+.TP
+.B \-\-clipboard\-images
+Let this session receive an image you copy (off by default): Ctrl+V in Claude Code, and vajra\-paste for other agents. The agent can then read any image you copy while the session runs, even while you are away
 .TP
 .B \-\-no\-clipboard\-images
-Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra\-paste for other agents)
+Do not let this session receive an image you copy, whatever the defaults say
 .TP
 .B \-\-trace\-reads
 With \-\-trace, also record files read (much more output; implies \-\-trace)
@@ -890,7 +896,7 @@ its config directory is read\-only: an agent that could edit it could change its
 .TP
 .B codex
 Binary: codex. Network presets: openai, chatgpt. Environment variable patterns kept in filtered mode: OPENAI_*, CODEX_*.
-it also applies a sandbox of its own, which stacks inside this one
+its own command sandbox cannot start inside this one (seen with 0.180.0); \-\-sandbox danger\-full\-access turns it off, and this one still applies
 .SH EXIT STATUS
 For vajra run and the direct agent commands, the exit code is the confined command's own, except as listed here. Other subcommands report their own outcome through 0, 1 and 125.
 .TP

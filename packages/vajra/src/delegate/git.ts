@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
+import { hostEnvironment, hostProgram } from '../guard/host-program.js'
 import { DelegateError } from './ceiling.js'
 
 // Git run by Vajra itself, outside the sandbox, for a delegation. The environment is built from nothing: no user or system configuration (which can name commands), no inherited GIT_ variable, no replaced objects, and no fetching of missing objects over any protocol (which could run an ssh command).
 function gitEnv(): NodeJS.ProcessEnv {
   return {
-    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    PATH: hostEnvironment().PATH,
     HOME: '/nonexistent',
     LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1',
@@ -25,7 +26,9 @@ const TIMEOUT_MS = 120_000
 // Asynchronous on purpose: the process that runs this also serves the session's network proxy.
 export function git(cwd: string, args: readonly string[], options: { input?: Iterable<Buffer | string>; maxBytes: number }): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], { cwd, env: gitEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
+    const program = hostProgram('git')
+    if (program === null) return reject(new DelegateError('git was not found in a system folder, or in a PATH folder the agent cannot write'))
+    const child = spawn(program, ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], { cwd, env: gitEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
     const out: Buffer[] = []
     let size = 0
     let errors = ''

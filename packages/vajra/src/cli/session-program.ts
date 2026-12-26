@@ -4,7 +4,7 @@ import { parseCount, parseSize } from '../session/guardrails.js'
 import { parseLoopbackEndpoint, parsePort, type LoopbackEndpoint } from '../network/forward.js'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readFileSync, statSync } from 'node:fs'
+import { closeSync, readFileSync, statSync } from 'node:fs'
 import type { SessionGrants } from '../session/permissions-db.js'
 import { parseSessionName } from '../activity/name.js'
 import { AGENTS, resolveAgents, type AgentName } from '../guard/agents.js'
@@ -92,7 +92,10 @@ export interface CliSessionOptions {
   allowParentLoopback?: boolean
   stopWithParent?: boolean
   configGrants?: boolean
+  lockAgentSettings?: boolean
+  agentLoginFd?: string
   keepOut?: string[]
+  keepUnchanged?: string[]
   publish?: number[]
   maxProcesses?: number
   maxMemory?: number
@@ -110,6 +113,19 @@ export interface CliSessionOptions {
 }
 
 const collect = (value: string, previous: string[] = []): string[] => [...previous, value]
+
+// Read and closed at once, so that nothing the session starts inherits it.
+function readInheritedText(value: string): string {
+  const fd = /^\d{1,4}$/.test(value) ? Number(value) : 0
+  if (fd < 3) throw new InvalidArgumentError('expected the number of an open file, 3 or higher')
+  try {
+    return readFileSync(fd, 'utf-8')
+  } catch {
+    throw new InvalidArgumentError('that open file cannot be read')
+  } finally {
+    try { closeSync(fd) } catch { /* it was not open */ }
+  }
+}
 
 export function addSessionOptions<T extends Command>(command: T): T {
   return command
@@ -170,10 +186,14 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)')
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
-    .option('--delegate <file>', 'Let Claude hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`). The file is read once, and must be outside the project')
+    .option('--delegate <file>', 'Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project')
     .addOption(new Option('--no-config-grants', 'Leave out the folders granted in the user configuration (Vajra starts a helper this way)').hideHelp())
+    .addOption(new Option('--lock-agent-settings', 'Lock the agent settings (Vajra starts a helper this way)').hideHelp())
+    .addOption(new Option('--agent-login-fd <number>', 'Read the login for the locked agent from this open file (Vajra starts a helper this way)').hideHelp().argParser(readInheritedText))
+    .addOption(new Option('--keep-unchanged <path>', 'Refuse to start if the session could change this file or folder; repeatable (Vajra starts a helper this way)').hideHelp().argParser((value: string, before: string[] | undefined) => [...(before ?? []), value]))
     .addOption(new Option('--keep-out <path>', 'Refuse to start if the session could reach this folder; repeatable (Vajra starts a helper this way)').hideHelp().argParser((value: string, before: string[] | undefined) => [...(before ?? []), value]))
-    .option('--no-clipboard-images', 'Do not let this session receive an image you copy (on by default: Ctrl+V in Claude Code, and vajra-paste for other agents)')
+    .option('--clipboard-images', 'Let this session receive an image you copy (off by default): Ctrl+V in Claude Code, and vajra-paste for other agents. The agent can then read any image you copy while the session runs, even while you are away')
+    .option('--no-clipboard-images', 'Do not let this session receive an image you copy, whatever the defaults say')
     .option('--trace-reads', 'With --trace, also record files read (much more output; implies --trace)')
     .option('--allow-home-project', 'Allow the project to be the home directory itself (prints a warning)') as T
 }
@@ -242,7 +262,10 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.allowParentLoopback ? { parentLoopback: true } : {}),
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.configGrants === false ? { noConfigGrants: true } : {}),
+    ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
+    ...(options.agentLoginFd !== undefined ? { agentLogin: options.agentLoginFd } : {}),
     ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
+    ...(options.keepUnchanged !== undefined ? { keepUnchanged: options.keepUnchanged } : {}),
     ...(options.publish !== undefined && options.publish.length > 0 ? { publishPorts: options.publish } : {}),
     ...(options.maxProcesses !== undefined || options.maxDisk !== undefined ? { limits: { ...(options.maxProcesses !== undefined ? { maxProcesses: options.maxProcesses } : {}), ...(options.maxDisk !== undefined ? { maxDiskBytes: options.maxDisk } : {}) } } : {}),
     ...(options.overloadGuard === false || options.maxMemory !== undefined || options.maxCpu !== undefined || options.overloadGrace !== undefined
@@ -251,7 +274,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.trace !== undefined ? { trace: options.trace } : {}),
     ...(options.traceExec ? { traceExecOnly: true } : {}),
     ...(options.traceReads ? { traceReads: true } : {}),
-    ...(options.clipboardImages === false ? { clipboardImages: false } : {}),
+    ...(options.clipboardImages !== undefined ? { clipboardImages: options.clipboardImages } : {}),
     ...(options.delegate !== undefined ? { delegate: options.delegate } : {}),
     ...(options.allowUnscrubbedGitConfig ? { allowUnscrubbedGitConfig: true } : {}),
     ...(options.git !== undefined ? { gitMode: 'commit' as const } : {}),
@@ -390,7 +413,7 @@ export function addSessionCommands(program: Command): void {
       .action(async (args: string[]) => {
         if (!sessionChoicesOk(program.opts() as CliSessionOptions, ROOT_USAGE)) return
         const { runCommand } = await import('./shell.js')
-        process.exitCode = await runCommand({ ...sessionOptions(program.opts() as CliSessionOptions), command: [binary, ...args], agent: name })
+        process.exitCode = await runCommand({ ...sessionOptions(program.opts() as CliSessionOptions), command: [binary, ...args], agent: name, namedAgent: true })
       }),
     )
   }

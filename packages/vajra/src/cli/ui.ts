@@ -1,3 +1,5 @@
+import { keepProgramsOutOf } from '../guard/host-program.js'
+import { configuredWriteGrants } from '../guard/user-config.js'
 import { Command, InvalidArgumentError, Option } from 'commander'
 import { parsePort } from '../network/forward.js'
 import { openBrowser } from '../ui/browser.js'
@@ -100,6 +102,8 @@ export function uiCommand(): Command {
       process.once('SIGTERM', onSignal)
       process.once('SIGHUP', onSignal)
       let server
+      // It opens the browser, and is in no session of its own.
+      keepProgramsOutOf(configuredWriteGrants())
       try {
         server = await startUiServer({
           port: wantedPort,

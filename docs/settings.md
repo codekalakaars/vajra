@@ -40,7 +40,7 @@ choice made for this session in the Settings tab beats it.
 | `env` | `filtered`, `passthrough` | `filtered` (`passthrough` under `--preset review`) | restart | `default.env.mode` | none |
 | `tracing` | `off`, `exec`, `full`, `reads` | `exec` (`off` when headless) | restart | `default.tracing` | `--trace`, `--trace-exec`, `--trace-reads`, `--no-trace` |
 | `overloadGuard` | `on`, `off` | `on` | live when it can | `default.overload.enabled` | `--no-overload-guard` |
-| `clipboardImages` | `on`, `off` | `on` | live when it can | `default.clipboardImages` | `--no-clipboard-images` |
+| `clipboardImages` | `on`, `off` | `off` | live when it can | `default.clipboardImages` | `--clipboard-images`, `--no-clipboard-images` |
 
 The table lives in `packages/vajra/src/settings/registry.ts` and nothing else
 lists the settings: the launch, the dashboard, `vajra settings`, `vajra config`
@@ -86,10 +86,12 @@ taken live.
 
 Whether the shell can be handed an image you copy (the clipboard broker, see
 [cli.md](cli.md)). The broker is made as the launch is built and its folder is
-mounted into the view. `--no-clipboard-images` is its flag; a default or a
-choice in the Settings tab can turn it off too (a choice in the tab beats the
-flag, so it can also turn images on in a session started with the flag, at the
-next restart). A headless run never gets a broker, whatever the setting says.
+mounted into the view. It is off unless `--clipboard-images`, a default or a
+choice in the Settings tab turns it on, and turning it on in the tab needs its
+confirmation sentence: while it is on the agent can read any image you copy, even
+while you are away. `--no-clipboard-images` keeps it off for a run (a choice in
+the tab beats either flag). A headless run never gets a broker, whatever the
+setting says.
 
 ## Where each layer is kept
 
@@ -185,5 +187,5 @@ These were made conservatively so the work could land; each is easy to change.
    `read-only` in the Settings tab (the older Git control refused that).
 5. **A session's choices are not carried by `--permissions-from`**, which reuses
    only path grants.
-6. **The clipboard broker's own flag** (`--no-clipboard-images`) is the `clipboardImages` setting's flag now, so a default can turn the broker off for every new session.
+6. **The clipboard broker's own flags** (`--clipboard-images` and `--no-clipboard-images`) are the `clipboardImages` setting's flags, so a default can turn the broker on for every new session.
 7. **The public site** (`site/`) has not been updated for this page.

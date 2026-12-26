@@ -68,8 +68,21 @@ folder that is inside the project. Each is printed.
 
 - A missing one: Vajra warns and pins the nearest existing parent.
 - If pinning would conflict with a path the policy makes writable, or goes
-  through a symlink, it refuses to start.
+  through a symlink, or out of a writable folder by `..`, it refuses to start.
+- A conditional include that is not in use now, such as `onbranch`, is read too,
+  and what it names is pinned from the start. Where the condition is `hasconfig`
+  and a path named inside that file cannot be pinned, Vajra warns instead of
+  refusing. The contents of a `gitdir` include for another place are not looked at.
+- A config file that is itself a link into a writable folder, such as a
+  `~/.gitconfig` that points into your dotfiles project, is pinned there.
 - In commit mode, if Git cannot read the config, it refuses to start.
+
+### Files with a second name
+
+A hard link is a second name for the same file, and a read-only mount protects
+only one name. If a hook, a file in a hooks folder, or a config file Git reads
+has another name in a folder the agent can write to, Vajra refuses to start and
+prints both names. Replace the second one with a copy.
 
 ### Hooks that are links
 
@@ -80,8 +93,8 @@ if the link:
 
 - goes through another link, or out of a folder by `..`, in a writable folder;
 - leads to something missing that the agent could create;
-- leads to a script that has a second name (a hard link), or that the policy
-  makes writable by name.
+- leads to a script that has a second name in a writable folder, or that the
+  policy makes writable by name.
 
 Any link in a hooks folder whose name has a hyphen counts as a hook, as Git's own
 names do.

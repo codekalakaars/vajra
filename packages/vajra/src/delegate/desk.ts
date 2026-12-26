@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { DelegateError, checkRequest, type Beyond, type Ceiling, type DelegateRequest } from './ceiling.js'
+import { DelegateError, checkRequest, type Beyond, type Ceiling, type DayUse, type DelegateRequest } from './ceiling.js'
 
 // Decides, for one session, which requests run at once, which wait for the developer and which are refused. It holds no socket and starts no process: the agent's side may only call submit, wait and stop, and decide belongs to the dashboard's side alone.
 
@@ -34,8 +34,18 @@ export interface Pending {
   digest: string
 }
 
+// What this user's sessions started today, kept outside every session (usage.ts).
+export interface DayLedger {
+  today: () => DayUse
+  // Counts a run before it starts. False when `ceiling` has a daily limit that another session used up meanwhile.
+  reserve: (job: { id: string; request: DelegateRequest }, ceiling: Ceiling) => boolean
+}
+
 export interface DeskOptions {
   ceiling: Ceiling
+  ledger?: DayLedger
+  // Whether this session can run this agent as a helper at all. No approval changes that.
+  supports?: (agent: string) => boolean
   // The commit a request is about, taken when it arrives, so what runs is what was asked and shown.
   base: () => Promise<string>
   // False when nobody could answer, such as in a headless session.
@@ -48,6 +58,12 @@ export interface DeskOptions {
 }
 
 export interface Desk {
+  // What requests are measured against now, or null while helpers are off.
+  ceiling: () => Ceiling | null
+  // For a restart: replaces the limits. A question still open was asked under the old ones, and a helper still running was given what they allowed, so both end. What this session has used so far stays counted.
+  setCeiling: (ceiling: Ceiling | null) => void
+  // Turns helpers off at once and for the rest of the session, restarts included: nothing more is accepted, a waiting request is closed and a running helper stopped.
+  revoke: () => void
   submit: (value: unknown) => Promise<Submitted>
   // `gone` ends the wait early, when nobody is listening any more.
   wait: (id: string, ms: number, gone?: AbortSignal) => Promise<State | null>
@@ -73,6 +89,8 @@ export function createDesk(options: DeskOptions): Desk {
   let runs = 0
   let turnedAway = 0
   let closed = false
+  let revoked = false
+  let ceiling: Ceiling | null = options.ceiling
 
   const move = (job: Job, state: State): void => {
     job.state = state
@@ -94,7 +112,14 @@ export function createDesk(options: DeskOptions): Desk {
     move(job, { state: 'ended', outcome })
   }
 
-  const run = (job: Job, request: DelegateRequest, commit: string): void => {
+  const run = (job: Job, request: DelegateRequest, commit: string, limits: Ceiling): void => {
+    let counted = false
+    try {
+      counted = options.ledger?.reserve({ id: job.id, request }, limits) ?? true
+    } catch {
+      return end(job, { kind: 'not-started', message: 'today\'s use of helpers could not be recorded, so the helper was not started' })
+    }
+    if (!counted) return end(job, { kind: 'not-started', message: 'another session used up today\'s limit for helpers in the meantime; ask again to have the user decide' })
     runs += 1
     answered(job)
     options.note(`delegation ${job.id}: started ${request.agent} (${request.model})`)
@@ -116,11 +141,20 @@ export function createDesk(options: DeskOptions): Desk {
   const submit = async (value: unknown): Promise<Submitted> => {
     if (closed) return { refused: 'the session is ending' }
     if (open !== null) return { refused: 'another helper is running or waiting for approval; one is handled at a time' }
-    const check = checkRequest(options.ceiling, value, runs)
+    if (ceiling === null) return { refused: 'helpers are off in this session' }
+    let today: DayUse
+    try {
+      today = options.ledger?.today() ?? { runs: 0, minutes: 0 }
+    } catch {
+      return { refused: 'today\'s use of helpers could not be read' }
+    }
+    const limits = ceiling
+    const check = checkRequest(limits, value, runs, today)
     if (check.kind === 'never') {
       options.note('delegation: a request was refused as malformed or never allowed')
       return { refused: check.reason }
     }
+    if (options.supports !== undefined && !options.supports(check.request.agent)) return { refused: `${check.request.agent} cannot be a helper in this session` }
     if (check.kind === 'beyond') {
       const what = check.beyond.map(entry => `${entry.what} ${entry.value}`).join(', ')
       if (!options.canApprove()) return { refused: `beyond the ceiling, and nobody can approve it in this session: ${what}` }
@@ -135,9 +169,9 @@ export function createDesk(options: DeskOptions): Desk {
       open = null
       return { refused: error instanceof DelegateError ? error.message : 'the project\'s last commit could not be read' }
     }
-    if (closed) {
+    if (closed || ceiling !== limits) {
       open = null
-      return { refused: 'the session is ending' }
+      return { refused: closed ? 'the session is ending' : 'the user has just changed what helpers may do; look at the ceiling again' }
     }
     const job: Job = { id: randomBytes(6).toString('hex'), state: { state: 'waiting' }, pending: null, helper: null, stopping: false, changed: new Set() }
     open = job
@@ -147,7 +181,7 @@ export function createDesk(options: DeskOptions): Desk {
       if (old.state.state === 'ended') jobs.delete(id)
     }
     if (check.kind === 'fits') {
-      run(job, check.request, commit)
+      run(job, check.request, commit, limits)
       return { id: job.id, state: 'running' }
     }
     const shown = { id: job.id, request: check.request, beyond: check.beyond, commit }
@@ -174,16 +208,44 @@ export function createDesk(options: DeskOptions): Desk {
     return true
   }
 
+  const setCeiling = (next: Ceiling | null): void => {
+    ceiling = revoked ? null : next
+    // What an earlier helper had to say can quote what it read, an error included.
+    for (const job of jobs.values()) {
+      if (job.state.state === 'ended') job.state = { state: 'ended', outcome: { kind: job.state.outcome.kind, message: 'the user has changed what helpers may do since, so this answer is gone' } }
+    }
+    if (open === null || open === 'arriving') return
+    if (open.pending !== null) end(open, { kind: 'stopped', message: 'the user changed what helpers may do before this was answered' })
+    else stop(open.id)
+  }
+
   return {
     submit,
     stop,
+    ceiling: () => ceiling,
+    setCeiling,
+    revoke: () => {
+      if (closed || revoked) return
+      options.note('delegation: helpers were turned off by the developer')
+      revoked = true
+      setCeiling(null)
+    },
     pending: () => (open !== null && open !== 'arriving' ? structuredClone(open.pending) : null),
     decide: (id, digest, allow) => {
       const job = jobs.get(id)
       if (closed || job === undefined || job.pending === null || job.pending.digest !== digest) return false
-      const { request, commit } = job.pending
+      const { request, commit, beyond } = job.pending
       options.note(`delegation ${id}: ${allow ? 'allowed once' : 'denied'} by the developer`)
-      if (allow) run(job, request, commit)
+      if (allow && ceiling !== null) {
+        // The answer is about what was shown. A daily limit that was not over then still holds, however long the question waited.
+        const { maxRunsPerDay, maxMinutesPerDay, ...rest } = ceiling
+        const over = (what: Beyond['what']): boolean => beyond.some(entry => entry.what === what)
+        run(job, request, commit, {
+          ...rest,
+          ...(maxRunsPerDay === undefined || over('day-runs') ? {} : { maxRunsPerDay }),
+          ...(maxMinutesPerDay === undefined || over('day-minutes') ? {} : { maxMinutesPerDay }),
+        })
+      }
       else turnAway(job, { kind: 'denied', message: 'the developer did not allow this request' })
       return true
     },

@@ -34,8 +34,9 @@
         <h3 class="agent-name">Codex</h3>
         <p class="agent-command"><code>vajra codex</code></p>
         <p class="agent-desc">
-          Gets <code>~/.codex</code> writable and its install read-only, and
-          runs its own sandbox inside this one.
+          Gets <code>~/.codex</code> writable and its install read-only.
+          Codex's own sandbox cannot start inside Vajra, so turn it off with
+          <code>--sandbox danger-full-access</code>; Vajra's limits still apply.
         </p>
       </li>
     </ul>

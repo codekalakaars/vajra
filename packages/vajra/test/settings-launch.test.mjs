@@ -43,7 +43,7 @@ const pick = (resolution, name) => [resolution.settings[name].value, resolution.
 test('with nothing set, every setting is its built-in value and the policy agrees', () => {
   noConfig()
   const r = loadLaunchPolicy(project(), { settings: { project: {} } })
-  assert.deepEqual(['network', 'git', 'env', 'tracing', 'overloadGuard', 'clipboardImages'].map(name => pick(r, name)), [['restricted', 'builtIn'], ['read-only', 'builtIn'], ['filtered', 'builtIn'], ['exec', 'builtIn'], [true, 'builtIn'], [true, 'builtIn']])
+  assert.deepEqual(['network', 'git', 'env', 'tracing', 'overloadGuard', 'clipboardImages'].map(name => pick(r, name)), [['restricted', 'builtIn'], ['read-only', 'builtIn'], ['filtered', 'builtIn'], ['exec', 'builtIn'], [true, 'builtIn'], [false, 'builtIn']])
   assert.deepEqual([r.policy.network.mode, r.policy.git, r.policy.env.mode], ['restricted', 'read-only', 'filtered'])
 })
 

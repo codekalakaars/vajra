@@ -167,6 +167,9 @@ running.
 | Every package | `pnpm test:all` |
 | The [evals](evals.md) | from `packages/vajra`: `node evals/run-evals.mjs` |
 
+From the repository root, `pnpm test:rust` runs the Rust addon's Cargo tests, and
+`pnpm lint` runs Clippy on all Rust targets and treats warnings as errors.
+
 Always use `run-suite.sh` for the full suite. It takes a machine-wide lock so
 only one full run happens at a time, runs at low priority with limited
 parallelism (`VAJRA_TEST_CONCURRENCY`, default 4), and has an idle watchdog
@@ -209,7 +212,7 @@ bash scripts/package.sh                 # builds npm tarballs for this platform 
 bash scripts/verify-install.sh          # installs them in a throwaway home with no Rust, pnpm or source tree on PATH
 ```
 
-`bash scripts/release-check.sh 0.0.2` rehearses a release end to end without
+`bash scripts/release-check.sh 0.0.3` rehearses a release end to end without
 publishing anything. It bumps the package versions in your working tree only,
 so afterwards discard them with
 `git checkout -- packages/*/package.json packages/native/Cargo.* pnpm-lock.yaml`.

@@ -15,7 +15,7 @@ body:
     attributes:
       label: Version
       description: What version of Vajra are you running (`vajra --version`), or the commit if built from a checkout?
-      placeholder: e.g., 0.0.2
+      placeholder: e.g., 0.0.3
     validations:
       required: true
 

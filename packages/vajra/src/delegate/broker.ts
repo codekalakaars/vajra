@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 import type { Ceiling } from './ceiling.js'
@@ -28,16 +28,19 @@ export interface DelegateBroker {
   dir: string
   // Puts a helper's reply where the main agent can read it. Called before the helper's outcome is known to the agent.
   publish: (id: string, files: { summary: string; patch: Buffer }) => void
+  // Takes earlier replies away from the main agent. The patches kept for the developer are elsewhere and stay.
+  forget: () => void
   close: () => void
 }
 
-function ceilingAnswer(ceiling: Ceiling): Answer {
-  const { read, write, hide, hosts, maxMinutes, maxRuns } = ceiling
-  return { ok: true, ceiling: { helpers: Object.fromEntries(ceiling.helpers), read, write, hide, hosts, maxMinutes, maxRuns } }
+function ceilingAnswer(ceiling: Ceiling | null): Answer {
+  if (ceiling === null) return { ok: false, error: 'helpers are off in this session' }
+  const { helpers, ...rest } = ceiling
+  return { ok: true, ceiling: { helpers: Object.fromEntries(helpers), ...rest } }
 }
 
-export function startDelegateBroker(options: { parent: string; ceiling: Ceiling; desk: Desk }): DelegateBroker {
-  const { ceiling, desk } = options
+export function startDelegateBroker(options: { parent: string; desk: Desk }): DelegateBroker {
+  const { desk } = options
   // A full path: TMPDIR may be relative, and a helper's session starts from another folder.
   const dir = realpathSync(mkdtempSync(join(options.parent, 'vajra-delegate-')))
   chmodSync(dir, 0o700)
@@ -52,7 +55,7 @@ export function startDelegateBroker(options: { parent: string; ceiling: Ceiling;
   }
 
   const answer = async (request: Record<string, unknown>, gone: AbortSignal): Promise<Answer> => {
-    if (request.op === 'ceiling') return ceilingAnswer(ceiling)
+    if (request.op === 'ceiling') return ceilingAnswer(desk.ceiling())
     if (request.op === 'start') {
       const submitted = await desk.submit(request.request)
       return 'refused' in submitted ? { ok: false, error: submitted.refused } : { ok: true, ...submitted }
@@ -108,9 +111,18 @@ export function startDelegateBroker(options: { parent: string; ceiling: Ceiling;
       if (!ID.test(id)) throw new Error('not a helper id')
       const folder = join(results, id)
       mkdirSync(folder, { mode: 0o700 })
-      writeFileSync(join(folder, 'summary.txt'), files.summary, { mode: 0o600, flag: 'wx' })
-      writeFileSync(join(folder, 'changes.patch'), files.patch, { mode: 0o600, flag: 'wx' })
+      try {
+        writeFileSync(join(folder, 'summary.txt'), files.summary, { mode: 0o600, flag: 'wx' })
+        writeFileSync(join(folder, 'changes.patch'), files.patch, { mode: 0o600, flag: 'wx' })
+      } catch (error) {
+        rmSync(folder, { recursive: true, force: true })
+        throw error
+      }
       published.add(id)
+    },
+    forget: () => {
+      for (const id of readdirSync(results)) rmSync(join(results, id), { recursive: true, force: true })
+      published.clear()
     },
     close: () => {
       server.close()

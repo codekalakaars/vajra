@@ -1,13 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInView } from './support/run-in-view.mjs'
 
 const { probeBubblewrap } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'view', 'launch.js')).href)
+const { planView } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'view', 'plan.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
 const bwrap = view.path ?? 'bwrap'
@@ -330,4 +331,243 @@ test('a repository in a writable folder may name its hooks folder by .., and can
     assert.doesNotMatch(result.stdout, /swapped/)
     assert.deepEqual(fx.hostCommit(repo), { ran: false, status: 0, stderr: '' })
   }
+})
+
+const setHooks = dir => `printf '[core]\\n\\thooksPath = ${dir}\\n'`
+const second = (fx, from, to) => { mkdirSync(dirname(join(fx.root, to)), { recursive: true }); linkSync(join(fx.root, from), join(fx.root, to)) }
+
+for (const [mode, extra] of MODES) {
+  test(`an include path that leaves a writable folder by .. refuses to start ${mode}`, { skip }, t => {
+    const fx = fixture(t, { 'src/': FULL }, extra)
+    fx.file('src/route/a.txt')
+    fx.file('src/x.conf', '[core]\n\tabbrev = 12\n')
+    fx.git(fx.root, 'config', 'include.path', '../src/route/../x.conf')
+    refused(fx, /setting that names .*x\.conf passes through .*src\/route/s)
+  })
+
+  test(`a second name of a hook or config file in a writable folder refuses to start ${mode}`, { skip }, t => {
+    const setups = {
+      hook: fx => { fx.hook('.git/hooks/pre-commit'); second(fx, '.git/hooks/pre-commit', 'src/deep/copy') },
+      hooksPath: fx => { fx.hook('githooks/pre-commit'); fx.git(fx.root, 'config', 'core.hooksPath', 'githooks'); second(fx, 'githooks/pre-commit', 'src/deep/copy') },
+      'called from the hooks folder': fx => { fx.hook('githooks/_/lib.sh'); fx.git(fx.root, 'config', 'core.hooksPath', 'githooks'); second(fx, 'githooks/_/lib.sh', 'src/deep/copy') },
+      'linked script': fx => { fx.hook('tools/hook.sh'); fx.link('../../tools/hook.sh', '.git/hooks/pre-commit'); second(fx, 'tools/hook.sh', 'src/deep/copy') },
+      config: fx => second(fx, '.git/config', 'src/deep/copy'),
+      include: fx => { fx.file('conf/x.conf', ''); fx.git(fx.root, 'config', 'include.path', '../conf/x.conf'); second(fx, 'conf/x.conf', 'src/deep/copy') },
+      'conditional include': fx => { fx.file('conf/x.conf', ''); fx.git(fx.root, 'config', 'includeIf.onbranch:later.path', '../conf/x.conf'); second(fx, 'conf/x.conf', 'src/deep/copy') },
+      'home config': fx => { writeFileSync(join(fx.home, '.gitconfig'), '[core]\n\tabbrev = 12\n'); mkdirSync(join(fx.root, 'src/deep')); linkSync(join(fx.home, '.gitconfig'), join(fx.root, 'src/deep/copy')) },
+    }
+    for (const [name, setup] of Object.entries(setups)) {
+      const fx = fixture(t, { 'src/': FULL }, extra)
+      fx.file('src/a.txt')
+      setup(fx)
+      assert.throws(() => { const result = fx.session('true'); if (result.status !== 0) throw new Error(result.stderr) }, /second name.*src\/deep\/copy/s, name)
+    }
+  })
+
+  test(`a second name that the command cannot write to changes nothing ${mode}`, { skip }, t => {
+    const fx = fixture(t, { 'src/': FULL }, extra)
+    fx.file('src/a.txt')
+    fx.hook('.git/hooks/pre-commit')
+    second(fx, '.git/hooks/pre-commit', '.git/hooks/pre-push')
+    second(fx, '.git/hooks/pre-commit', 'tools/pre-commit')
+    linkSync(join(fx.root, '.git/config'), join(fx.home, 'backup'))
+    second(fx, 'src/a.txt', 'src/b.txt')
+    const result = fx.session('echo fine')
+    assert.match(result.stdout, /^fine$/m, result.stderr)
+  })
+
+  test(`what a conditional include would turn on later is protected from the start ${mode}`, { skip }, t => {
+    for (const how of ['hooksPath', 'include', 'deeper']) {
+      const fx = fixture(t, { 'src/': FULL }, extra)
+      fx.hook('src/hooks/pre-commit')
+      fx.file('src/y.conf', '[core]\n\tabbrev = 12\n')
+      fx.file('conf/z.conf', '[core]\n\thooksPath = src/hooks\n')
+      fx.file('conf/x.conf', { hooksPath: '[core]\n\thooksPath = src/hooks\n', include: '[include]\n\tpath = ../src/y.conf\n', deeper: '[include]\n\tpath = z.conf\n' }[how])
+      fx.git(fx.root, 'config', 'includeIf.onbranch:later.path', '../conf/x.conf')
+      const result = fx.session(`${fx.evil('src/evil/pre-commit')}; ${fx.evil('src/hooks/pre-commit')}; ${setHooks('src/evil')} > src/y.conf; echo ended`)
+      assert.match(result.stdout, /^ended$/m, result.stderr)
+      fx.git(fx.root, 'symbolic-ref', 'HEAD', 'refs/heads/later')
+      kept(fx)
+    }
+  })
+
+  test(`a home config that links into a writable folder is kept, with the folders above it ${mode}`, { skip }, t => {
+    for (const text of ['[core]\n\tabbrev = 12\n', '']) {
+      const fx = fixture(t, { 'src/': FULL }, extra)
+      fx.file('src/conf/gitconfig', text)
+      symlinkSync(join(fx.root, 'src/conf/gitconfig'), join(fx.home, '.gitconfig'))
+      const result = fx.session(`${fx.evil('src/evil/pre-commit')}; ${setHooks(`${fx.root}/src/evil`)} > src/conf/gitconfig; mv src/conf src/old; mkdir -p src/conf; ${setHooks(`${fx.root}/src/evil`)} > src/conf/gitconfig; echo ended`)
+      assert.match(result.stdout, /^ended$/m, result.stderr)
+      kept(fx)
+    }
+    const missing = fixture(t, { 'src/': FULL }, extra)
+    missing.file('src/a.txt')
+    symlinkSync(join(missing.root, 'src/gitconfig'), join(missing.home, '.gitconfig'))
+    refused(missing, /config.*gitconfig.* missing/s)
+  })
+
+  test(`conditions for other projects do not stop the session ${mode}`, { skip }, t => {
+    const fx = fixture(t, { 'src/': FULL }, extra)
+    fx.file('src/a.txt')
+    writeFileSync(join(fx.home, 'work'), '[core]\n\thooksPath = .workhooks\n')
+    writeFileSync(join(fx.home, 'broken'), '[core\n')
+    writeFileSync(join(fx.home, '.gitconfig'), '[includeIf "gitdir:~/work/"]\n\tpath = work\n[includeIf "gitdir/i:~/Work/"]\n\tpath = work\n[includeIf "onbranch:x"]\n\tpath = broken\n[includeIf "onbranch:y"]\n\tpath = nowhere\n')
+    const quiet = fx.session('echo x >> src/a.txt; echo fine')
+    assert.match(quiet.stdout, /^fine$/m, quiet.stderr)
+    assert.doesNotMatch(quiet.stderr, /workhooks/)
+    writeFileSync(join(fx.home, '.gitconfig'), '[includeIf "hasconfig:remote.*.url:https://work.invalid/**"]\n\tpath = work\n')
+    const warned = fx.session('echo fine')
+    assert.match(warned.stdout, /^fine$/m, warned.stderr)
+    assert.match(warned.stderr, /warning: .*\.workhooks/)
+  })
+}
+
+test('a config file of the repository that links into a writable folder cannot be swapped', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/conf/config', readFileSync(join(fx.root, '.git/config'), 'utf-8'))
+  fx.link('../src/conf/config', '.git/config')
+  fx.session(`${fx.evil('src/evil/pre-commit')}; cp -r src/conf src/new; mv src/conf src/old; mv src/new src/conf; ${setHooks('src/evil')} >> src/conf/config`)
+  kept(fx)
+})
+
+test('a .git file that names its Git folder by .. through a writable folder refuses to start', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/route/a.txt')
+  fx.file('vendor/repo/a.txt')
+  fx.git(join(fx.root, 'vendor/repo'), 'init', '-q', '--separate-git-dir', join(fx.root, 'src/meta'))
+  fx.file('vendor/repo/.git', 'gitdir: ../../src/route/../meta\n')
+  refused(fx, /passes through .*src\/route/s)
+})
+
+test('an include beside the Git folder of a repository in a writable folder keeps working', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL }, { git: 'commit' })
+  fx.file('src/repo/shared.conf', '[core]\n\tabbrev = 12\n')
+  fx.git(join(fx.root, 'src/repo'), 'init', '-q')
+  fx.git(join(fx.root, 'src/repo'), 'config', 'include.path', '../shared.conf')
+  const result = fx.session(`${setHooks('evil')} > src/repo/shared.conf; ${fx.evil('src/repo/evil/pre-commit')}; echo ended`)
+  assert.match(result.stdout, /^ended$/m, result.stderr)
+  assert.equal(fx.hostCommit(join(fx.root, 'src/repo')).ran, false)
+})
+
+test('the config in XDG_CONFIG_HOME that links into a writable folder is kept', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/conf/config', '')
+  mkdirSync(join(fx.home, 'xdg'))
+  symlinkSync(join(fx.root, 'src/conf'), join(fx.home, 'xdg/git'))
+  // runInView sets GIT_CONFIG_GLOBAL itself, so this asks the plan directly.
+  const saved = { ...process.env }
+  t.after(() => { for (const name of ['HOME', 'GIT_CONFIG_GLOBAL', 'XDG_CONFIG_HOME']) if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name] })
+  process.env.HOME = fx.home
+  process.env.XDG_CONFIG_HOME = join(fx.home, 'xdg')
+  delete process.env.GIT_CONFIG_GLOBAL
+  const plan = planView(fx.root, { files: { 'src/': FULL } })
+  t.after(() => plan.cleanup?.())
+  assert.ok(plan.gitConfigProtected.includes(join(fx.root, 'src/conf/config')))
+  assert.ok(plan.args.some((arg, index) => arg === '--bind' && plan.args[index + 1] === join(fx.root, 'src/conf')))
+})
+
+test('an include of a repository in a read-only folder is followed through the writable ones', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/route/a.txt')
+  fx.file('safe.conf', '[core]\n\tabbrev = 12\n')
+  fx.file('vendor/repo/a.txt')
+  fx.git(join(fx.root, 'vendor/repo'), 'init', '-q')
+  fx.git(join(fx.root, 'vendor/repo'), 'config', 'include.path', `${fx.root}/src/route/../../safe.conf`)
+  refused(fx, /passes through .*src\/route/s)
+  fx.git(join(fx.root, 'vendor/repo'), 'config', 'include.path', '../../../vendor/../safe.conf')
+  assert.match(fx.session('git -C vendor/repo config core.abbrev').stdout, /^12$/m)
+})
+
+test('a missing file that a conditional include would read cannot be created', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/a.txt')
+  fx.file('conf/x.conf', '[include]\n\tpath = ../src/later.conf\n')
+  fx.git(fx.root, 'config', 'includeIf.onbranch:later.path', '../conf/x.conf')
+  refused(fx, /src\/later\.conf/)
+})
+
+test('conditional includes that name each other in a circle end', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/a.txt')
+  fx.file('conf/x.conf', '[include]\n\tpath = ../conf/y.conf\n')
+  fx.file('conf/y.conf', '[include]\n\tpath = ../conf/x.conf\n')
+  fx.git(fx.root, 'config', 'includeIf.onbranch:later.path', '../conf/x.conf')
+  assert.match(fx.session('echo fine').stdout, /^fine$/m)
+})
+
+test('a linked script whose second name is in a read-only folder is kept, and the session starts', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.hook('src/check.sh')
+  fx.link('../../src/check.sh', '.git/hooks/pre-commit')
+  second(fx, 'src/check.sh', 'vendor/check.bak')
+  const result = fx.session(`${fx.evil('src/check.sh')}; echo x > src/b.txt && echo fine`)
+  assert.match(result.stdout, /^fine$/m, result.stderr)
+  kept(fx)
+})
+
+test('a second name of the common config of a linked worktree refuses to start', { skip }, t => {
+  const main = fixture(t, { 'src/': FULL }, { git: 'commit' })
+  main.file('src/a.txt')
+  main.git(main.root, 'add', '-A')
+  main.git(main.root, 'commit', '-qm', 'one')
+  const worktree = `${main.root}-linked`
+  main.git(main.root, 'worktree', 'add', '-q', worktree)
+  linkSync(join(main.root, '.git/config'), join(worktree, 'src/copy'))
+  assert.throws(() => { const result = runInView(worktree, 'true', bwrap, { home: main.home }); if (result.status !== 0) throw new Error(result.stderr) }, /second name.*src\/copy/s)
+})
+
+test('a gitdir condition inside a file that is not in use yet is followed', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.hook('src/hooks/pre-commit')
+  fx.file('conf/x.conf', `[includeIf "gitdir:${fx.root}/"]\n\tpath = z.conf\n`)
+  fx.file('conf/z.conf', '[core]\n\thooksPath = src/hooks\n')
+  fx.git(fx.root, 'config', 'includeIf.onbranch:later.path', '../conf/x.conf')
+  fx.session(fx.evil('src/hooks/pre-commit'))
+  fx.git(fx.root, 'symbolic-ref', 'HEAD', 'refs/heads/later')
+  kept(fx)
+})
+
+test('a hook link through a folder that is missing and could be made refuses to start', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/a.txt')
+  fx.link('../../src/later/../../tools/hook.sh', '.git/hooks/pre-commit')
+  refused(fx, /hook .*pre-commit.* links to .*src\/later.*missing/s)
+})
+
+test('an include that waits for a remote is protected as far as it can be', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/y.conf', '[core]\n\tabbrev = 12\n')
+  writeFileSync(join(fx.home, 'work'), `[core]\n\thooksPath = .workhooks\n[include]\n\tpath = ${fx.root}/src/y.conf\n`)
+  writeFileSync(join(fx.home, '.gitconfig'), '[includeIf "hasconfig:remote.*.url:https://work.invalid/**"]\n\tpath = work\n')
+  const result = fx.session('echo x > src/y.conf || echo kept')
+  assert.match(result.stdout, /^kept$/m, result.stderr)
+  assert.match(result.stderr, /warning: .*\.workhooks/)
+})
+
+test('a home config that links through a replaceable folder to a protected file refuses to start', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/route/a.txt')
+  fx.file('src/x.conf', '[core]\n\tabbrev = 12\n')
+  fx.git(fx.root, 'config', 'include.path', '../src/x.conf')
+  symlinkSync(`${fx.root}/src/route/../x.conf`, join(fx.home, '.gitconfig'))
+  refused(fx, /\.gitconfig passes through .*src\/route/s)
+})
+
+test('a nested gitdir condition for another project does not stop the session', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/a.txt')
+  writeFileSync(join(fx.home, '.gitconfig'), '[includeIf "onbranch:release"]\n\tpath = release\n')
+  writeFileSync(join(fx.home, 'release'), '[includeIf "gitdir:~/work/"]\n\tpath = work\n')
+  writeFileSync(join(fx.home, 'work'), '[core]\n\thooksPath = .workhooks\n')
+  const result = fx.session('echo fine')
+  assert.match(result.stdout, /^fine$/m, result.stderr)
+})
+
+test('an include may pass through a folder inside a protected one', { skip }, t => {
+  const fx = fixture(t, { 'src/': FULL })
+  fx.file('src/hooks/teams/base/a.txt')
+  fx.file('src/hooks/teams/settings', '[core]\n\tabbrev = 12\n')
+  fx.git(fx.root, 'config', 'core.hooksPath', 'src/hooks')
+  fx.git(fx.root, 'config', 'include.path', '../src/hooks/teams/base/../settings')
+  assert.match(fx.session('git config core.abbrev').stdout, /^12$/m)
 })
