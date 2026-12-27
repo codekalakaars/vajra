@@ -34,7 +34,7 @@ p.quiet { margin: 0 0 10px; }
 .row:last-child { border-bottom: 1px solid #2e3238; border-radius: 0 0 8px 8px; }
 p + .row { border-radius: 8px; }
 .about { flex: 1; min-width: 0; line-height: 1.6; }
-.path { font-size: 12px; overflow-wrap: anywhere; }
+.path, .providers { font-size: 12px; overflow-wrap: anywhere; }
 .version { margin-left: 8px; }
 .badge { margin-left: 8px; font-size: 12px; }
 .badge.ok { color: #68d391; }

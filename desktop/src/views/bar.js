@@ -39,9 +39,10 @@
     title.append(make('b', '', tool.name), make('span', 'version', tool.path === null ? 'not installed' : tool.version ?? 'version unknown'))
     if (tool.outdated === true) title.append(make('span', 'badge new', `${tool.latest} available`))
     else if (tool.outdated === false) title.append(make('span', 'badge ok', 'up to date'))
-    if (tool.signedIn === true) title.append(make('span', 'badge ok', tool.providers === null ? 'signed in' : `signed in to ${tool.providers} provider${tool.providers === 1 ? '' : 's'}`))
+    if (tool.signedIn === true) title.append(make('span', 'badge ok', tool.providers === null ? 'signed in' : `signed in to ${tool.providers.length} provider${tool.providers.length === 1 ? '' : 's'}`))
     else if (tool.signedIn === false) title.append(make('span', 'badge new', 'not signed in'))
     about.append(title, make('div', 'quiet path', tool.path ?? 'Not found on this machine'))
+    if (tool.providers?.length > 0) about.append(make('div', 'quiet providers', `Providers: ${tool.providers.map(one => one.how === null ? one.name : `${one.name} (${one.how})`).join(' · ')}`))
     if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) about.append(make('div', 'quiet path', `This app is running another copy: ${state.vajraInUse}`))
 
     const update = tool.update ?? { status: 'idle' }

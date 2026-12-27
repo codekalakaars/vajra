@@ -85,8 +85,8 @@ dashboard like any other.
   tab of its own. A copy npm, pnpm, bun, yarn, Volta, Homebrew or mise installed is
   updated with that manager; other copies use their own updater; Nix and places only
   an administrator can write show the command instead. **Update all** asks once for
-  every command, and leaves Vajra out while a session is running. An agent can be
-  taken off the bar. The Settings button shows how many tools are outdated.
+  every command, and leaves Vajra out while a session is running. For OpenCode
+  it names the connected providers. An agent can be taken off the bar. The Settings button shows how many tools are outdated.
 - **Helpers**: which agents may help Claude Code and OpenCode, with what, and how much
   a day. It is the dashboard's own Helpers page, shown here. Needs `vajra` 0.0.3.
 - **Defaults for new sessions**: the same as `vajra settings set … --global`, for

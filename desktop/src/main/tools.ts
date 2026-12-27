@@ -5,7 +5,7 @@
 import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync, realpathSync } from 'node:fs'
 import { basename, delimiter, dirname, join } from 'node:path'
-import { failureReason } from './updates.js'
+import { cleanOutput, failureReason } from './updates.js'
 import { findExecutable } from './vajra.js'
 
 export const TOOLS = ['vajra', 'claude', 'codex', 'opencode'] as const
@@ -31,7 +31,7 @@ interface Tool {
   login: readonly string[] | null
   status: { args: readonly string[]; read(code: number, output: string): boolean | null } | null
   /** For a tool that signs in to many services: lists them. */
-  providers?: { args: readonly string[]; read(output: string): number | null }
+  providers?: { args: readonly string[]; read(output: string): Provider[] | null }
 }
 
 const DETAILS: Record<ToolId, Tool> = {
@@ -55,16 +55,22 @@ const DETAILS: Record<ToolId, Tool> = {
   opencode: { name: 'OpenCode', npm: '@opencode/cli', legacyNpm: 'opencode-ai', update: ['upgrade'], login: ['auth', 'login'], status: null, providers: { args: ['auth', 'list', '--format', 'json', '--standalone'], read: readProviders } },
 }
 
-/** How many providers OpenCode has a connection for: 2.x answers in JSON, 1.x in words. Their names and keys are not kept. */
-export function readProviders(output: string): number | null {
-  try {
-    const list = JSON.parse(output) as unknown
-    if (!Array.isArray(list)) return null
-    return list.filter(one => Array.isArray(one?.connections) && one.connections.length > 0).length
-  } catch {
-    const said = /(\d{1,4}) credentials?\b/.exec(output)?.[1]
-    return said === undefined ? null : Number(said)
-  }
+export interface Provider { name: string; how: string | null }
+
+const HOW: Readonly<Record<string, string>> = { key: 'API key', api: 'API key', oauth: 'account', env: 'environment variable' }
+
+/** The providers OpenCode has a connection for. Only the name and the kind of sign-in are kept, never an account or a key. */
+export function readProviders(output: string): Provider[] | null {
+  let list: unknown
+  try { list = JSON.parse(output) } catch { return null }
+  if (!Array.isArray(list)) return null
+  return list.slice(0, 200).flatMap(one => {
+    const connection = Array.isArray(one?.connections) ? one.connections[0] : undefined
+    if (connection === undefined || typeof one.name !== 'string') return []
+    const kind = [connection?.method, connection?.type].find(word => typeof word === 'string' && Object.hasOwn(HOW, word)) as string | undefined
+    const name = cleanOutput(one.name).replace(/\s+/g, ' ').trim().slice(0, 60)
+    return name === '' ? [] : [{ name, how: kind === undefined ? null : HOW[kind]! }]
+  })
 }
 
 export function isTool(value: unknown): value is ToolId {
@@ -89,8 +95,8 @@ export interface ToolState {
   /** Null when nobody can tell. */
   outdated: boolean | null
   signedIn: boolean | null
-  /** How many services it is signed in to, for a tool that has many. */
-  providers: number | null
+  /** The services it is signed in to, for a tool that has many. */
+  providers: Provider[] | null
   canLogin: boolean
   update: UpdateState
 }
@@ -356,7 +362,7 @@ export async function installed(id: ToolId, env: Record<string, string>, home: s
   if (status !== null && signed !== null) state.signedIn = status.read(signed.code, signed.output)
   if (providers !== undefined && listed !== null) {
     state.providers = providers.read(listed.stdout)
-    if (state.providers !== null && state.providers > 0) state.signedIn = true
+    if (state.providers !== null && state.providers.length > 0) state.signedIn = true
   }
   return state
 }

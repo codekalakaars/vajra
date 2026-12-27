@@ -43,7 +43,9 @@ case "$1" in
     printf 'fake update done\\n'
     if [ -f "$next" ]; then cat "$next" > "$at"; else printf '1.1.0' > "$at"; fi
     ;;
-  auth) printf '{"loggedIn": true}\\n' ;;
+  auth)
+    if [ "$2" = list ]; then printf '[{"name":"Fake <b>Cloud</b>","connections":[{"method":"key","label":"private"}]}]\\n'
+    else printf '{"loggedIn": true}\\n'; fi ;;
 esac
 `)
   chmodSync(join(fakes, name), 0o755)
@@ -361,6 +363,7 @@ async function main() {
     await click('#settings')
     const settings = await until(settingsText, text => /1\.1\.0 available/.test(text) && /up to date/.test(text) && /Clipboard images/.test(text), 30_000)
     check('the settings show each tool, what is newer, and the defaults', /Claude Code\s*1\.0\.0\s*1\.1\.0 available\s*signed in/.test(settings) && /Codex\s*3\.0\.0\s*up to date/.test(settings) && /Clipboard images/.test(settings), settings.slice(0, 400))
+    check('OpenCode names its connected provider, as plain text', /signed in to 1 provider\b/.test(settings) && settings.includes('Providers: Fake <b>Cloud</b> (API key)') && !/private/.test(settings), settings.slice(0, 600))
     check('the settings cover the terminal and the dashboard', [dashboard, running.terminals.get(key).view].every(view => !view.getVisible()))
 
     const shot = async name => { if (process.env.VAJRA_SMOKE_SHOTS) writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, `${name}.png`), (await bar.webContents.capturePage()).toPNG()) }

@@ -97,19 +97,23 @@ test('signed in is said only when the tool says so, and nothing else it prints i
   assert.deepEqual([(await installed('opencode', env, root)).path, (await installed('opencode', env, root)).version], [null, null])
 })
 
-test('OpenCode is signed in when it lists a connected provider, and what it lists is not kept', async t => {
+test('OpenCode is signed in when a provider is connected, and shows its name but no account or key', async t => {
   const { root, program } = setUp(t)
-  const list = [{ id: 'go', name: 'Secret Name', connections: [{ type: 'key', label: 'someone' }] }, { id: 'x', name: 'X', connections: [] }]
-  assert.equal(readProviders(JSON.stringify(list)), 1)
-  assert.equal(readProviders('[]'), 0)
+  const list = [
+    { id: 'go', name: 'OpenCode Go', connections: [{ type: 'credential', method: 'key', label: 'someone@example.com' }] },
+    { id: 'a', name: 'Odd\u001b[31m\nname', connections: [{ type: 'surprise', label: 'sk-123' }] },
+    { id: 'x', name: 'Not connected', connections: [] },
+  ]
+  const shown = [{ name: 'OpenCode Go', how: 'API key' }, { name: 'Odd name', how: null }]
+  assert.deepEqual(readProviders(JSON.stringify(list)), shown)
+  assert.deepEqual(readProviders('[]'), [])
   assert.equal(readProviders('{"error":"x"}'), null)
   assert.equal(readProviders('unknown flag'), null)
-  assert.equal(readProviders('\u2514  2 credentials'), 2)
-  const answer = text => program(join(root, 'opencode'), `[ "$1" = --version ] && { echo 'opencode v2.6.7'; exit 0; }\necho 'a warning' >&2\necho '${text}'`)
+  const answer = text => { writeFileSync(join(root, 'list.json'), text); program(join(root, 'opencode'), `[ "$1" = --version ] && { echo 'opencode v2.6.7'; exit 0; }\necho 'a warning' >&2\n/bin/cat '${root}/list.json'`) }
   answer(JSON.stringify(list))
   const state = await installed('opencode', { PATH: root }, root)
-  assert.deepEqual([state.signedIn, state.providers], [true, 1])
-  assert.ok(!/Secret|someone/.test(JSON.stringify(state)))
+  assert.deepEqual([state.signedIn, state.providers], [true, shown])
+  assert.ok(!/someone|sk-123/.test(JSON.stringify(state)))
   answer('[]')
   assert.equal((await installed('opencode', { PATH: root }, root)).signedIn, null)
 })
