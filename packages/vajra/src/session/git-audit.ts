@@ -279,12 +279,19 @@ function findModuleDirs(gitDirs: readonly string[]): string[] {
         const path = join(dir, name)
         const stat = lstatSync(path)
         if (!stat.isDirectory() || stat.isSymbolicLink()) continue
+        // A submodule at src/lib is kept in modules/src/lib: "src" is only on the way to it, and deleting it would delete the submodule. With anything of a repository in it, it is judged itself.
+        if (isOnTheWay(path)) { roots.add(path); continue }
         found.add(resolve(path))
         if (existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))) roots.add(join(path, 'modules'))
       }
     } catch {}
   }
   return [...found].sort()
+}
+
+function isOnTheWay(dir: string): boolean {
+  const entries = readdirSync(dir, { withFileTypes: true })
+  return entries.length > 0 && entries.every(entry => entry.isDirectory() && !['objects', 'refs', 'hooks', 'info', 'modules', 'worktrees'].includes(entry.name))
 }
 
 function hashPath(path: string, output: Record<string, string>): void {
@@ -315,7 +322,7 @@ function declaredModulePath(project: string, module: string): boolean {
   const modulesRoot = join(project, '.git', 'modules')
   const underProject = module.startsWith(`${modulesRoot}/`) ? module.slice(modulesRoot.length + 1) : ''
   const rel = underProject || module.split('/modules/').at(-1)?.split('/').at(0) || ''
-  if (!rel || rel.includes('/')) return false
+  if (!rel) return false
   try { return readFileSync(join(project, '.gitmodules'), 'utf8').includes(`"${rel}"`) } catch { return false }
 }
 

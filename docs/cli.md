@@ -158,8 +158,8 @@ two: most editors and agents save by renaming a new file over the old one, which
 needs both. A file inside that also has a rule of its own can still only be
 changed in place. Paths are relative to the
 project; a folder gets a trailing `/`. They go through the same checks as a
-policy file, so a right the kernel cannot express exactly (such as delete with
-no write) is refused at startup, never loosened. Nothing is written to any
+policy file, so a right the kernel cannot express exactly (such as deleting one
+file and not those beside it) is refused at startup, never loosened. Nothing is written to any
 checkout file and the next session starts without them. The result is recorded
 (see [Session permissions](#session-permissions)); each start, dashboard restart
 and live host addition appends a revision. `--permissions-from` takes

@@ -17,7 +17,7 @@ committing is something you opt into.
 |---|---|---|
 | `status`, `diff`, `log`, `blame` | Work | Work |
 | `add`, `commit`, `branch`, `checkout`, `stash`, `tag`, `merge`, `rebase`, `reset` | Fail | Work |
-| `remote add`, `push -u`, upstream setup, `submodule add`, `worktree add` | Fail | Fail |
+| `remote add`, `push -u`, upstream setup, `submodule add`, `submodule update`, `worktree add` | Fail | Fail |
 | `.git/config`, hooks, attributes, alternates | Read-only | Read-only |
 
 Git changes a working file by removing the old one and writing a new one. So
@@ -28,6 +28,11 @@ with `unable to unlink old`; `add`, `commit`, `branch` and `tag` do not need it.
 A checkout `.vajra.json` is never read at launch, so it cannot switch commit
 mode on. Everything here was tested on Linux with Git 2.43.0, through the real
 bubblewrap, Landlock and seccomp stack.
+
+A project that is only one folder of a bigger repository has no Git in the shell at
+all, reading included: the repository's `.git` is above the project, and nothing above
+the project is shown. Start Vajra in the repository's top folder instead, and use
+`--allow-edit` for the part the agent works in.
 
 ### Turning commit mode on
 
@@ -158,8 +163,10 @@ Vajra accepts it only if **all** of these hold, else exit 125:
 > It cannot run hooks, change config, or reach another worktree's index.
 
 The whole `refs` folder is writable because Git creates new ref files under
-names the agent chooses. Deleting a branch or tag recorded in `packed-refs`,
-`pack-refs` and `gc` fail; the other ordinary commands work.
+names the agent chooses. Deleting a branch or tag, `pack-refs` and `gc` fail,
+because Git locks `packed-refs` for them. `stash pop` and `rebase` print the same
+error about `packed-refs.lock` and still do their work; an emptied stash leaves
+`refs/stash` behind. The other ordinary commands work.
 
 ## Credentials in git config are scrubbed
 

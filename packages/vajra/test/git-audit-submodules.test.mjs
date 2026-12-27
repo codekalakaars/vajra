@@ -1,0 +1,45 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const { auditGitStateAgainstPrevious, auditGitState, snapshotGitState } = await import(pathToFileURL(join(import.meta.dirname, '..', 'dist', 'session', 'git-audit.js')).href)
+
+function fixture(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-submodules-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'protocol.file.allow=always', ...args], { cwd, stdio: 'pipe', env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } })
+  const [library, project] = [join(root, 'library'), join(root, 'project')]
+  for (const repo of [library, project]) {
+    mkdirSync(repo)
+    writeFileSync(join(repo, 'a.txt'), 'a\n')
+    git(repo, 'init', '-q'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'one')
+  }
+  for (const at of ['plain', 'src/deep/lib', 'src/other']) git(project, 'submodule', 'add', '-q', library, at)
+  return { project, modules: join(project, '.git/modules') }
+}
+const paths = findings => findings.map(one => one.path)
+
+test('submodules in folders are known by their whole name, so nothing advises deleting them', t => {
+  const { project } = fixture(t)
+  assert.deepEqual(auditGitStateAgainstPrevious(project, null), [])
+})
+
+test('a repository planted beside or above them is still found, whichever part of one it has', t => {
+  const { project, modules } = fixture(t)
+  const before = snapshotGitState(project)
+  mkdirSync(join(modules, 'src/evil/hooks'), { recursive: true })
+  writeFileSync(join(modules, 'src/evil/hooks/post-checkout'), '#!/bin/sh\n')
+  mkdirSync(join(modules, 'new/one'), { recursive: true })
+  writeFileSync(join(modules, 'new/one/config'), '[core]\n')
+  mkdirSync(join(modules, 'empty'))
+  const planted = [join(modules, 'empty'), join(modules, 'new/one'), join(modules, 'src/evil')]
+  assert.deepEqual(paths(auditGitStateAgainstPrevious(project, null)).sort(), planted)
+  assert.deepEqual(paths(auditGitState(project, before)).sort(), planted)
+  // A folder on the way that becomes a repository itself is judged as one.
+  writeFileSync(join(modules, 'src/config'), '[core]\n\thooksPath = /tmp/x\n')
+  assert.ok(paths(auditGitStateAgainstPrevious(project, null)).includes(join(modules, 'src')))
+})

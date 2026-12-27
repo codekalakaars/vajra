@@ -34,6 +34,9 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`--deny-read` works on a folder at the top of a project.** In a project without a
   hidden secret there, the session refused to start.
+- **A submodule kept in a folder no longer looks like a planted repository.** For one at
+  `src/lib`, the check of Git's own files advised deleting `.git/modules/src`, and
+  the submodule's history with it.
 - **The dashboard's session list scrolls on its own.** A long list made the whole
   page scroll, taking the open session with it. Another session or tab now opens at
   its top.
