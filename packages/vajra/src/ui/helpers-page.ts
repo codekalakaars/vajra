@@ -106,6 +106,8 @@ export const helpersScript = `
       changes: !full || write.length > 0,
       hide: lines(from.hide),
       hosts: lines(from.hosts),
+      // A first choice starts with a few at once; one already made keeps what it said.
+      maxAtOnce: String(from.maxAtOnce || (full ? 1 : 3)),
       maxMinutes: String(from.maxMinutes || 20),
       maxRuns: String(from.maxRuns || 10),
       maxRunsPerDay: from.maxRuns && !from.maxRunsPerDay ? '' : String(from.maxRunsPerDay || 50),
@@ -135,6 +137,8 @@ export const helpersScript = `
     };
     if (draft.maxRunsPerDay.trim() !== '') value.maxRunsPerDay = Number(draft.maxRunsPerDay);
     if (draft.maxMinutesPerDay.trim() !== '') value.maxMinutesPerDay = Number(draft.maxMinutesPerDay);
+    // One is what leaving it out means.
+    if (draft.maxAtOnce.trim() !== '1') value.maxAtOnce = Number(draft.maxAtOnce);
     return value;
   }
   function helpersQuery() { return '/api/helpers' + (helpersSession ? '?session=' + encodeURIComponent(helpersSession) : ''); }
@@ -215,9 +219,9 @@ export const helpersScript = `
     var draft = helpersDraft;
     var today = helpersData.today;
     var said = function (text) { return text.trim() !== '' && Number(text) > 0; };
-    if (!said(draft.maxMinutes) || !said(draft.maxRuns)) return ['A task needs a limit in minutes, and a session one in tasks', 'warn'];
+    if (!said(draft.maxMinutes) || !said(draft.maxRuns) || !said(draft.maxAtOnce)) return ['Minutes for a task, tasks in a session and helpers at once each need a number', 'warn'];
     if ((said(draft.maxRunsPerDay) && today.runs >= Number(draft.maxRunsPerDay)) || (said(draft.maxMinutesPerDay) && today.minutes >= Number(draft.maxMinutesPerDay))) return ['Used up for today: more tasks wait for your answer', 'warn'];
-    return [draft.maxMinutes + ' minutes a task, ' + draft.maxRuns + ' tasks a session, ' + (said(draft.maxRunsPerDay) ? draft.maxRunsPerDay + ' a day' : 'no daily limit on tasks') + ' (' + today.runs + ' today)', ''];
+    return [(draft.maxAtOnce.trim() === '1' ? 'One at a time' : draft.maxAtOnce + ' at once') + ', ' + draft.maxMinutes + ' minutes a task, ' + draft.maxRuns + ' tasks a session, ' + (said(draft.maxRunsPerDay) ? draft.maxRunsPerDay + ' a day' : 'no daily limit on tasks') + ' (' + today.runs + ' today)', ''];
   }
   function networkState() {
     var hosts = helpersDraft.hosts.split('\\n').filter(function (one) { return one.trim() !== ''; }).length;
@@ -401,6 +405,8 @@ export const helpersScript = `
       }
       typeRow(files, 'Never show (one a line)', 'hide', 'textarea');
       var limits = helperRow(allowed, 'helper-part', 'Limits', limitsState);
+      typeRow(limits, 'helpers at once (1 to 4)', 'maxAtOnce', 'input', 'number');
+      limits.appendChild(el('div', 'muted', 'Codex helpers always run one at a time: OpenAI asks that jobs running together do not share a login.'));
       typeRow(limits, 'minutes at most for each task', 'maxMinutes', 'input', 'number');
       typeRow(limits, 'tasks at most in one session', 'maxRuns', 'input', 'number');
       typeRow(limits, 'tasks at most a day (empty: no limit)', 'maxRunsPerDay', 'input', 'number');

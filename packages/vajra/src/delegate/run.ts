@@ -15,6 +15,7 @@ import { makeCopy } from './copy.js'
 import { LoginError, environmentSecrets, holdsSecret, loginHasRunOut, loginSecrets, readLogin, secretPieces, type HelperLogin } from './login.js'
 import type { Helper, Outcome } from './desk.js'
 import { protectedPlaces } from './protected.js'
+import { lineReader } from './progress.js'
 import { ResultRefused, collectResult, type Change } from './result.js'
 
 // Runs one approved helper from start to end, on the host: its copy, its own ordinary Vajra session, and the patch from what it left.
@@ -115,10 +116,10 @@ export function openAgentHomes(places: { home: string; env: NodeJS.ProcessEnv })
   }))
 }
 
-export function createRunner(options: RunnerOptions): (job: { id: string; request: DelegateRequest; commit: string }) => Helper {
+export function createRunner(options: RunnerOptions): (job: { id: string; request: DelegateRequest; commit: string }, say?: (text: string) => void) => Helper {
   const places = { home: options.home, env: options.env ?? process.env }
   const homes = options.homes ?? openAgentHomes(places)
-  return ({ id, request, commit }) => {
+  return ({ id, request, commit }, say) => {
     let stopped = false
     let terminate: (() => void) | null = null
     const stop = (): void => {
@@ -130,7 +131,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
     const agentHome = homes.get(request.agent)
     const ownHome = settings === undefined || agentHome === undefined ? {} : { [settings.homeVariable]: agentHome.path }
 
-    const session = (args: string[], limitMs: number, login: HelperLogin | null): Promise<Ran & { late: boolean }> => new Promise(resolve => {
+    const session = (args: string[], limitMs: number, login: HelperLogin | null, read: { line: (text: string) => boolean }): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
       const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...HELPER_ADAPTERS[request.agent]?.env?.(places.env), ...ownHome }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
       if (login !== null) {
@@ -139,8 +140,14 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         pipe.on('error', () => {})
         pipe.end(JSON.stringify(login))
       }
-      const out: Buffer[] = []
+      const out: string[] = []
       let size = 0
+      // A line is kept only when the reply needs it, so an agent that repeats what it read does not use up the room.
+      const lines = lineReader(MAX_OUTPUT_BYTES, line => {
+        if (!read.line(line)) return
+        size += Buffer.byteLength(line) + 1
+        if (size <= MAX_OUTPUT_BYTES) out.push(line)
+      }, () => { size = MAX_OUTPUT_BYTES + 1 })
       let errors = ''
       let late = false
       let settled = false
@@ -151,7 +158,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         terminate = null
         resolve({ ...ran, late })
       }
-      const text = (): string => Buffer.concat(out).toString('utf-8')
+      const text = (): string => { lines.end(); return out.join('\n') }
       // Vajra passes the first signal on and ends the sandbox itself; the second is for a Vajra that does not.
       terminate = () => {
         child.kill('SIGTERM')
@@ -159,9 +166,8 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       }
       const limit = setTimeout(() => { late = true; terminate?.() }, limitMs)
       child.stdout.on('data', (chunk: Buffer) => {
-        size += chunk.length
         // Read on and forget, so a helper that prints without end neither blocks nor fills this process.
-        if (size <= MAX_OUTPUT_BYTES) out.push(chunk)
+        lines.push(chunk)
       })
       child.stderr.on('data', (chunk: Buffer) => { errors = (errors + chunk.toString('utf-8')).slice(-KEPT_ERRORS) })
       child.on('error', error => settle({ code: null, stdout: '', stderr: error.message, cut: false, clean: false }))
@@ -229,10 +235,19 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
         // The helper's own folder is one of those beside the patches, so a name next to it stands for them all: only a mount that holds every helper's folder holds this.
         const kept = protectedPlaces(join(options.root, 'patches'), places.env)
+        const line = (text: string): boolean => {
+          let event: unknown
+          try { event = JSON.parse(text) } catch { return adapter.keeps === undefined }
+          // Never shown with the login in it, not even to the developer: a screen is easily shared.
+          if (say !== undefined && !holdsSecret(text, secrets)) {
+            for (const said of adapter.progress(event)) if (said !== null) say(said.split(`${work}/`).join(''))
+          }
+          return adapter.keeps === undefined || adapter.keeps(event)
+        }
         const ran = await session([
           'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
-        ], request.minutes * (options.minuteMs ?? 60_000), login)
+        ], request.minutes * (options.minuteMs ?? 60_000), login, { line })
         // Checked before it is recorded: the hosts told to the main agent come from here too.
         if (givesAway('messages', ran.stderr)) return UNSAFE_RESULT
         if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())

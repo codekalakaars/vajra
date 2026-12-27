@@ -15,7 +15,7 @@ const VOID_TAGS = new Set(['meta', 'input', 'br', 'hr', 'link', 'img'])
 
 const ELEMENT_PROPS = [
   'tagName', 'className', 'id', 'hidden', 'disabled', 'value', 'checked', 'type',
-  'title', 'placeholder', 'readOnly', 'scrollTop', 'onclick', 'oninput', 'onchange', 'onkeydown',
+  'title', 'placeholder', 'readOnly', 'scrollTop', 'onclick', 'oninput', 'onchange', 'onkeydown', 'onscroll',
   'href', 'download', 'open', 'ontoggle', 'onclose', 'oncancel',
   'style', 'dataset', '_attributes', '_nodes', '_text', '_parent', '_harness', '_isElement', '_focused', '_selected', '_selection',
 ]

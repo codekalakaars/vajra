@@ -423,6 +423,9 @@ today's limit being used up, or changes not saved yet.
   is the UTC day. Tokens and cost are not limited, because only the helper
   itself could report them. Anything beyond the limits waits for your answer in
   the dashboard, as with `--delegate`.
+- **Helpers at once:** from 1 to 4. A first choice starts at 3; one saved before this
+  limit existed keeps running one at a time until you raise it. Codex helpers always
+  run one at a time.
 - **Network:** extra hosts besides the helper's own model service.
 
 Saving a choice that allows more asks you to confirm a sentence naming what it
@@ -441,6 +444,14 @@ login in another way. The project needs at least one commit, and helpers stay of
 while the session could change Vajra's configuration or its own program, such as
 a build of Vajra inside the project. If helpers cannot be used, the session says
 why and runs without them.
+
+While helpers work, the session's page lists them above its tabs: the agent, the
+model, the task, the time used, and the tool or message of the moment. **Show
+steps** unfolds the last 100, newest first, and **Stop** ends that helper only.
+The last three that ended stay listed. The steps name tools, paths and commands, and
+quote what the helper says, but not what it read. They are kept only while the session runs,
+are never given to the main agent, and leave out a line that holds the helper's
+Codex or Claude login.
 
 In a running session's **Settings** tab, **Turn off helpers now** stops a
 running helper and refuses new ones until that session ends, restarts included.
@@ -581,6 +592,7 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/helpers` | The Helpers window's answer: for `claude` and `opencode`, the helper agents and whether they are installed, the every-project and project choices, and today's runs and minutes by model. An optional `session` query names the project from that listed session. |
 | `POST /api/helpers` | Body `{"main": "claude"\|"opencode", "value": <choices>\|null, "session": "<id>", "confirm": "<sentence>"}`; saves the every-project choice in `config.json`, or with `session` the project's own choice in `vajra.db` (`null` clears it). A change that allows more answers `{"ok": false, "confirm": "<sentence>"}` until sent back as `confirm`; otherwise `{"ok": true}`. |
 | `GET /api/helpers/models?agent=<agent>` | The model names the agent's own command printed, asked in a confined session on an empty folder, or for `claude` the names Vajra knows. |
+| `POST /api/sessions/<id>/control/helper-stop` | Body `{"id": "<helper>"}`; stops that helper only. 409 when it is not running. |
 | `POST /api/sessions/<id>/control/helpers-off` | Turns helpers off for the rest of that session: stops a running helper and refuses new ones until it ends, restarts included. 409 when helpers are not on. |
 | `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed and recording a revision. |
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |

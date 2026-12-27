@@ -779,7 +779,8 @@ sandbox is the one that confines both.
   "maxMinutes": 20,
   "maxRuns": 10,
   "maxRunsPerDay": 50,
-  "maxMinutesPerDay": 240
+  "maxMinutesPerDay": 240,
+  "maxAtOnce": 3
 }
 ```
 
@@ -790,6 +791,16 @@ Replace `your-codex-model` with a model available to your Codex installation.
   sets no daily limit. The daily count covers every session and project, in UTC
   days. A task counts from before it starts, with all the minutes it asked for,
   also when it fails or ends early.
+- `maxAtOnce` is how many helpers may run at the same time, from 1 to 4; without it,
+  one. Codex helpers always run one at a time, because OpenAI asks that jobs running
+  together do not share a login. Helpers running together each have their own copy
+  and do not see each other's changes, so two patches that change the same lines may
+  not both apply. Only one request at a time can wait for your answer.
+- The main agent starts a helper with `vajra-delegate start`, then runs
+  `vajra-delegate watch <id>` in the background. That command ends when the helper
+  does, so Claude Code and OpenCode tell the agent by themselves and it can do other
+  work, or nothing, until then.
+- The session's page in the dashboard shows what each helper is doing, and stops one.
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
 - A helper runs without the extra folders you granted that agent in your configuration.

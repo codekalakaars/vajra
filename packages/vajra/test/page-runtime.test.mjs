@@ -188,6 +188,7 @@ function bootDashboard({ sessions, details = {}, control = null, posts = {}, sta
     let m = url.match(/^\/api\/sessions\/([^/]+)\/control\/status$/)
     if (m) return statusFor(decodeURIComponent(m[1]))
     if (/^\/api\/sessions\/[^/]+\/control\/delegation$/.test(url)) return posts.delegation ?? { ok: true }
+    if (/^\/api\/sessions\/[^/]+\/control\/helper-stop$/.test(url)) return { ok: true }
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network$/)
     if (m) return networkFor(decodeURIComponent(m[1]))
     m = url.match(/^\/api\/sessions\/([^/]+)\/control\/network\/allow-denied$/)
@@ -3643,4 +3644,26 @@ test('dashboard: two requests that differ only in how paths are split do not loo
     return h.textOf('delegation')
   }
   assert.notEqual(await shown(['a, b/']), await shown(['a', 'b/']))
+})
+
+test('dashboard: helpers are followed live, as text, and one can be stopped', async () => {
+  const run = (id, extra) => ({ id: id.repeat(12), agent: 'opencode', model: 'm', task: HOSTILE, minutes: 5, startedAt: Date.now(), endedAt: null, outcome: null, stopping: false, log: [{ at: 1000, text: 'read: a.txt' }, { at: 2000, text: HOSTILE }], ...extra })
+  const status = { helpers: [run('a'), run('b', { agent: 'codex', log: [] }), run('c', { endedAt: Date.now(), outcome: { ok: true, message: 'the helper finished and changed 1 file' } }), run('d', { endedAt: Date.now(), outcome: { ok: false, message: 'it was too slow' } })] }
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': status } })
+  await h.flush()
+  const text = () => h.textOf('helper-runs')
+  assert.match(text(), /^2 helpers working/)
+  assert.ok(text().includes('OpenCode') && text().includes('Codex') && text().includes(HOSTILE))
+  assert.match(text(), /Done: the helper finished and changed 1 file/)
+  assert.match(text(), /Ended: it was too slow/)
+  assert.ok(!text().includes('read: a.txt'), 'the steps are folded')
+  h.click(h.byId('helper-steps-' + 'a'.repeat(12))); await h.flush()
+  assert.ok(text().includes('read: a.txt'))
+  await h.runIntervals()
+  assert.ok(text().includes('read: a.txt'), 'and stay unfolded across a poll')
+  h.click(h.byId('helper-stop-' + 'b'.repeat(12))); await h.flush()
+  assert.deepEqual(h.fetchCalls.filter(call => call.url.endsWith('/control/helper-stop')).map(call => call.body), [{ id: 'b'.repeat(12) }])
+  const none = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { helpers: [] } } }).harness
+  await none.flush()
+  assert.equal(none.all('.helper-runs').length, 0)
 })

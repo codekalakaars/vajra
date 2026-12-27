@@ -69,6 +69,8 @@ export function widening(before: Ceiling | null, after: Ceiling | null): string[
   limit('runs in a session', after.maxRuns, before?.maxRuns)
   limit('runs a day', after.maxRunsPerDay, before?.maxRunsPerDay)
   limit('minutes a day', after.maxMinutesPerDay, before?.maxMinutesPerDay)
+  const atOnce = after.maxAtOnce ?? 1
+  if (atOnce > (before?.maxAtOnce ?? 1)) out.push(`up to ${atOnce} helpers at once`)
   return out
 }
 

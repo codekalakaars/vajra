@@ -790,6 +790,8 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           decide: (id, digest, allow) => delegation?.desk.decide(id, digest, allow) ?? false,
           ceiling: () => delegation?.desk.ceiling() ?? null,
           revoke: () => { delegation?.revoke() },
+          helpers: () => delegation?.desk.helpers() ?? [],
+          stop: id => delegation?.desk.stop(id) ?? false,
         },
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),

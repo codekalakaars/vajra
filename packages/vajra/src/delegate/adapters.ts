@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 import { safe } from '../activity/sanitize.js'
 import { isModelName } from './ceiling.js'
+import { progressText } from './progress.js'
 import type { AgentName } from '../guard/agents.js'
 
 // The only code that knows one agent's own command line and output. The official program is run as it is.
@@ -18,14 +19,27 @@ export interface HelperAdapter {
   // The task is only ever a file's content, never an argument: arguments can be read by other users of the machine, and taken for options.
   command: (model: string, taskFile: string) => string[]
   reply: (stdout: string) => AgentReply
+  // What one event of its output says it is doing or saying, for the developer to follow. Never the content of a file or a command's output.
+  progress: (event: unknown) => (string | null)[]
+  // Which events `reply` needs, for an agent whose output also repeats everything it read. Absent means all of it.
+  keeps?: (event: unknown) => boolean
   // Variables that keep the agent from handing its task on to agents of its own, which could use a model nobody allowed. This is the agent's own switch, so it does not stop a command that calls the agent again.
   env?: (own: NodeJS.ProcessEnv) => Record<string, string>
+  // Only one of it at a time, whatever the developer's limit.
+  alone?: boolean
   // The agent's own command that prints the models it can use, and the names in what it prints. Or, for an agent without such a command, names to offer.
   models: { command: readonly string[]; names: (stdout: string) => string[] } | { known: readonly string[] }
 }
 
 function field(value: unknown, name: string): unknown {
   return typeof value === 'object' && value !== null && Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : undefined
+}
+
+// A tool by its name and the one argument that says what it is about.
+function toolText(name: unknown, input: unknown): string | null {
+  if (typeof name !== 'string') return null
+  const about = ['command', 'path', 'file_path', 'filePath', 'notebook_path', 'pattern', 'skill', 'name'].map(key => field(input, key)).find(value => typeof value === 'string' && value !== '')
+  return progressText(about === undefined ? name : `${name}: ${about as string}`)
 }
 
 function cut(text: string, bytes: number): string {
@@ -78,10 +92,17 @@ const opencode: HelperAdapter = {
     }
     return { text: text === null ? null : cut(text, MAX_SUMMARY_BYTES), error }
   },
+  progress: event => {
+    const part = field(event, 'part')
+    if (field(event, 'type') === 'text') return [progressText(field(part, 'text'))]
+    return field(event, 'type') === 'tool_use' ? [toolText(field(part, 'tool'), field(field(part, 'state'), 'input'))] : []
+  },
 }
 
 // Codex builds its own sandbox from namespaces, which Vajra refuses, so with it on every command fails. Vajra's session is what confines the helper.
 const codex: HelperAdapter = {
+  // OpenAI asks that one login is not shared by jobs running at once (learn.chatgpt.com/docs/auth/ci-cd-auth, 2026-12-27).
+  alone: true,
   models: {
     command: ['codex', 'debug', 'models'],
     names: stdout => {
@@ -123,6 +144,16 @@ const codex: HelperAdapter = {
     }
     return { text: text === null ? null : cut(text, MAX_SUMMARY_BYTES), error: failure ?? error }
   },
+  progress: event => {
+    const item = field(event, 'item')
+    const kind = field(item, 'type')
+    const type = field(event, 'type')
+    if (type === 'item.started' && kind === 'command_execution') return [toolText('command', item)]
+    if (type !== 'item.completed') return []
+    if (kind === 'agent_message') return [progressText(field(item, 'text'))]
+    const changes = field(item, 'changes')
+    return kind === 'file_change' && Array.isArray(changes) ? changes.slice(0, 5).map(change => toolText('change', change)) : []
+  },
 }
 
 // Named one by one, so a tool added later stays out. Left out on purpose: agents and workflows of its own (they can use a model nobody allowed), web search (it runs at Anthropic, past the host list), and the tools that start agents in the cloud.
@@ -130,12 +161,12 @@ const CLAUDE_TOOLS = ['Bash', 'Edit', 'Glob', 'Grep', 'NotebookEdit', 'Read', 'S
 // The user's account can have connectors (mail, drive), which Claude would otherwise load with the login.
 const CLAUDE_SETTINGS = { disableClaudeAiConnectors: true, env: { DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } }
 
-// Checked against Claude Code 2.1.358: one JSON object, of type "result"; a failure has is_error, whatever its subtype says. Its permission questions are off because nobody can answer them: Vajra's session is what confines the helper.
+// Checked against Claude Code 2.1.358: one JSON object a line, the last of type "result"; a failure has is_error, whatever its subtype says. Its permission questions are off because nobody can answer them: Vajra's session is what confines the helper.
 const claude: HelperAdapter = {
   // Claude Code 2.1.358 has no command that lists them. The first three always mean the latest of their kind.
   models: { known: ['haiku', 'sonnet', 'opus', 'claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2'] },
   command: (model, taskFile) => [
-    'claude', '-p', '--output-format', 'json', '--no-session-persistence', '--dangerously-skip-permissions',
+    'claude', '-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--dangerously-skip-permissions',
     '--strict-mcp-config', '--settings', JSON.stringify(CLAUDE_SETTINGS), '--model', model, '--tools', CLAUDE_TOOLS.join(','),
     '--', `Read and complete the task in ${basename(taskFile)}.`,
   ],
@@ -154,6 +185,12 @@ const claude: HelperAdapter = {
     }
     return { text, error }
   },
+  progress: event => {
+    const content = field(field(event, 'message'), 'content')
+    if (field(event, 'type') !== 'assistant' || !Array.isArray(content)) return []
+    return content.map(block => (field(block, 'type') === 'tool_use' ? toolText(field(block, 'name'), field(block, 'input')) : field(block, 'type') === 'text' ? progressText(field(block, 'text')) : null))
+  },
+  keeps: event => field(event, 'type') === 'result',
 }
 
 export const HELPER_ADAPTERS: Partial<Record<AgentName, HelperAdapter>> = { opencode, codex, claude }

@@ -87,6 +87,14 @@ ${helpersCss}
   .ctl-banner { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 8px; }
   .ctl-banner.problem { border-color: var(--bad); }
   .delegation { border-color: var(--warn); }
+  .helper-runs { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+  .helper-runs h3 { margin: 0 0 4px; font-size: 14px; }
+  .helper-run { padding: 8px 0; border-top: 1px solid var(--line); }
+  .helper-run > strong { margin-right: 8px; }
+  .helper-run .helper-state, .helper-task { margin-top: 2px; overflow-wrap: anywhere; }
+  .helper-run .actions { justify-content: flex-start; margin-top: 6px; }
+  .helper-run .actions button { font-size: 12px; padding: 2px 10px; }
+  .helper-steps { margin-top: 8px; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--panel); font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; }
   .delegation h3 { margin: 0 0 6px; }
   .delegation ul { margin: 4px 0; padding-left: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .delegation pre { margin: 4px 0 10px; padding: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; }
@@ -1151,6 +1159,67 @@ ${SIDEBAR_JS}
     answer('Allow once', true);
     box.appendChild(actions);
     into.appendChild(box);
+  }
+
+  // What helpers are doing, as they do it. Their words are the agent's own, so they are text only.
+  var helperLogsOpen = Object.create(null);
+  var helperLogTops = Object.create(null);
+  function renderHelperRuns(into, detail) {
+    if (!controlStatus || controlSessionId !== detail.session.id || !controlStatus.helpers || !controlStatus.helpers.length) return;
+    var forId = detail.session.id;
+    var box = el('div', 'helper-runs');
+    box.id = 'helper-runs';
+    var tops = [];
+    var working = controlStatus.helpers.filter(function (one) { return one.endedAt === null; }).length;
+    box.appendChild(el('h3', '', working ? working + (working === 1 ? ' helper' : ' helpers') + ' working' : 'Helpers'));
+    controlStatus.helpers.forEach(function (one) {
+      var running = one.endedAt === null;
+      var row = el('div', 'helper-run');
+      var name = helperName(one.agent);
+      var last = one.log.length ? one.log[one.log.length - 1].text : 'Starting';
+      var minutes = Math.max(0, Math.floor(((running ? Date.now() : one.endedAt) - one.startedAt) / 60000));
+      row.appendChild(el('strong', '', name));
+      row.appendChild(el('span', 'muted', one.model + ' \u00b7 ' + (minutes < 1 ? 'under a minute' : minutes + ' min') + (running && one.minutes ? ' of ' + one.minutes : '')));
+      var state = running ? ['ok', one.stopping ? 'Stopping' : last] : one.outcome && one.outcome.ok ? ['', 'Done: ' + one.outcome.message] : ['warn', 'Ended: ' + (one.outcome ? one.outcome.message : 'no result')];
+      row.appendChild(el('div', 'helper-state ' + state[0], state[1]));
+      if (one.task) row.appendChild(el('div', 'muted helper-task', 'Task: ' + one.task));
+      var actions = el('div', 'actions');
+      var open = helperLogsOpen[one.id] === true;
+      var more = el('button', 'secondary', open ? 'Hide steps' : 'Show steps');
+      more.type = 'button';
+      more.id = 'helper-steps-' + one.id;
+      more.setAttribute('aria-expanded', open ? 'true' : 'false');
+      more.onclick = function () { helperLogsOpen[one.id] = !open; pollDetail(); };
+      actions.appendChild(more);
+      if (running) {
+        var stop = el('button', 'secondary', 'Stop');
+        stop.type = 'button';
+        stop.id = 'helper-stop-' + one.id;
+        stop.setAttribute('aria-label', 'Stop this ' + name + ' helper');
+        stop.disabled = one.stopping;
+        stop.onclick = function () {
+          stop.disabled = true;
+          api('/api/sessions/' + encodeURIComponent(forId) + '/control/helper-stop', { id: one.id }).then(function () { if (forId === selectedId) pollDetail(); }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+        };
+        actions.appendChild(stop);
+      }
+      row.appendChild(actions);
+      if (open) {
+        var steps = el('div', 'helper-steps');
+        steps.setAttribute('tabindex', '0');
+        steps.setAttribute('role', 'log');
+        steps.setAttribute('aria-label', 'What this helper did');
+        // The newest first, so it is in sight without scrolling.
+        one.log.slice().reverse().forEach(function (entry) { steps.appendChild(el('div', '', clockTime(new Date(entry.at).toISOString()) + '  ' + entry.text)); });
+        if (!one.log.length) steps.appendChild(el('div', '', 'Nothing yet'));
+        steps.onscroll = function () { helperLogTops[one.id] = steps.scrollTop; };
+        tops.push(function () { steps.scrollTop = helperLogTops[one.id] || 0; });
+        row.appendChild(steps);
+      }
+      box.appendChild(row);
+    });
+    into.appendChild(box);
+    tops.forEach(function (put) { put(); });
   }
 
   function renderStopBox(into, session) {
@@ -2735,6 +2804,7 @@ ${SIDEBAR_JS}
     detailEl.appendChild(card);
     renderControlBanners(detailEl, detail);
     renderDelegation(detailEl, detail);
+    renderHelperRuns(detailEl, detail);
     renderAttention(detailEl, detail);
     var tabs = el('div'); tabs.id = 'tabs';
     tabs.setAttribute('role', 'tablist');

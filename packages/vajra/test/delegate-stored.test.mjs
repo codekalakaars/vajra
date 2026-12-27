@@ -387,3 +387,10 @@ test('project helper rows do not appear in project defaults or their history', a
   assert.deepEqual(readProjectDefaults(activity, '/p/a'), { values: { tracing: 'off' }, ignored: [] })
   assert.deepEqual(projectDefaultHistory(activity, '/p/a').map(row => row.name), ['tracing'])
 })
+
+test('more helpers at once has to be confirmed, and leaving it out means one', () => {
+  assert.deepEqual(widening(ceiling({}), ceiling({ maxAtOnce: 3 })), ['up to 3 helpers at once'])
+  assert.deepEqual(widening(ceiling({ maxAtOnce: 2 }), ceiling({ maxAtOnce: 3 })), ['up to 3 helpers at once'])
+  for (const less of [{}, { maxAtOnce: 1 }, { maxAtOnce: 3 }]) assert.deepEqual(widening(ceiling({ maxAtOnce: 3 }), ceiling(less)), [])
+  assert.ok(!widening(null, ceiling({ maxAtOnce: 1 })).some(part => part.includes('at once')))
+})

@@ -611,6 +611,7 @@ test('opening and saving a choice sends back exactly what was saved', async () =
     helperPolicy({ read: [], write: [] }),
     helperPolicy({ read: ['./', 'src/'], write: ['./'] }),
     helperPolicy({ read: ['./'], write: [] }),
+    helperPolicy({ maxAtOnce: 4 }),
     helperPolicy({ read: ['src/', 'a b.txt'], write: ['src/'], maxRunsPerDay: 3, maxMinutesPerDay: 9 }),
     helperPolicy({ read: [' odd name ', 'src/'], write: [], hide: ['src/ends with a space '] }),
   ]
@@ -724,13 +725,16 @@ test('each row says how it stands, and what needs the person is marked', async (
   assert.deepEqual(state(), [['On: OpenCode can help', 'helper-state ok'], ['No unsaved changes', 'helper-state']])
   assert.deepEqual(line('OpenCode'), ['1 model chosen', 'helper-line ok'])
   assert.deepEqual(line('Codex'), ['No models chosen, so it cannot help', 'helper-line'])
-  assert.deepEqual(line('Limits'), ['20 minutes a task, 10 tasks a session, 5 a day (2 today)', 'helper-line'])
+  assert.deepEqual(line('Limits'), ['One at a time, 20 minutes a task, 10 tasks a session, 5 a day (2 today)', 'helper-line'])
 
   tick(h, field(agentBox(body, 'opencode'), 'm1'), false)
   assert.deepEqual(state(), [['On, but nobody can help yet: choose a model for an agent below', 'helper-state warn'], ['Unsaved changes', 'helper-state warn']])
   h.input(field(body, 'tasks at most a day (empty: no limit)'), '2')
   assert.deepEqual(line('Limits'), ['Used up for today: more tasks wait for your answer', 'helper-line warn'])
   h.input(field(body, 'minutes at most for each task'), '')
+  assert.equal(line('Limits')[1], 'helper-line warn')
+  h.input(field(body, 'minutes at most for each task'), '20')
+  h.input(field(body, 'helpers at once (1 to 4)'), '')
   assert.equal(line('Limits')[1], 'helper-line warn')
   h.input(field(body, 'Hosts besides its own model service (one a line, like registry.npmjs.org:443)'), 'a.example:443\nb.example:443')
   assert.equal(line('Network')[0], 'Its own model service and 2 hosts you list')
@@ -753,4 +757,19 @@ test('a row unfolds and stays that way while the form is drawn again, until the 
   h.click(h.byId('helpers-close'))
   await openHelpers(h)
   assert.equal(arrow().getAttribute('aria-expanded'), 'false')
+})
+
+test('a first choice starts with a few helpers at once, and one already made keeps one until it is changed', async () => {
+  const first = boot({ helpers: helperView() })
+  await first.flush()
+  await openHelpers(first)
+  assert.equal(field(first.byId('helpers-body'), 'helpers at once (1 to 4)').value, '3')
+  const made = boot({ helpers: helperView({ claude: helperPolicy() }) })
+  await made.flush()
+  await openHelpers(made)
+  const box = field(made.byId('helpers-body'), 'helpers at once (1 to 4)')
+  assert.equal(box.value, '1')
+  made.input(box, '2')
+  await clickSave(made)
+  assert.equal(helperPosts(made)[0].body.value.maxAtOnce, 2)
 })

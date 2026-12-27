@@ -6,6 +6,16 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Several helpers at once.** Up to 4, set with **Helpers at once** in the Helpers
+  window or `maxAtOnce` in a `--delegate` file. What you saved before stays at one.
+  Codex helpers always run one at a time.
+- **See what helpers are doing.** The session's page shows each helper's current step,
+  its last 100 steps, and a **Stop** button for that helper.
+- **The main agent is told when a helper finishes.** `vajra-delegate watch <id>`, run
+  in the background, ends when the helper does.
+
 ### Changed
 
 - **The dashboard's machine popup says what matters first.** One sentence names

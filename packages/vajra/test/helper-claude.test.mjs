@@ -29,7 +29,7 @@ const say = text => `printf '%s\\n' ${quote(result({ result: text }))}`
 test('Claude is started with its tools named one by one, and no connectors, MCP servers or updates', () => {
   const command = HELPER_ADAPTERS.claude.command('a-model', '/some path/work/VAJRA-TASK-abc.md')
   assert.deepEqual(command, [
-    'claude', '-p', '--output-format', 'json', '--no-session-persistence', '--dangerously-skip-permissions', '--strict-mcp-config',
+    'claude', '-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--dangerously-skip-permissions', '--strict-mcp-config',
     '--settings', '{"disableClaudeAiConnectors":true,"env":{"DISABLE_AUTOUPDATER":"1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}}',
     '--model', 'a-model', '--tools', 'Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,TaskStop,Write',
     '--', 'Read and complete the task in VAJRA-TASK-abc.md.',

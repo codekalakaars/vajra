@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 
 const SOCKET = ${JSON.stringify(socket)}
 const MAX = ${MAX_LINE_BYTES}
-const USAGE = 'Usage: vajra-delegate ceiling | start <request.json, or - for standard input> | wait <id> | stop <id>\n'
+const USAGE = 'Usage: vajra-delegate ceiling | start <request.json, or - for standard input> | wait <id> | watch <id> | stop <id>\n'
 const [command, value, ...rest] = process.argv.slice(2)
 
 function finish(code, text) {
@@ -46,7 +46,7 @@ function describe(answer) {
 }
 
 async function main() {
-  const takesValue = command === 'start' || command === 'wait' || command === 'stop'
+  const takesValue = command === 'start' || command === 'wait' || command === 'watch' || command === 'stop'
   if (rest.length > 0 || (takesValue ? value === undefined : command !== 'ceiling' || value !== undefined)) return finish(2, USAGE)
   let request = { op: command }
   if (command === 'start') {
@@ -54,7 +54,15 @@ async function main() {
     try { parsed = JSON.parse(readFileSync(value === '-' ? 0 : value, 'utf-8')) } catch (error) { return finish(2, 'vajra-delegate: the request could not be read: ' + error.message) }
     request.request = parsed
   } else if (takesValue) request.id = value
-  const answer = await ask(request)
+  // Ends only when the helper has: run in the background, its end is what tells the agent.
+  if (command === 'watch') request.op = 'wait'
+  let answer = await ask(request)
+  while (command === 'watch' && answer.ok && answer.state !== 'ended') {
+    const asked = Date.now()
+    answer = await ask(request)
+    // Each answer normally takes up to a minute; one that comes at once must not become a busy loop.
+    if (answer.ok && answer.state !== 'ended' && Date.now() - asked < 1000) await new Promise(done => setTimeout(done, 1000))
+  }
   if (!answer.ok) return finish(1, 'vajra-delegate: refused: ' + answer.error)
   // The session's own temporary folder, new for every session, so the agent has to be told it.
   if (command === 'ceiling') return finish(0, JSON.stringify({ ...answer.ceiling, requestFolder: process.env.TMPDIR }, null, 2))

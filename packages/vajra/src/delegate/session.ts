@@ -12,6 +12,7 @@ import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
 import { lastCommit, projectPrefix } from './copy.js'
 import { createDesk, type DayLedger, type Desk } from './desk.js'
 import { PROGRAMS, protectedPlaces, standIns } from './protected.js'
+import { HELPER_ADAPTERS } from './adapters.js'
 import { helpersFor, isHelperMain } from './stored.js'
 import { refuseReach } from '../cli/session-launch.js'
 import type { Change } from './result.js'
@@ -206,6 +207,7 @@ export async function openDelegation(options: {
     ceiling: limits.ceiling,
     ...(options.ledger !== undefined ? { ledger: options.ledger } : {}),
     supports: agent => (helpersFor(main) as string[]).includes(agent),
+    alone: agent => HELPER_ADAPTERS[agent as AgentName]?.alone === true,
     base: () => lastCommit(options.projectRoot),
     canApprove: options.canApprove,
     note: options.note,
@@ -225,7 +227,7 @@ export async function openDelegation(options: {
     const helpers = [...ceiling.helpers].map(([agent, models]) => `${agent} (${models.join(', ')})`).join(', ')
     const daily = [...(ceiling.maxRunsPerDay === undefined ? [] : [`${ceiling.maxRunsPerDay} runs`]), ...(ceiling.maxMinutesPerDay === undefined ? [] : [`${ceiling.maxMinutesPerDay} minutes`])]
     return [
-      `helpers: ${helpers}; at most ${ceiling.maxRuns} runs of ${ceiling.maxMinutes} minutes, one at a time${daily.length > 0 ? `, and ${daily.join(' and ')} a day` : ''}`,
+      `helpers: ${helpers}; at most ${ceiling.maxRuns} runs of ${ceiling.maxMinutes} minutes, ${(ceiling.maxAtOnce ?? 1) === 1 ? 'one at a time' : `up to ${ceiling.maxAtOnce} at once`}${daily.length > 0 ? `, and ${daily.join(' and ')} a day` : ''}`,
       ...('saved' in options.limits ? [`helpers: chosen in the dashboard for ${options.limits.saved}`] : rightsBeyondSession(ceiling, own)),
       `helpers: what a helper reads, its own login and saved conversations included, can come back to this session`,
       ...(options.headless ? ['helpers: a request beyond the ceiling is refused, because a headless session has nobody to ask'] : []),
