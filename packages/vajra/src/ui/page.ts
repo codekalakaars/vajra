@@ -284,6 +284,17 @@ ${helpersCss}
   .empty-guide .guide-tabs { margin: 16px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: 13px; }
   .empty-guide dt { font-weight: 600; }
   .empty-guide dd { margin: 0; color: var(--muted); }
+  /* Beside each other, the session list and the session scroll on their own and the page never does. On a narrow screen they are stacked, and the page scrolls. */
+  @media (min-width: 761px) {
+    body:not(.stopped) { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    body > header, #banner { flex: none; }
+    #layout { flex: 1; min-height: 0; }
+    #list-pane, #detail-pane { min-height: 0; }
+    /* Holds the labels only screen readers see, which would otherwise stretch the page itself. */
+    #session-list, #detail { position: relative; }
+    /* As wide as the pane, so the wheel works and the scroll bar sits at the window's edge; the padding keeps the text column centred. */
+    #detail { min-height: 0; max-width: none; padding-inline: max(var(--space-5), calc(50% - 496px)); }
+  }
   @media (max-width: 760px) {
     header { padding: 8px 12px; }
     #layout { flex-direction: column; min-height: 0; }
@@ -402,6 +413,8 @@ ${CONTROL_RENDER_JS}
   // Which kind of session the list shows ('sessions' or 'commands'); kept here, not in the rebuilt list, so the poll keeps the chosen view.
   var listView = 'sessions';
   var activeTab = 'overview';
+  // Which session and tab the detail pane last showed.
+  var detailPlace = '';
   // Activity merges the old Timeline and Commands tabs: one switch picks which list it shows.
   var activityView = 'timeline';
   var confirmStopFor = null;
@@ -2684,7 +2697,10 @@ ${SIDEBAR_JS}
     // there, instead of losing them every couple of seconds while someone types a search.
     var focused = document.activeElement;
     if (focused && focused.dataset && focused.dataset.focusKind) detailFocusKind = focused.dataset.focusKind;
-    var detailScroll = detailEl.scrollTop;
+    // A poll keeps the place being read; another session or tab starts at its top.
+    var place = detail ? detail.session.id + ' ' + activeTab : '';
+    var detailScroll = place === detailPlace ? detailEl.scrollTop : 0;
+    detailPlace = place;
     detailEl.replaceChildren();
     if (!detail) {
       var emptyText;

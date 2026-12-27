@@ -236,3 +236,30 @@ test('sidebar: SIDEBAR_JS has no backtick and the assembled page script still pa
   assert.match(script, /vajra-ui-sidebar/)
   assert.match(script, /Expand session list/)
 })
+
+test('sidebar: side by side, the list and the session scroll on their own and the page does not', () => {
+  const html = renderUiPage('nonce')
+  const wide = html.slice(html.indexOf('@media (min-width: 761px) {'))
+  assert.match(wide, /^@media \(min-width: 761px\) \{\s*body:not\(\.stopped\) \{[^}]*height: 100dvh;[^}]*overflow: hidden; \}/)
+  assert.match(wide, /#layout \{ flex: 1; min-height: 0; \}/)
+  assert.match(wide, /#list-pane, #detail-pane \{ min-height: 0; \}/)
+  assert.match(html, /#session-list \{ overflow-y: auto; flex: 1;/)
+})
+
+test('sidebar: a poll keeps the place in the session being read, and another session starts at its top', async () => {
+  const h = boot({
+    sessions: [uiSummary('sess-1'), uiSummary('sess-2')],
+    details: { 'sess-1': uiDetail(), 'sess-2': uiDetail({ id: 'sess-2' }) },
+    storage: memoryStorage(),
+  })
+  await h.flush()
+  const detail = h.byId('detail')
+  const row = id => h.all('.session').find(element => element.title.includes(id))
+  detail.scrollTop = 300
+  h.click(row('sess-1'))
+  await h.flush()
+  assert.equal(detail.scrollTop, 300, 'the same session drawn again stays where it was')
+  h.click(row('sess-2'))
+  await h.flush()
+  assert.equal(detail.scrollTop, 0)
+})
