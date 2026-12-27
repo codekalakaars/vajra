@@ -308,6 +308,7 @@
     const about = make('div', 'about')
     about.append(make('div', 'name', entry.path))
     if (entry.missing) about.append(make('div', 'sub new', 'Not there any more, so it is left out'))
+    else if (entry.secrets.length > 0) about.append(make('div', 'sub', `${entry.secrets.join(', ')} stays hidden${entry.access === 'edit' ? `, and new files can only be made in the folders inside ${entry.path}` : ''}`))
     else if (entry.choices.length === 1) about.append(make('div', 'sub', 'Looks like a secret, so Vajra always hides it'))
     row.append(about)
     if (entry.choices.length > 1) row.append(choice(`access-${entry.path}`, `What agents may do with ${entry.path}`, entry.choices.map(one => [one, one === 'read' && entry.missing ? 'Remove' : ACCESS[one]]), entry.access, wanted => bridge.setupAccess(entry.path, wanted)))

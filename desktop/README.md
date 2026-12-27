@@ -50,18 +50,33 @@ set, that Vajra is used and not followed.
 
 ## Use it
 
-**Open project** and pick a folder. It stays in the sidebar, and the app opens on the
-last one next time. Then start **Shell**, **Claude Code**, **OpenCode** or **Codex**
-in it: the terminal runs `vajra --stop-with-parent <agent>` there. The tabs are the
-current project's terminals.
+**Open project** and pick a folder. The first time, its setup page opens; it stays in
+the sidebar, and the app opens on the last one next time. On the project's page, start
+**Shell**, **Claude Code**, **OpenCode** or **Codex**: the terminal runs
+`vajra --stop-with-parent <agent>` there. The tabs are the current project's terminals.
 
 Under the project are its sessions, those still running first, including the ones
 started from a terminal. Click the project again for its page with the whole history,
 or a past session to see in the dashboard what it did. The history is Vajra's own
 record: the app sees the 100 newest sessions of all projects together, and Vajra
-deletes old records (`vajra activity prune`). **×** takes a project off the list and
-deletes nothing. Folders where Vajra only ran from a terminal are folded at the end
-of the list.
+deletes old records (`vajra activity prune`). **×** takes a project off the list; its
+files and history stay, and its setup is forgotten. Folders where Vajra only ran from
+a terminal are folded at the end of the list.
+
+The setup page covers what agents may change, ports and the project's own settings.
+Each file and folder can be **Read only**, **Edit** or **Hidden**; a folder further
+inside can be picked too, and files Vajra takes for secrets are always hidden. Ports
+work in both directions: servers agents run that open in your browser, and servers on
+this machine that agents may reach. The project's settings are saved by Vajra and
+count on the command line too.
+
+Vajra keeps rights on files for one session only, so the app remembers the setup and
+passes it as flags (`--allow-edit`, `--deny-read`, `--publish`, `--allow-loopback`) at
+each start. A session started from a terminal does not get them. A running session
+keeps what it started with. After the first time, **Configure** on the project's page
+opens the setup page again. Where the project has Git, the project's page also has a
+box to let the next session commit to Git; it is ticked for one session at a time,
+because Vajra never keeps it on.
 
 The dashboard on the right shows the selected session. It is served by the app's own
 `vajra ui --new`, which saves its sign-in token nowhere. The app hides its list of
@@ -84,9 +99,9 @@ there could change what runs outside the sandbox.
 Middle-click paste is turned off. With `vajra` 0.0.2, sessions the app starts have
 clipboard images off, because there they would be on without asking.
 
-The app has no start options yet: for flags such as `--allow-edit` or
-`--delegate`, start that session from a terminal. It appears in the app's
-dashboard like any other.
+These are the app's start options: file rights, ports, the project's own settings and
+the Git commit box. For other flags, such as `--delegate` with a file, start that
+session from a terminal. It appears in the app's dashboard like any other.
 
 ## Settings
 
@@ -102,8 +117,9 @@ dashboard like any other.
   an administrator can write show the command instead. **Update all** asks once for
   every command, and leaves Vajra out while a session is running. For OpenCode
   it names the connected providers. The arrow on a row shows the rest: where the tool is
-  installed, signing in again, and whether the agent is on the bar. Each row has a sign: green is
-  fine, yellow needs you, red failed, and grey is not installed or cannot be told.
+  installed, signing in again, and **Offer in projects**, which leaves the agent out of
+  the start buttons. Each row has a sign: green is fine, yellow needs you, red failed,
+  and grey is not installed or cannot be told.
   The Settings button shows how many tools are outdated.
 - **Helpers**: which agents may help Claude Code and OpenCode, with what, and how much
   a day. It is the dashboard's own Helpers page, shown here. Needs `vajra` 0.0.3.

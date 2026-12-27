@@ -3,6 +3,7 @@
 // Git commit mode is left out on purpose: Vajra never lets it be a default, so it is asked at each start.
 
 import { lstatSync, readdirSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 
 export type Access = 'read' | 'edit' | 'hidden'
@@ -25,11 +26,14 @@ export interface Entry {
   choices: Access[]
   /** Chosen earlier, and not there any more: left out when a session starts. */
   missing: boolean
+  /** What Vajra hides inside this folder. Opened for editing, it is opened part by part around these. */
+  secrets: string[]
 }
 
 const MAX_PATHS = 200
 const MAX_PORTS = 20
 const MAX_ENTRIES = 300
+const MAX_PARTS = 500
 
 export const nothing = (): Setup => ({ edit: [], hide: [], publish: [], reach: [] })
 
@@ -99,6 +103,7 @@ export function readHidden(output: string): string[] | null {
 export function listEntries(project: string, setup: Setup, hidden: readonly string[]): Entry[] {
   const bare = (path: string): string => path.replace(/\/$/, '')
   const byVajra = new Set(hidden.map(bare))
+  const secrets = (path: string): string[] => hidden.filter(one => inside(one, path)).slice(0, 5)
   const chosen = (path: string): Access => setup.edit.includes(path) ? 'edit' : setup.hide.includes(path) ? 'hidden' : 'read'
   const found: Entry[] = []
   try {
@@ -107,7 +112,7 @@ export function listEntries(project: string, setup: Setup, hidden: readonly stri
       const path = one.isDirectory() ? `${one.name}/` : one.name
       if (!isEntryPath(path)) continue
       const decided = byVajra.has(one.name)
-      found.push({ path, folder: one.isDirectory(), access: decided ? 'hidden' : chosen(path), choices: decided ? ['hidden'] : ['read', 'edit', 'hidden'], missing: false })
+      found.push({ path, folder: one.isDirectory(), access: decided ? 'hidden' : chosen(path), choices: decided ? ['hidden'] : ['read', 'edit', 'hidden'], missing: false, secrets: secrets(path) })
     }
   } catch {}
   found.sort((a, b) => Number(b.folder) - Number(a.folder) || a.path.localeCompare(b.path))
@@ -115,21 +120,49 @@ export function listEntries(project: string, setup: Setup, hidden: readonly stri
   const names = new Set(listed.map(one => one.path))
   for (const path of [...setup.edit, ...setup.hide]) {
     if (names.has(path)) continue
-    listed.push({ path, folder: path.endsWith('/'), access: chosen(path), choices: ['read', chosen(path)], missing: kindOf(project, path) !== (path.endsWith('/') ? 'folder' : 'file') })
+    listed.push({ path, folder: path.endsWith('/'), access: chosen(path), choices: ['read', chosen(path)], missing: kindOf(project, path) !== (path.endsWith('/') ? 'folder' : 'file'), secrets: secrets(path) })
   }
   return listed
 }
 
-/** What Vajra is told at each start. What is gone from the project is left out, since Vajra would refuse to start. */
-export function setupFlags(project: string, setup: Setup, commit: boolean): string[] {
+/**
+ * A folder as Vajra can open it for editing. Vajra refuses to start when it would have to hide a secret inside
+ * a folder that is open as a whole, so such a folder is opened by its parts, all but the secret.
+ */
+function parts(project: string, folder: string, hidden: readonly string[]): string[] {
+  if (!folder.endsWith('/') || !hidden.some(one => inside(one, folder))) return [folder]
+  const bare = new Set(hidden.map(one => one.replace(/\/$/, '')))
+  try {
+    return readdirSync(join(project, folder), { withFileTypes: true }).flatMap(one => {
+      const path = `${folder}${one.name}`
+      if (bare.has(path) || one.name.toLowerCase() === '.git' || !isEntryPath(path)) return []
+      return one.isDirectory() ? parts(project, `${path}/`, hidden) : one.isFile() ? [path] : []
+    })
+  } catch {
+    return []
+  }
+}
+
+/** What Vajra is told at each start. `hidden` is what it hides there by itself, asked anew, since a secret may have been added since. What is gone from the project is left out, since Vajra would refuse to start. */
+export function setupFlags(project: string, setup: Setup, commit: boolean, hidden: readonly string[] = []): string[] {
   const there = (path: string): boolean => kindOf(project, path) === (path.endsWith('/') ? 'folder' : 'file')
   return [
-    ...setup.edit.filter(there).flatMap(path => ['--allow-edit', path]),
+    ...setup.edit.filter(there).flatMap(path => parts(project, path, hidden)).slice(0, MAX_PARTS).flatMap(path => ['--allow-edit', path]),
     ...setup.hide.filter(there).flatMap(path => ['--deny-read', path]),
     ...setup.publish.flatMap(port => ['--publish', String(port)]),
     ...setup.reach.flatMap(port => ['--allow-loopback', String(port)]),
     ...(commit ? ['--git', 'commit'] : []),
   ]
+}
+
+/** Of these ports, the ones something already listens on. Vajra refuses to start a session that asks for one. */
+export async function busyPorts(ports: readonly number[]): Promise<number[]> {
+  const busy = await Promise.all(ports.map(port => new Promise<boolean>(done => {
+    const probe = createServer()
+    probe.once('error', () => done(true))
+    probe.listen(port, '127.0.0.1', () => probe.close(() => done(false)))
+  })))
+  return ports.filter((_port, index) => busy[index])
 }
 
 /** Commit mode needs the project's own .git folder. A linked worktree has a file there, which Vajra also takes. */

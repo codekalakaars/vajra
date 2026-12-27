@@ -15,7 +15,7 @@ import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type Proj
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
 import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, setDefault, setProjectDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ProjectDefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
-import { hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
+import { busyPorts, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
 import { AGENTS, checkProject, checkSavedProject, isAgent, launchArgs, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
@@ -600,7 +600,15 @@ export async function startApp(host: AppHost) {
       const project = current === null ? await pickProject(programs) : checkSavedProject(current, programs, host.appRoot, host.dataDir)
       if (project === null) return null
       if (!projects.paths.includes(project)) saved(projects.open(project))
-      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs, setupFlags(project, projects.setup(project), commit)), project, projectEnv(project), made => addTerminal(made, agentTitle(agent), project))
+      const chosen = projects.setup(project)
+      // The first session here has them; another one runs beside it without.
+      const busy = await busyPorts(chosen.publish)
+      const beside = [...terminals.values()].some(one => one.project === project && one.exited === null)
+      if (busy.length > 0 && !beside) host.tell(window, `Something else on this machine uses port ${busy.join(' and ')}, so this session starts without it.`)
+      const setup = { ...chosen, publish: chosen.publish.filter(port => !busy.includes(port)) }
+      const hidden = setup.edit.length === 0 ? [] : readHiddenNames(await proposal(programs.vajra, projectEnv(project), project)) ?? []
+      if (closed) return null
+      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs, setupFlags(project, setup, commit, hidden)), project, projectEnv(project), made => addTerminal(made, agentTitle(agent), project))
       select(key)
       return key
     } catch (error) {

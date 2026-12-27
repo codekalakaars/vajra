@@ -2,7 +2,7 @@
 // is a click or a key press in the real window, and the sandbox is the real one. No agent and no login is used.
 import { app } from 'electron'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,7 +20,7 @@ prepare()
 
 const project = join(root, 'shop')
 const files = {
-  'package.json': JSON.stringify({ name: 'shop', version: '1.0.0', type: 'module', scripts: { test: 'node --test test/', start: 'node src/server.js' } }, null, 2),
+  'package.json': JSON.stringify({ name: 'shop', version: '1.0.0', type: 'module', scripts: { test: 'node --test', start: 'node src/server.js' } }, null, 2),
   'README.md': '# Shop\n',
   '.gitignore': 'node_modules/\n.env\n',
   '.env': 'STRIPE_KEY=top-secret\n',
@@ -30,6 +30,7 @@ const files = {
   'docs/plan.md': 'plan\n',
   'api/.env': 'DB_PASSWORD=also-secret\n',
   'api/index.js': 'export {}\n',
+  'api/lib/db.js': 'export {}\n',
 }
 for (const [name, text] of Object.entries(files)) {
   mkdirSync(dirname(join(project, name)), { recursive: true })
@@ -42,13 +43,14 @@ git('config', 'user.email', 'dev@example.invalid')
 git('add', '.')
 git('commit', '-qm', 'first')
 
-const env = { ...process.env, VAJRA_DESKTOP_VAJRA: process.env.VAJRA_DESKTOP_VAJRA ?? findExecutable('vajra', process.env.PATH), XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
+// A home of its own, so no login or setting of the person running this is read.
+const env = { ...process.env, HOME: root, VAJRA_DESKTOP_VAJRA: process.env.VAJRA_DESKTOP_VAJRA ?? findExecutable('vajra', process.env.PATH), XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
 for (const name of ['state', 'config', 'data']) mkdirSync(join(root, name), { recursive: true })
 
 const results = []
 const check = (name, passed, detail = '') => {
   results.push(passed)
-  process.stdout.write(`${passed ? 'ok  ' : 'FAIL'} project: ${name}${passed || detail === '' ? '' : `  [${detail}]`}\n`)
+  process.stdout.write(`${passed ? 'ok  ' : 'FAIL'} project ${Math.round(process.uptime())}s: ${name}${passed || detail === '' ? '' : `  [${detail}]`}\n`)
 }
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 async function until(read, wanted, ms = 20_000) {
@@ -82,6 +84,8 @@ async function main() {
   const home = () => run(page, 'document.getElementById("home").innerText')
   const pick = (id, value) => run(page, `(() => { const one = document.getElementById(${JSON.stringify(id)}); one.value = ${JSON.stringify(value)}; one.dispatchEvent(new Event('change')) })()`)
   const value = id => run(page, `document.getElementById(${JSON.stringify(id)}).value`)
+  // Without a display the window starts with no size, and pictures of it are empty.
+  running.window.setContentSize(1400, 1000)
   const shot = async name => { if (process.env.VAJRA_SMOKE_SHOTS) { await sleep(400); writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, `${name}.png`), (await page.capturePage()).toPNG()) } }
 
   /** A terminal opened with the buttons, once its prompt is there. */
@@ -100,13 +104,14 @@ async function main() {
       /** Types a command and gives what it printed and its exit code. */
       async do(command, ms = 20_000) {
         count += 1
-        const mark = `DONE${count}`
+        const mark = `ended${count}`
         contents.focus()
         for (const char of `clear; ${command}; printf '\\n%s=%s\\n' ${mark} $?\r`) {
           const keyCode = char === '\r' ? 'Enter' : char
-          contents.sendInputEvent({ type: 'keyDown', keyCode })
-          contents.sendInputEvent({ type: 'char', keyCode: char })
-          contents.sendInputEvent({ type: 'keyUp', keyCode })
+          const modifiers = /[A-Z]/.test(char) ? ['shift'] : []
+          contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers })
+          contents.sendInputEvent({ type: 'char', keyCode: char, modifiers })
+          contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers })
         }
         const text = await until(screen, one => new RegExp(`^${mark}=\\d+`, 'm').test(one), ms) ?? ''
         return { text, code: Number(new RegExp(`^${mark}=(\\d+)`, 'm').exec(text)?.[1] ?? -1) }
@@ -119,7 +124,7 @@ async function main() {
     await until(home, text => /Open a project/.test(text))
     check('there are no start buttons in the bar', await run(page, 'document.querySelectorAll("header [data-agent], #new").length') === 0)
     await click('open-project')
-    const setup = await until(home, text => /Set up shop/.test(text) && /Network/.test(text) && /always hides/.test(text))
+    const setup = await until(home, text => /Set up shop/.test(text) && /Network/.test(text))
     check('a new project opens on its setup page', /Set up shop/.test(setup) && /What agents may change/.test(setup) && /Settings for this project/.test(setup), setup.slice(0, 300))
     check('its folders are listed, and a secret file is hidden without asking', /src\//.test(setup) && /docs\//.test(setup) && !/\.git\//.test(setup), setup.slice(0, 600))
     await shot('setup-new')
@@ -184,7 +189,7 @@ async function main() {
     const dashboard = running.dashboard.webContents
     const shown = () => run(dashboard, 'document.getElementById("detail").innerText')
     const beside = await until(shown, text => /What the agent can do/.test(text))
-    check('the dashboard beside it shows this session', /shop/.test(beside) && /example\.com/.test(beside), beside.slice(0, 500))
+    check('the dashboard beside it shows this session', /shop/.test(beside) && /1 host refused/.test(beside), beside.slice(0, 500))
     const tab = name => run(dashboard, `[...document.querySelectorAll('#tabs button')].find(one => one.textContent.startsWith(${JSON.stringify(name)})).click()`)
     await tab('Network')
     const offered = await until(() => run(dashboard, `[...document.querySelectorAll('#detail button')].map(one => one.textContent).join('|')`), text => /Allow/.test(text), 10_000)
@@ -200,6 +205,7 @@ async function main() {
     await click('commit')
     const two = await open('home-start-shell')
     const done = await two.do('git add src && git commit -qm "Fix the total" && git log --oneline | head -1')
+    check('a second session starts beside the first, which keeps the port', running.terminals.get(two.key).exited === null && !messages.join().includes('uses port'), messages.join())
     check('with the box ticked, that session can commit', done.code === 0 && /Fix the total/.test(git('log', '-1', '--format=%s')), done.text)
     const hook = await two.do(`printf 'x' > .git/hooks/pre-commit`)
     check('but not plant a Git hook', hook.code !== 0 && !existsSync(join(project, '.git/hooks/pre-commit')), hook.text)
@@ -220,10 +226,11 @@ async function main() {
     await click('setup-done')
     for (const { key } of [one, two]) await running.closeSession(key, false)
     const three = await open('home-start-shell')
-    const wrote = await three.do('printf y > api/new.js && ! printf z >> src/price.js')
-    check('the next session follows the new choice', wrote.code === 0 && existsSync(join(project, 'api/new.js')) && !/z/.test(readFileSync(join(project, 'src/price.js'), 'utf-8')), wrote.text)
+    const wrote = await three.do('printf "// y\\n" >> api/index.js && printf y > api/lib/new.js && ! printf z >> src/price.js')
+    check('the next session follows the new choice, also in a folder that holds a secret', wrote.code === 0 && existsSync(join(project, 'api/lib/new.js')) && /y/.test(readFileSync(join(project, 'api/index.js'), 'utf-8')) && !/z/.test(readFileSync(join(project, 'src/price.js'), 'utf-8')), wrote.text)
+    check('the secret inside it stays hidden', !/also-secret/.test((await three.do('cat api/.env')).text))
     await running.closeSession(three.key, false)
-    execFileSync('mv', [join(project, 'api'), join(project, 'server')])
+    renameSync(join(project, 'api'), join(project, 'server'))
     const four = await open('home-start-shell')
     check('a folder that was renamed does not stop a session', (await four.do('pwd')).code === 0)
     await running.closeSession(four.key, false)

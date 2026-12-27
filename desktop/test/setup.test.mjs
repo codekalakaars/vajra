@@ -1,9 +1,10 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { hasGit, listEntries, nothing, readHidden, readPorts, setupFlags, withAccess } from '../dist/main/setup.js'
+import { busyPorts, hasGit, listEntries, nothing, readHidden, readPorts, setupFlags, withAccess } from '../dist/main/setup.js'
 import { readProjectDefaults } from '../dist/main/tools.js'
 import { checkProject, launchArgs } from '../dist/main/vajra.js'
 
@@ -39,6 +40,32 @@ test('only what is still there reaches the command line, before the agent and ne
   assert.deepEqual(setupFlags(app, nothing(), true), ['--git', 'commit'])
   assert.deepEqual(launchArgs('claude', undefined, ['--git', 'commit']), ['--stop-with-parent', '--git', 'commit', 'claude'])
   assert.deepEqual(launchArgs('shell'), ['--stop-with-parent'])
+})
+
+test('a folder with a secret inside is opened by its parts, all but the secret', () => {
+  for (const folder of ['app/api/lib/deep', 'app/api/.git']) mkdirSync(join(root, folder), { recursive: true })
+  for (const file of ['app/api/.env', 'app/api/index.js', 'app/api/lib/a.js', 'app/api/lib/key.pem']) writeFileSync(join(root, file), '')
+  symlinkSync(join(root, 'outside'), join(root, 'app/api/link'))
+  const setup = { ...nothing(), edit: ['api/', 'src/'] }
+  const opened = hidden => setupFlags(app, setup, false, hidden).filter(one => one !== '--allow-edit').sort()
+  assert.deepEqual(opened([]), ['api/', 'src/'])
+  assert.deepEqual(opened(['api/.env']), ['api/index.js', 'api/lib/', 'src/'])
+  assert.deepEqual(opened(['api/.env', 'api/lib/key.pem']), ['api/index.js', 'api/lib/a.js', 'api/lib/deep/', 'src/'])
+  assert.deepEqual(listEntries(app, setup, ['api/.env']).find(one => one.path === 'api/').secrets, ['api/.env'])
+  rmSync(join(app, 'api'), { recursive: true })
+})
+
+test('a port in use is found, and asking leaves the others free', async () => {
+  const server = createServer()
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  const taken = server.address().port
+  const free = createServer()
+  await new Promise(done => free.listen(0, '127.0.0.1', done))
+  const open = free.address().port
+  await new Promise(done => free.close(done))
+  assert.deepEqual(await busyPorts([open, taken]), [taken])
+  assert.deepEqual(await busyPorts([open]), [])
+  server.close()
 })
 
 test('ports are read as a person types them, and anything else is refused whole', () => {
