@@ -442,6 +442,12 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   const grants = options.grants !== undefined && hasGrants(options.grants)
     ? { write: grantRules(options.grants.allowWrite), delete: grantRules(options.grants.allowDelete), denyRead: grantRules(options.grants.denyRead) }
     : {}
+  const defaultBalanced = !hasSessionPolicy && effectivePreset === 'balanced'
+  // A name hidden at the top of the project takes away making new files there, as a secret the default hides itself does: a folder that can be written shows every name in it. Only in the built-in default: a policy that says both is still refused.
+  const hiddenAtTop = !defaultBalanced ? [] : (options.grants?.denyRead ?? []).map(key => relative(projectRoot, resolve(projectRoot, key))).filter(rel => rel !== '' && !rel.includes('/') && rel !== '..')
+  const rootDefault = effective.default as Record<string, unknown> | undefined
+  const closedByFlag = hiddenAtTop.length > 0 && rootDefault?.create === true
+  if (closedByFlag) effective.default = { ...rootDefault, create: false }
   const policy = loadProjectPolicy(projectRoot, grants, new Set(), effective)
   // The exact object the inner guard is handed: what the outer process judged, serialised from the loaded policy so grants are in it, never a path to read again.
   const innerOverride = JSON.parse(policy.json) as Record<string, unknown>
@@ -465,7 +471,6 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   const configName = userConfig !== null && user !== null && (user.agentContributed || user.defaultContributed)
     ? (user.agentContributed && agentName !== null ? agentName : 'default')
     : null
-  const defaultBalanced = !hasSessionPolicy && effectivePreset === 'balanced'
   const global = globalSettingValues(user)
   const settings = resolveSettings({
     global: global.values,
@@ -511,8 +516,9 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
     grantRead: user?.grantsRead.map(grant => grant.path) ?? [],
     grantWrite: user?.grantsWrite.map(grant => grant.path) ?? [],
     resolutionKey: resolutionInputsKey(options),
-    blockedFolders: defaultBalanced ? ecosystems?.blockedFolders ?? [] : [],
-    readOnlyTopLevel: defaultBalanced ? ecosystems?.readOnlyTopLevel ?? [] : [],
+    blockedFolders: defaultBalanced ? [...ecosystems?.blockedFolders ?? [], ...(closedByFlag ? [{ folder: '', secrets: hiddenAtTop }] : [])] : [],
+    // A folder this run was told about is not one to be warned of.
+    readOnlyTopLevel: defaultBalanced ? (ecosystems?.readOnlyTopLevel ?? []).filter(name => ![...options.grants?.allowWrite ?? [], ...options.grants?.denyRead ?? []].some(key => relative(projectRoot, resolve(projectRoot, key)) === name)) : [],
   }
 }
 

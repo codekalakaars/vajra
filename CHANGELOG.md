@@ -32,6 +32,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`--deny-read` works on a folder at the top of a project.** In a project without a
+  hidden secret there, the session refused to start.
 - **The dashboard's session list scrolls on its own.** A long list made the whole
   page scroll, taking the open session with it. Another session or tab now opens at
   its top.

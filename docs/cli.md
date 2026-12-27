@@ -92,7 +92,7 @@ after `run` takes the value after `run`.
 | `--allow-edit <path>` | Let this session edit in a folder with any tool: change, create, replace and delete files there. A single file can be changed, not deleted (repeatable) |
 | `--allow-write <path>` | Let this session write to a path in the project, without deleting or replacing files there (repeatable) |
 | `--allow-delete <path>` | Let this session delete in a path in the project (repeatable) |
-| `--deny-read <path>` | Hide a path in the project from this session (repeatable) |
+| `--deny-read <path>` | Hide a path in the project from this session (repeatable). With the default policy, hiding a name at the top of the project also takes away making new files there |
 | `--block-command <rule>` | Refuse a command in this session, such as `terraform` or `"npm publish"` (repeatable; [command rules](command-rules.md)) |
 | `--allow-command <rule>` | Allow a command a rule blocks, written as the rule is (repeatable) |
 | `--permissions-from <session>` | Reuse another session's path grants above, from this project only |
