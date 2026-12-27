@@ -12,6 +12,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "start": "npm run build && electron .",
+    "dev": "node scripts/dev.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "smoke": "npm run build && node test/smoke/run.mjs",
     "package": "npm run build && node scripts/package.mjs"

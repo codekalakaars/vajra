@@ -34,6 +34,11 @@ npm start
 The app finds `vajra` on your `PATH`, or on your login shell's `PATH`. To use
 another one: `VAJRA_DESKTOP_VAJRA=$(command -v vajra-local) npm start`.
 
+While working on the app, use `npm run dev` instead of `npm start`. Saving a file in
+`src/views` loads it into the open window and sessions keep running, with their
+screens cleared. Saving anything else in `src` starts the app again, asking first
+if a session is running. Code that does not compile leaves the app as it was.
+
 ## Use it
 
 Pick **Shell**, **Claude Code**, **OpenCode** or **Codex**, then the folder the

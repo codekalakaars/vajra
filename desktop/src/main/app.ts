@@ -376,6 +376,17 @@ export async function startApp(host: AppHost) {
     window.destroy()
   }
 
+  /** For development: load the app's own pages again. Sessions keep running, but what was on their screens is gone. */
+  function reloadPages(): void {
+    if (closed) return
+    bar.webContents.reloadIgnoringCache()
+    for (const [key, terminal] of terminals) {
+      // The page reports its real size once loaded, and that change makes full-screen programs draw again.
+      sessions.resize(key, 80, 24)
+      terminal.view.webContents.reloadIgnoringCache()
+    }
+  }
+
   let asking = false
   window.on('close', event => {
     if (closed) return
@@ -395,5 +406,5 @@ export async function startApp(host: AppHost) {
   const timer = setInterval(() => void poll(), host.pollMs)
   void poll()
 
-  return { window, bar, dashboard, terminals, sessions, newSession, closeSession, select, poll, state, shutdown, paste, address: () => address }
+  return { window, bar, dashboard, terminals, sessions, newSession, closeSession, select, poll, state, shutdown, reloadPages, paste, address: () => address }
 }

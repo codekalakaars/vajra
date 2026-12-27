@@ -277,6 +277,12 @@ async function main() {
     type(terminal, 'clear; echo again-$((4+5)) before=${BEFORE:-gone}\r')
     const after = await until(screen, text => /again-9 before=/.test(text), 20_000)
     check('a restart from the dashboard keeps the same terminal working', restarted.ok && /again-9 before=gone/.test(after) && alive(pid), `${restarted.status} ${after.trim().slice(-160)}`)
+    running.reloadPages()
+    await until(() => run(terminal, 'typeof window.vajraScreen === "function" && !/again-9/.test(window.vajraScreen())').catch(() => false), done => done === true, 10_000)
+    running.sessions.input(key, 'echo reloaded-$((4+4)); stty size\r')
+    const fresh = await until(screen, text => /reloaded-8\s+\d+ \d+/.test(text), 8000)
+    const real = await run(terminal, 'document.getElementById("terminal").clientWidth > 0')
+    check('loading the pages again keeps the session working', real && /reloaded-8\s+(?!24 80)\d+ \d+/.test(fresh) && alive(pid), fresh.trim().slice(-160))
 
     // A program that asks the terminal thousands of questions and never reads the answers.
     const noisy = await running.newSession('shell')

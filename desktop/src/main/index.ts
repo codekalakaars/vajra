@@ -43,6 +43,8 @@ if (!app.requestSingleInstanceLock()) {
       },
     })
     app.on('second-instance', () => { running.window.show(); running.window.focus() })
+    // scripts/dev.mjs asks for this when a page or style was saved.
+    if (!app.isPackaged && process.env.VAJRA_DESKTOP_DEV === '1') process.on('SIGUSR2', () => running.reloadPages())
   })
   app.on('window-all-closed', () => app.quit())
 }
