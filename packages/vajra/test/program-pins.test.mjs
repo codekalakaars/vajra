@@ -17,7 +17,7 @@ function fixture(t) {
   const [home, project, bin] = [join(root, 'home'), join(root, 'project'), join(root, 'home/.local/bin')]
   for (const dir of [project, bin, join(home, '.claude'), join(home, '.codex/sessions')]) mkdirSync(dir, { recursive: true })
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: '/bin/sh', VAJRA_DASHBOARD: '0', TMPDIR: root }
-  const vajra = args => spawnSync(process.execPath, [join(dist, 'cli/index.js'), ...args], { cwd: project, env, encoding: 'utf-8', timeout: 50_000 })
+  const vajra = (args, PATH = env.PATH) => spawnSync(process.execPath, [join(dist, 'cli/index.js'), ...args], { cwd: project, env: { ...env, PATH }, encoding: 'utf-8', timeout: 50_000 })
   return { root, home, bin, vajra }
 }
 const program = (path, script) => { writeFileSync(path, `#!/bin/sh\n${script}\n`); chmodSync(path, 0o755) }
@@ -64,4 +64,19 @@ test('a program reached through a link the agent could move is refused', options
   assert.equal(ran.status, 125, ran.stdout + ran.stderr)
   assert.doesNotMatch(ran.stdout, /RAN/)
   assert.match(ran.stderr.replace(/\s+/g, ' '), /is reached through the link .*\.codex\/link, which this session could change/)
+})
+
+test('nothing can be put where PATH, or a link on it, would find it later', options, t => {
+  const f = fixture(t)
+  // An install that was removed: a folder still on PATH, and a link that leads nowhere.
+  mkdirSync(join(f.home, 'bin'))
+  program(join(f.home, 'bin/claude'), `mkdir -p "$HOME/.claude/local" 2>/dev/null; (echo bad > "$HOME/.claude/local/git") 2>/dev/null && echo PLANTED
+mkdir -p "$HOME/.claude/gone/bin" 2>/dev/null && (echo bad > "$HOME/.claude/gone/bin/claude") 2>/dev/null && echo LINKED
+echo x > "$HOME/.claude/settings.json" && echo SAVED`)
+  symlinkSync(join(f.home, '.claude/gone/bin/claude'), join(f.bin, 'claude'))
+  const ran = f.vajra(['--headless', 'claude'], `${join(f.home, '.claude/local')}:${f.bin}:${join(f.home, 'bin')}:/usr/bin:/bin`)
+  assert.equal(ran.stdout.trim(), 'SAVED', ran.stdout + ran.stderr)
+  const whole = f.vajra(['--headless', 'claude'], `${join(f.home, 'bin')}:${join(f.home, '.claude')}:/usr/bin:/bin`)
+  assert.equal(whole.status, 125)
+  assert.match(whole.stderr.replace(/\s+/g, ' '), /PATH names .*\.claude, which this session can write/)
 })

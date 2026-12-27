@@ -129,6 +129,16 @@ test('the agent is told about helpers only when it can ask for them', () => {
   assert.match(buildNotice({ ...base, delegate: { node: '/n' } }), /requestFolder/)
 })
 
+test('what asking for a sign-in left behind is removed after an hour', t => {
+  const root = mkdtempSync(join(tmpdir(), 'vajra-left-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const name of ['a'.repeat(12) + '-login', 'mine-login']) mkdirSync(join(root, name, 'state'), { recursive: true })
+  forgetOldPatches(root)
+  assert.equal(readdirSync(root).length, 2)
+  forgetOldPatches(root, Date.now() + 2 * 3_600_000)
+  assert.deepEqual(readdirSync(root), ['mine-login'])
+})
+
 test('only old patches the runner left are forgotten', t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-patches-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))

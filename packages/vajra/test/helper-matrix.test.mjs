@@ -20,7 +20,7 @@ const MODELS = { claude: 'haiku', opencode: 'acme/fast', codex: 'small' }
 const jwt = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ exp: 4_000_000_000 })).toString('base64url')}.${'s'.repeat(80)}`
 const KEYS = { claude: `sk-ant-oat01-${'c'.repeat(80)}`, opencode: `acme-key-${'o'.repeat(60)}`, codex: jwt }
 
-function fixture(t, { exports = true } = {}) {
+function fixture(t, { exports = true, fileKey = KEYS.opencode, config } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-matrix-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const [home, project] = [join(root, 'home'), join(root, 'project')]
@@ -30,12 +30,14 @@ function fixture(t, { exports = true } = {}) {
   put(join(home, '.claude/settings.json'), 'HOSTSTATE'); put(join(home, '.claude.json'), '{"a":"HOSTSTATE"}'); put(join(home, '.claude/.credentials.json'), 'HOSTSTATE')
   put(join(home, '.codex/auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: KEYS.codex, id_token: 'id.id.id', account_id: 'acct-1', refresh_token: 'HOSTSTATE' }, last_refresh: '2026-12-27T10:00:00.123Z' }))
   for (const name of ['config.toml', 'AGENTS.md', 'rules/a.rules', 'skills/x/SKILL.md', 'sessions/old.jsonl']) put(join(home, '.codex', name), 'HOSTSTATE')
-  put(join(home, '.local/share/opencode/opencode.db'), 'HOSTSTATE'); put(join(home, '.local/share/opencode/auth.json'), JSON.stringify({ acme: { type: 'api', key: KEYS.opencode }, other: { type: 'api', key: 'HOSTSTATE' } }))
+  put(join(home, '.local/share/opencode/opencode.db'), 'HOSTSTATE'); put(join(home, '.local/share/opencode/auth.json'), JSON.stringify({ acme: { type: 'api', key: fileKey }, other: { type: 'api', key: 'HOSTSTATE' } }))
   put(join(home, '.local/state/opencode/kv.json'), 'HOSTSTATE'); put(join(home, '.cache/opencode/node_modules/plugin/index.js'), 'HOSTSTATE')
   put(join(home, '.config/opencode/opencode.json'), '{"settings":"KEPT"}')
+  put(join(home, '.codex/packages/planted'), 'HOSTSTATE')
+  if (config !== undefined) { put(join(home, '.config/vajra/config.json'), JSON.stringify(config)); chmodSync(join(home, '.config/vajra'), 0o700) }
   put(join(project, 'src/a.txt'), 'one\n')
   const env = {
-    HOME: home, PATH: `${join(root, 'bin')}:/usr/bin:/bin`, TMPDIR: join(root, 'tmp'), SHELL: '/bin/sh', VAJRA_DASHBOARD: '0', CLAUDE_CODE_OAUTH_TOKEN: KEYS.claude,
+    HOME: home, PATH: `${join(root, 'bin')}:/usr/bin:/bin`, TMPDIR: join(root, 'tmp'), SHELL: '/bin/sh', VAJRA_DASHBOARD: '0', CLAUDE_CODE_OAUTH_TOKEN: KEYS.claude, MY_API_TOKEN: 'of-the-developer',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
   }
   const git = (...args) => execFileSync('git', args, { cwd: project, env, encoding: 'utf-8' })
@@ -79,7 +81,7 @@ grep "in the foreground instead" "$VAJRA_NOTICE_FILE" > /dev/null && echo NOTICE
   for (const agent of AGENTS) {
     put(join(root, 'bin', agent), `#!/bin/sh
 case " $* " in
-${agent === 'opencode' ? `*" auth export "*) ${exports ? `test -r "$HOME/.local/share/opencode/opencode.db" || exit 4; printf '%s' '${exported}'; exit 0` : 'exit 1'};;` : ''}
+${agent === 'opencode' ? `*" auth export "*) ${exports ? `test -r "$HOME/.local/share/opencode/opencode.db" || exit 4; test "$(grep -c : /proc/net/dev)" = 1 || exit 5; test -z "\${MY_API_TOKEN:-}" || exit 6; printf '%s' '${exported}'; exit 0` : 'exit 1'};;` : ''}
 ${isHelper[agent]}) ${helper(agent)};;
 *) ${main};;
 esac
@@ -122,6 +124,13 @@ for (const main of AGENTS) {
     assert.ok(!all.includes(KEYS.opencode) && !all.includes(KEYS.codex.slice(-60)))
   })
 }
+
+test('asking OpenCode for its key never gets more network or environment than the most careful session', options, t => {
+  // The developer's general settings are the loosest there are. The key in the file is wrong, so only an export that ran gives the right one.
+  const f = fixture(t, { fileKey: 'from-the-file', config: { version: 1, default: { network: { mode: 'open' }, env: { mode: 'passthrough' } } } })
+  const { out, all } = f.run('opencode')
+  assert.match(/^-- opencode (.*)$/m.exec(out)?.[1] ?? all, /LOGIN/)
+})
 
 test('an OpenCode without `auth export` gives its key from its file', options, t => {
   const f = fixture(t, { exports: false })

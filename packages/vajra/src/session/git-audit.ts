@@ -290,7 +290,9 @@ function findModuleDirs(gitDirs: readonly string[]): string[] {
 }
 
 function isOnTheWay(dir: string): boolean {
-  const entries = readdirSync(dir, { withFileTypes: true })
+  // One that cannot be read is judged itself: it must not end the search for the others.
+  let entries
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return false }
   return entries.length > 0 && entries.every(entry => entry.isDirectory() && !['objects', 'refs', 'hooks', 'info', 'modules', 'worktrees'].includes(entry.name))
 }
 

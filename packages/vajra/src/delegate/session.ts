@@ -7,6 +7,7 @@ import type { ConfigView } from './shown.js'
 import { rightsBeyondSession } from './shown.js'
 import { AGENTS, type AgentName } from '../guard/agents.js'
 import { userConfigPath } from '../guard/user-config.js'
+import { removeTree } from '../session/remove-tree.js'
 import { existingRealPath, startDelegateBroker, type DelegateBroker } from './broker.js'
 import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
 import { lastCommit, projectPrefix } from './copy.js'
@@ -132,6 +133,11 @@ export function forgetOldPatches(root: string, now = Date.now()): void {
   let names: string[] = []
   try { names = readdirSync(root) } catch { return }
   for (const name of names) {
+    // What asking OpenCode for its sign-in leaves when Vajra is killed meanwhile. It takes a minute at most.
+    if (/^[0-9a-f]{12}-login$/.test(name)) {
+      try { if (now - lstatSync(join(root, name)).mtimeMs > 3_600_000) removeTree(join(root, name)) } catch { /* gone, or not ours to remove */ }
+      continue
+    }
     if (!/^[0-9a-f]{12}$/.test(name)) continue
     const dir = join(root, name)
     try {

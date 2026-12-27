@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -39,6 +39,12 @@ test('a repository planted beside or above them is still found, whichever part o
   const planted = [join(modules, 'empty'), join(modules, 'new/one'), join(modules, 'src/evil')]
   assert.deepEqual(paths(auditGitStateAgainstPrevious(project, null)).sort(), planted)
   assert.deepEqual(paths(auditGitState(project, before)).sort(), planted)
+  // One that cannot be read is named itself, and does not end the search.
+  mkdirSync(join(modules, 'a-closed/x'), { recursive: true })
+  chmodSync(join(modules, 'a-closed'), 0)
+  try {
+    assert.deepEqual(paths(auditGitStateAgainstPrevious(project, null)).sort(), [join(modules, 'a-closed'), ...planted])
+  } finally { chmodSync(join(modules, 'a-closed'), 0o700) }
   // A folder on the way that becomes a repository itself is judged as one.
   writeFileSync(join(modules, 'src/config'), '[core]\n\thooksPath = /tmp/x\n')
   assert.ok(paths(auditGitStateAgainstPrevious(project, null)).includes(join(modules, 'src')))

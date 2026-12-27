@@ -215,8 +215,8 @@ export const AGENTS: readonly AgentProfile[] = [
       // Without .env, which is there to hold keys.
       files: apart ? [] : ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
       ...(apart ? {} : { existingFile: (name: string) => name.endsWith('.config.toml') }),
-      // The program itself can be in there, and no session can change that part (programPins).
-      directories: apart ? ['packages'] : ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
+      // Its own installer puts the program in there, and then no session can change that part (programPins). Otherwise it is a folder like the others.
+      directories: apart ? (programInside('codex', join(codexHome(e), 'packages'), e.env.PATH ?? '') ? ['packages'] : []) : ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
       serviceDirs: CODEX_SERVICE_DIRS,
     }),
     read: () => [],
@@ -224,6 +224,11 @@ export const AGENTS: readonly AgentProfile[] = [
     note: 'its own command sandbox cannot start inside this one (seen with 0.180.0); --sandbox danger-full-access turns it off, and this one still applies',
   },
 ]
+
+function programInside(name: string, folder: string, pathValue: string): boolean {
+  const program = executablesOnPath(name, pathValue)[0]
+  return program !== undefined && pathInsideDir(program, folder)
+}
 
 export class UnknownAgentError extends Error {}
 
@@ -242,9 +247,9 @@ export function executablesOnPath(name: string, pathValue: string): string[] {
 }
 
 export function pathInsideDir(path: string, root: string): boolean {
-  const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}/`)
-  if (inside(path)) return true
-  try { return inside(realpathSync(path)) } catch { return false }
+  const inside = (candidate: string, folder: string): boolean => candidate === folder || candidate.startsWith(`${folder}/`)
+  if (inside(path, root)) return true
+  try { return inside(realpathSync(path), root) || inside(realpathSync(path), realpathSync(root)) } catch { return false }
 }
 
 export interface InstalledDetection {

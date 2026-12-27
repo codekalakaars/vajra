@@ -1,6 +1,6 @@
 import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { delimiter, basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ALLOW_DEGRADED, ALLOW_ROOT, currentCapabilities, judgeEnforcement } from '../guard/enforcement.js'
 import { buildShellGuardPolicy, existingShellGrantPaths } from '../guard/shell-policy.js'
@@ -15,7 +15,7 @@ import { floorLimits, limitsSettingsJson, processLimitRank, type LimitSource, ty
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
-import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes, type HelperSettings, executablesOnPath, type AgentProfile } from '../guard/agents.js'
+import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes, type HelperSettings, type AgentProfile } from '../guard/agents.js'
 import { helperLogin, loginFileText } from '../delegate/login.js'
 import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from '../guard/opencode-args.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
@@ -560,17 +560,31 @@ export function refuseReach(
 }
 
 // An agent can be installed inside a folder it writes: Codex's own installer uses ~/.codex/packages. Its program runs outside the sandbox the next time the developer starts it, so the part of the folder that holds it, or a link on the way to it, is read-only in every session.
-export function programPins(profiles: readonly AgentProfile[], pathValue: string, writable: readonly string[]): string[] {
+// The same goes for a folder of PATH in there, whatever is in it now: a program put there would be found by its name.
+export function programPins(profiles: readonly AgentProfile[], pathValue: string, writable: readonly string[], agentFolders: readonly string[]): string[] {
   const pins = new Set<string>()
-  for (const candidate of profiles.flatMap(profile => profile.commands.flatMap(name => executablesOnPath(name, pathValue)))) {
-    for (const place of placesAlong(candidate)) {
-      const folder = writable.find(root => place.startsWith(`${root}/`))
-      if (folder === undefined) continue
-      const top = join(folder, place.slice(folder.length + 1).split('/')[0] as string)
-      if (lstatSync(top).isSymbolicLink()) throw new Error(`vajra: ${candidate} is reached through the link ${top}, which this session could change; refusing to start. Put a real folder there, or install the agent somewhere else`)
+  const folders = pathValue.split(delimiter).filter(isAbsolute)
+  const names = profiles.flatMap(profile => profile.commands)
+  // A link that leads nowhere yet counts too: the session could make what it leads to.
+  const programs = folders.flatMap(folder => names.map(name => join(folder, name))).filter(path => lstatSync(path, { throwIfNoEntry: false }) !== undefined)
+  const pin = (path: string, roots: readonly string[]): void => {
+    for (const place of placesAlong(path)) {
+      const root = roots.find(folder => place === folder || place.startsWith(`${folder}/`))
+      if (root === undefined) continue
+      if (place === root) {
+        if (realPathAnywhere(path) === root) throw new Error(`vajra: PATH names ${root}, which this session can write, so it could put a program there under any name; refusing to start. Take it off PATH`)
+        continue
+      }
+      const top = join(root, place.slice(root.length + 1).split('/')[0] as string)
+      const info = lstatSync(top, { throwIfNoEntry: false })
+      if (info?.isSymbolicLink()) throw new Error(`vajra: ${path} is reached through the link ${top}, which this session could change; refusing to start. Put a real folder there, or install the program somewhere else`)
+      // Nothing can be mounted over what is not there.
+      if (info === undefined) mkdirSync(top, { mode: 0o700 })
       pins.add(top)
     }
   }
+  for (const program of programs) pin(program, writable)
+  for (const folder of folders) pin(folder, agentFolders)
   return [...pins].sort()
 }
 
@@ -1251,7 +1265,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const { masks, notes: maskNotes } = commandMounts
   let programFolders: string[]
   try {
-    programFolders = programPins(chosen, process.env.PATH ?? '', viewReadWriteGrants)
+    programFolders = programPins(chosen, process.env.PATH ?? '', viewReadWriteGrants, chosen.flatMap(profile => profile.write({ home, env: rawShellEnv })).map(realPathAnywhere).filter(path => viewReadWriteGrants.includes(path)))
   } catch (error) {
     for (const dir of [shims, tmpSource]) rmSync(dir, { recursive: true, force: true })
     scrubStore.cleanup()

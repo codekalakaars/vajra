@@ -829,6 +829,11 @@ Replace `your-codex-model` with a model available to your Codex installation.
   such as one in `config.toml`. Give helpers only work you trust them with.
 - The `.env` file of the Codex home is not given to a helper. Vajra does not support
   Bedrock logins for one.
+- Several Codex helpers may run on one ChatGPT login. OpenAI's guide for CI asks that
+  jobs running at once do not share an `auth.json`, because each could renew it. A
+  helper's copy cannot renew it, and the host that does so is closed to helpers. If
+  you would rather follow the guide to the letter, set `maxAtOnce` to 1 or use an API
+  key.
 - **A helper of the main agent's own kind gets none of that agent's folders**, because
   the main agent can write them and could change what the helper does after you allowed
   its task. A Codex helper of Codex gets the login copy, and no settings, rules, skills or

@@ -190,8 +190,11 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       try {
         mkdirSync(join(asked, 'project'), { recursive: true, mode: 0o700 })
         const kept = protectedPlaces(join(options.root, 'patches'), places.env)
+        // It can run what the main agent left in these folders, so it states every limit itself: the developer's general settings may allow more than this session does. The export needs no host.
+        const policy = join(asked, 'policy.json')
+        writeFileSync(policy, JSON.stringify({ version: 1, git: 'read-only', default: { read: true, write: false, delete: false }, network: { mode: 'restricted', presets: [], allow: [] }, env: { mode: 'filtered' } }), { mode: 0o600, flag: 'wx' })
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', ...[options.project, ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]),
+          'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--policy', policy, ...[options.project, ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]),
           '--project', join(asked, 'project'), '--agent', request.agent, '--', 'opencode', 'auth', 'export',
         ], EXPORT_MS, null, { line: () => true }, { XDG_STATE_HOME: join(asked, 'state') })
         if (ran.code === 0 && !ran.cut) return fromOpenCodeExport(ran.stdout)
@@ -276,7 +279,8 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
           try { event = JSON.parse(text) } catch { return adapter.keeps === undefined }
           // Never shown with the login in it, not even to the developer: a screen is easily shared.
           if (say !== undefined && !holdsSecret(text, secrets)) {
-            for (const said of adapter.progress(event)) if (said !== null) say(said.split(`${work}/`).join(''))
+            // Again as it is shown: in JSON a key can be written so that the line does not hold it.
+            for (const said of adapter.progress(event)) if (said !== null && !holdsSecret(said, secrets)) say(said.split(`${work}/`).join(''))
           }
           return adapter.keeps === undefined || adapter.keeps(event)
         }

@@ -350,6 +350,7 @@ test('a Claude helper may print much more than is kept, and its login is never s
   put(f.root, 'bin/claude', `#!/bin/sh
 ${line(text('starting'))}
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"key %s"}]}}\\n' "$ANTHROPIC_API_KEY"
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"\\\\u004f%s"}]}}\\n' "\${ANTHROPIC_API_KEY#O}"
 n=0; while [ $n -lt 20 ]; do printf '{"type":"user","read":"'; head -c 1000000 /dev/zero | tr '\\0' x; printf '"}\\n'; n=$((n+1)); done
 echo two >> src/a.txt
 ${line({ type: 'result', is_error: false, result: 'read it all' })}
