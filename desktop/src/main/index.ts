@@ -29,8 +29,8 @@ if (!app.requestSingleInstanceLock()) {
       dataDir: join(app.getPath('userData'), 'vajra'),
       show: true,
       pollMs: 2000,
-      async chooseFolder(window) {
-        const chosen = await dialog.showOpenDialog(window, { title: 'Folder the agent may work in', properties: ['openDirectory'] })
+      async chooseFolder(window, inside) {
+        const chosen = await dialog.showOpenDialog(window, { title: inside === undefined ? 'Folder of the project' : 'Folder agents may edit', properties: ['openDirectory'], ...(inside === undefined ? {} : { defaultPath: inside }) })
         return chosen.canceled ? null : chosen.filePaths[0] ?? null
       },
       async confirm(window, message, action) {

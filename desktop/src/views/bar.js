@@ -143,7 +143,7 @@
       check.id = `show-${tool.id}`
       check.checked = !state.hidden.includes(tool.id)
       check.onchange = () => bridge.showAgent(tool.id, check.checked)
-      label.append(check, ' Show in the top bar')
+      label.append(check, ' Offer in projects')
       actions.append(label)
     }
     if (!busy) {
@@ -201,6 +201,10 @@
   }
 
   const SHOWN_SESSIONS = 8
+  const STARTS = [['shell', 'Shell'], ['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['codex', 'Codex']]
+  // Asked for each session anew: Vajra never keeps it on.
+  let commitNext = false
+  let filesOpen = false
   let othersOpen = false
   let drawnProjects = ''
 
@@ -262,6 +266,12 @@
     box.append(line)
     if (!current) return box
     const list = make('div', 'sessions')
+    if (project.path !== '') {
+      const fresh = button('+ New session', `New session in ${project.name}`, () => bridge.project(project.path, true))
+      fresh.id = 'new-session'
+      fresh.className = 'plain'
+      list.append(fresh)
+    }
     list.append(...project.sessions.slice(0, SHOWN_SESSIONS).map(session => sessionLine(session, state, false)))
     const hidden = project.sessions.length - SHOWN_SESSIONS
     if (hidden > 0) {
@@ -275,8 +285,132 @@
     return box
   }
 
+  function choice(id, name, options, value, pick) {
+    const list = document.createElement('select')
+    list.id = id
+    list.setAttribute('aria-label', name)
+    for (const [key, text] of options) {
+      const option = make('option', '', text)
+      option.value = key
+      list.append(option)
+    }
+    list.value = value
+    // It shows what was saved, not what was picked: the app may refuse, or the person change their mind.
+    list.onchange = () => { const wanted = list.value; list.value = value; pick(wanted) }
+    return list
+  }
+
+  const ACCESS = { read: 'Read only', edit: 'Edit', hidden: 'Hidden' }
+
+  function entryRow(entry) {
+    const item = make('div', 'item')
+    const row = make('div', 'row')
+    const about = make('div', 'about')
+    about.append(make('div', 'name', entry.path))
+    if (entry.missing) about.append(make('div', 'sub new', 'Not there any more, so it is left out'))
+    else if (entry.choices.length === 1) about.append(make('div', 'sub', 'Looks like a secret, so Vajra always hides it'))
+    row.append(about)
+    if (entry.choices.length > 1) row.append(choice(`access-${entry.path}`, `What agents may do with ${entry.path}`, entry.choices.map(one => [one, one === 'read' && entry.missing ? 'Remove' : ACCESS[one]]), entry.access, wanted => bridge.setupAccess(entry.path, wanted)))
+    else row.append(make('span', 'fixed', ACCESS[entry.access]))
+    item.append(row)
+    return item
+  }
+
+  function portRow(kind, name, about, ports) {
+    const item = make('div', 'item')
+    const row = make('div', 'row')
+    const text = make('label', 'about')
+    text.append(make('div', 'name', name), make('div', 'sub', about))
+    const box = document.createElement('input')
+    box.type = 'text'
+    box.id = `ports-${kind}`
+    box.placeholder = 'None'
+    box.value = ports.join(', ')
+    text.htmlFor = box.id
+    box.onchange = () => bridge.setupPorts(kind, box.value)
+    row.append(text, box)
+    item.append(row)
+    return item
+  }
+
+  function settingRow(setting) {
+    const word = value => value.charAt(0).toUpperCase() + value.slice(1)
+    const item = make('div', 'item')
+    const row = make('div', 'row')
+    const about = make('div', 'about')
+    about.append(make('div', 'name', setting.label), make('div', setting.risk === null ? 'sub' : 'sub new', setting.risk ?? setting.about))
+    const options = [['', `As usual (${word(setting.inherited)})`], ...setting.values.map(value => [value, word(value)])]
+    row.append(sign(setting.risk === null ? 'ok' : 'new'), about, choice(`project-${setting.name}`, setting.label, options, setting.own ?? '', wanted => bridge.setupSetting(setting.name, wanted === '' ? null : wanted)))
+    item.append(row)
+    return item
+  }
+
+  function setupPage(state, project) {
+    const { entries, settings, loading } = state.configuring
+    const top = make('div', 'heading')
+    const done = button('Done', 'Done setting up', () => bridge.setup(false))
+    done.id = 'setup-done'
+    done.className = 'main'
+    top.append(make('h1', '', `Set up ${project.name}`), done)
+
+    const files = make('section', '')
+    const heading = make('div', 'heading')
+    const all = button('Allow all', 'Let agents edit everything listed', () => bridge.setupAll('edit'))
+    const none = button('Allow none', 'Let agents edit nothing', () => bridge.setupAll('read'))
+    all.id = 'allow-all'
+    none.id = 'allow-none'
+    all.className = none.className = 'plain'
+    heading.append(make('h2', '', 'What agents may change'), all, none)
+    const list = make('div', '')
+    // Deeper folders and what is gone stand with the folders; the many files at the top are folded.
+    const shown = entries.filter(one => one.folder || one.missing || one.access === 'edit')
+    const rest = entries.filter(one => !shown.includes(one))
+    list.append(...shown.map(entryRow))
+    if (entries.length === 0) list.append(make('p', 'quiet', 'This folder is empty. Agents can make new files in it.'))
+    if (rest.length > 0) {
+      const more = button(`${filesOpen ? 'Hide' : 'Show'} ${rest.length} more file${rest.length === 1 ? '' : 's'}`, 'Files at the top of the project', () => { filesOpen = !filesOpen; renderProjects(lastState) })
+      more.id = 'more-files'
+      more.className = 'plain'
+      more.setAttribute('aria-expanded', String(filesOpen))
+      if (filesOpen) list.append(...rest.map(entryRow))
+      list.append(more)
+    }
+    const deeper = button('Allow a folder further inside…', 'Pick a folder further inside that agents may edit', () => bridge.setupFolder())
+    deeper.id = 'deeper'
+    deeper.className = 'plain'
+    list.append(deeper)
+    files.append(heading, make('p', 'quiet', 'Agents can read the project, except what is hidden. They change existing files only where you choose Edit.'), list)
+
+    const ports = make('section', '')
+    ports.append(make('h2', '', 'Ports'), make('p', 'quiet', 'A session has a network of its own, so servers on either side cannot see each other until you say so.'),
+      portRow('publish', 'Servers agents run', 'Opens them in your browser, such as 3000 for a web app.', state.setup.publish),
+      portRow('reach', 'Servers on this machine', 'Lets agents use them, such as 5432 for a database.', state.setup.reach))
+
+    const own = make('section', '')
+    own.append(make('h2', '', 'Settings for this project'), make('p', 'quiet', 'Kept by Vajra, so they count on the command line too. Running sessions keep theirs.'))
+    if (settings === null) own.append(make('p', 'quiet', loading ? 'Looking…' : 'The vajra in use did not list them.'))
+    else own.append(...settings.map(settingRow))
+    return [top, make('div', 'path', project.path), files, ports, own]
+  }
+
+  // What agents may do here, in one line.
+  function setupLine(state) {
+    const { edit, publish, reach } = state.setup
+    const line = make('div', 'row standing')
+    const names = edit.length > 4 ? `${edit.slice(0, 3).join(', ')} and ${edit.length - 3} more` : edit.join(', ')
+    const about = make('div', 'about')
+    about.append(make('div', edit.length === 0 ? 'sub new' : 'sub', edit.length === 0 ? 'Agents can only read the files here. Choose what they may change.' : `Agents may edit ${names}`))
+    const ports = [...publish.map(port => `opens ${port}`), ...reach.map(port => `reaches ${port}`)]
+    if (ports.length > 0) about.append(make('div', 'sub', `Ports: ${ports.join(', ')}`))
+    const change = button('Configure', 'Configure this project', () => bridge.setup(true))
+    change.id = 'configure'
+    line.append(sign(edit.length === 0 ? 'new' : 'ok'), about, change)
+    return line
+  }
+
   function homePage(state) {
     const project = [...state.projects, ...state.others].find(one => one.path === state.current)
+    if (project !== undefined && state.configuring !== null) return setupPage(state, project)
     if (project === undefined) {
       const open = button('Open project', 'Open a project', () => bridge.openProject())
       open.id = 'home-open'
@@ -288,13 +422,24 @@
     const parts = [make('h1', '', project.name), make('div', 'path', project.path)]
     if (project.path !== '') {
       const starts = make('div', 'starts')
-      for (const bar of document.querySelectorAll('button[data-agent]')) {
-        if (state.hidden.includes(bar.dataset.agent)) continue
-        const start = button(bar.textContent, `Start ${bar.textContent} in ${project.name}`, () => bridge.start(bar.dataset.agent))
-        start.id = `home-start-${bar.dataset.agent}`
+      for (const [agent, name] of STARTS) {
+        if (state.hidden.includes(agent)) continue
+        const start = button(name, `Start ${name} in ${project.name}`, () => { const commit = commitNext; commitNext = false; bridge.start(agent, commit) })
+        start.id = `home-start-${agent}`
         starts.append(start)
       }
+      if (state.setup !== null) parts.push(setupLine(state))
       parts.push(starts)
+      if (state.setup?.git) {
+        const label = make('label', 'commit quiet')
+        const box = document.createElement('input')
+        box.type = 'checkbox'
+        box.id = 'commit'
+        box.checked = commitNext
+        box.onchange = () => { commitNext = box.checked }
+        label.append(box, ' Let the next session commit to Git')
+        parts.push(label)
+      }
     }
     parts.push(make('h2', '', 'History'))
     if (project.sessions.length === 0) parts.push(make('p', 'quiet', 'Nothing has run here yet.'))
@@ -304,9 +449,8 @@
   function renderProjects(state) {
     at('home').classList.toggle('wide-open', !state.sidebar)
     at('sidebar').setAttribute('aria-expanded', String(state.sidebar))
-    at('new').hidden = state.current === null || state.current === ''
     // Drawn again only when something changed; the day is there because "Yesterday" depends on it.
-    const now = JSON.stringify([state.projects, state.others, state.current, state.viewing, state.sidebar, state.hidden, state.sessions, othersOpen, new Date().toDateString()])
+    const now = JSON.stringify([state.projects, state.others, state.current, state.viewing, state.sidebar, state.hidden, state.sessions, state.setup, state.configuring, commitNext, othersOpen, filesOpen, new Date().toDateString()])
     if (now === drawnProjects) return
     drawnProjects = now
     const focused = document.activeElement?.id
@@ -324,8 +468,17 @@
       if (othersOpen) list.append(...state.others.map(project => projectRow(project, state)))
     }
     list.scrollTop = scrolled
+    // What is being typed stays, whatever else changed.
+    const typing = document.activeElement?.type === 'text' ? [document.activeElement.value, document.activeElement.selectionStart] : null
     at('home-body').replaceChildren(...homePage(state))
-    if (focused) document.getElementById(focused)?.focus()
+    if (focused) {
+      const box = document.getElementById(focused)
+      if (typing !== null && box !== null) {
+        box.value = typing[0]
+        box.setSelectionRange(typing[1], typing[1])
+      }
+      box?.focus()
+    }
   }
 
   function render(state) {
@@ -346,7 +499,6 @@
     if (state.waiting > 0) parts.push(`${state.waiting} waiting for approval`)
     if (state.overloaded > 0) parts.push(`${state.overloaded} overloaded`)
     at('attention').textContent = parts.join(' · ')
-    for (const start of document.querySelectorAll('button[data-agent]')) start.hidden = state.hidden.includes(start.dataset.agent)
     at('helpers-section').hidden = !state.panels.helpers
     at('machine').hidden = state.panels.machine === null
     at('machine').textContent = state.panels.machine?.text ?? ''
@@ -358,7 +510,6 @@
     renderSettings(state)
   }
 
-  for (const start of document.querySelectorAll('button[data-agent]')) start.onclick = () => bridge.start(start.dataset.agent)
   at('open-project').onclick = () => bridge.openProject()
   at('sidebar').onclick = () => bridge.sidebar()
   at('dashboard').onclick = () => bridge.dashboard()

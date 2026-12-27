@@ -3,10 +3,10 @@
 // buttons that change what agents may do.
 
 import { app, BaseWindow, clipboard, Menu, nativeTheme, protocol, session as electronSession, WebContentsView, type Session, type WebContents } from 'electron'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ViewRegistry, type Channel } from './access.js'
 import { ALERTS, Attention, fetchSessions, showSessionScript, startDashboard, type Address, type Dashboard, type Watched } from './dashboard.js'
@@ -14,7 +14,8 @@ import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type ProjectRow } from './projects.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
-import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, riskOf, setDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
+import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, setDefault, setProjectDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ProjectDefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
+import { hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
 import { AGENTS, checkProject, checkSavedProject, isAgent, launchArgs, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
@@ -74,7 +75,8 @@ export interface AppHost extends Usable {
   find(): Promise<Usable>
   /** The newest release of a tool; asked of npm unless given. */
   latest?(id: ToolId, installed?: { version?: string | null; path?: string | null } | null): Promise<string | null>
-  chooseFolder(window: BaseWindow): Promise<string | null>
+  /** `inside` is where to start looking. */
+  chooseFolder(window: BaseWindow, inside?: string): Promise<string | null>
   confirm(window: BaseWindow, message: string, action: string): Promise<boolean>
   tell(window: BaseWindow, message: string): void
   notify(title: string, body: string, clicked: () => void): void
@@ -117,6 +119,10 @@ export interface BarState {
   /** Folders with records only, never opened here. */
   others: ProjectRow[]
   current: string | null
+  /** What agents are allowed in the current project; null when it is not one the person opened. */
+  setup: (Setup & { git: boolean }) | null
+  /** Its setup page, while that is open. `settings` is null until Vajra has answered, or when this vajra has none. */
+  configuring: { entries: Entry[]; settings: ProjectDefaultRow[] | null; loading: boolean } | null
   /** The session the dashboard shows. */
   viewing: string | null
   sidebar: boolean
@@ -198,6 +204,9 @@ export async function startApp(host: AppHost) {
   const lastSelected = new Map<string, number>()
   let viewing: string | null = null
   let sidebarShown = true
+  let configuring: string | null = null
+  /** What Vajra says of the project being set up. */
+  let asked: { path: string; hidden: string[]; settings: ProjectDefaultRow[] | null } | null = null
   let address: Address | null = null
   let own: Dashboard | null = null
   let failures = 0
@@ -291,6 +300,12 @@ export async function startApp(host: AppHost) {
       projects: listed,
       others,
       current,
+      setup: current !== null && projects.paths.includes(current) ? { ...projects.setup(current), git: hasGit(current) } : null,
+      configuring: configuring === null || configuring !== current ? null : {
+        entries: listEntries(configuring, projects.setup(configuring), asked?.path === configuring ? asked.hidden : []),
+        settings: asked?.path === configuring ? asked.settings : null,
+        loading: asked?.path !== configuring,
+      },
       viewing: selected === null && !dashboardAlone ? null : viewing,
       sidebar: sidebarShown,
       dashboard: selected === null ? dashboardAlone : dashboardShown,
@@ -313,6 +328,7 @@ export async function startApp(host: AppHost) {
   /** Shows a terminal and its project; with null, the current project's last one, or that project's page. */
   function select(key: number | null): void {
     settingsOpen = false
+    configuring = null
     closeHelpers()
     if (key === null || !terminals.has(key)) {
       const last = current === null ? undefined : lastSelected.get(current)
@@ -348,6 +364,7 @@ export async function startApp(host: AppHost) {
       return
     }
     settingsOpen = false
+    configuring = null
     closeHelpers()
     selected = null
     dashboardAlone = true
@@ -369,11 +386,14 @@ export async function startApp(host: AppHost) {
     if (![...listed, ...others].some(one => one.path === path)) return
     current = path
     if (projects.paths.includes(path)) saved(projects.show(path))
-    if (!page) {
-      select(null)
-      return
-    }
+    if (page) showPage()
+    else select(null)
+  }
+
+  /** The current project's own page, or with `setup` the page that sets it up. */
+  function showPage(setup: string | null = null): void {
     settingsOpen = false
+    configuring = setup
     closeHelpers()
     selected = null
     dashboardAlone = false
@@ -381,6 +401,83 @@ export async function startApp(host: AppHost) {
     layout()
     publish()
     bar.webContents.focus()
+    if (setup !== null) void askAbout(setup)
+  }
+
+  function projectEnv(project: string): Record<string, string> {
+    return sessionEnv(host.env, usable.programs, project, host.appRoot)
+  }
+
+  /** What Vajra hides there by itself, and the project's own settings. */
+  async function askAbout(project: string): Promise<void> {
+    const { programs } = usable
+    if (programs === null || changingVajra()) return
+    try {
+      checkSavedProject(project, programs, host.appRoot, host.dataDir)
+    } catch (error) {
+      host.tell(window, error instanceof Error ? error.message : String(error))
+      return
+    }
+    const env = projectEnv(project)
+    const [proposed, settings] = await Promise.all([proposal(programs.vajra, env, project), projectDefaults(programs.vajra, env, project)])
+    if (closed || configuring !== project) return
+    asked = { path: project, hidden: readHiddenNames(proposed) ?? [], settings }
+    publish()
+  }
+
+  /** Only for the project whose setup page is open. */
+  function changeSetup(change: (setup: Setup, project: string) => Setup | null): void {
+    if (configuring === null || configuring !== current) return
+    const next = change(projects.setup(configuring), configuring)
+    if (next !== null) saved(projects.configure(configuring, next))
+    publish()
+  }
+
+  function setAccess(path: unknown, access: unknown): void {
+    changeSetup((setup, project) => {
+      // Only what the page was shown, so it cannot name a place of its own.
+      const entry = listEntries(project, setup, asked?.path === project ? asked.hidden : []).find(one => one.path === path)
+      return entry === undefined || entry.choices.length < 2 || !entry.choices.includes(access as Access) ? null : withAccess(setup, entry.path, access as Access)
+    })
+  }
+
+  async function addFolder(): Promise<void> {
+    const project = configuring
+    if (project === null) return
+    const folder = await host.chooseFolder(window, project)
+    if (folder === null || closed || configuring !== project) return
+    let real: string
+    try { real = realpathSync(folder) } catch { return }
+    const path = `${relative(project, real)}/`
+    if (path.startsWith('../') || path === '/' || isAbsolute(path)) {
+      host.tell(window, 'Pick a folder inside this project.')
+      return
+    }
+    changeSetup(setup => {
+      const next = withAccess(setup, path, 'edit')
+      if (!next.edit.includes(path)) host.tell(window, 'A folder above that one is already hidden or open for editing as a whole.')
+      return next.edit.includes(path) ? next : null
+    })
+  }
+
+  function setPorts(kind: unknown, text: unknown): void {
+    if ((kind !== 'publish' && kind !== 'reach') || typeof text !== 'string') return
+    const ports = readPorts(text)
+    if (ports === null) host.tell(window, 'Ports are numbers from 1 to 65535, with a comma or a space between them.')
+    changeSetup(setup => ports === null ? null : { ...setup, [kind]: ports })
+  }
+
+  async function changeProjectSetting(name: unknown, value: unknown): Promise<void> {
+    const { programs } = usable
+    const project = configuring
+    if (programs === null || project === null || typeof name !== 'string' || !(value === null || isDefault(name, value))) return
+    const row = asked?.path === project ? asked.settings?.find(one => one.name === name) : undefined
+    if (row === undefined) return
+    const wanted = value === null ? row.inherited : value as string
+    const risk = riskOf(row.name, wanted)
+    if (risk !== null && wanted !== row.value && !await host.confirm(window, `In ${basename(project)}: ${risk}`, 'Change it')) return
+    if (!await setProjectDefault(programs.vajra, projectEnv(project), project, row.name, value as string | null)) host.tell(window, 'Vajra did not accept that change, so nothing was changed.')
+    await askAbout(project)
   }
 
   function forgetProject(path: string): void {
@@ -400,7 +497,7 @@ export async function startApp(host: AppHost) {
   async function pickProject(programs: Programs): Promise<string | null> {
     const folder = await host.chooseFolder(window)
     if (folder === null || closed) return null
-    const project = checkProject(folder, programs, host.appRoot)
+    const project = checkProject(folder, programs, host.appRoot, host.dataDir)
     saved(projects.open(project))
     current = project
     return project
@@ -414,7 +511,11 @@ export async function startApp(host: AppHost) {
     }
     starting = true
     try {
-      if (await pickProject(usable.programs) !== null) select(null)
+      const known = new Set(projects.paths)
+      const project = await pickProject(usable.programs)
+      // A new one is set up first; one opened before goes on where it was.
+      if (project !== null && !known.has(project)) showPage(project)
+      else if (project !== null) select(null)
     } catch (error) {
       host.tell(window, error instanceof Error ? error.message : String(error))
     } finally {
@@ -483,7 +584,7 @@ export async function startApp(host: AppHost) {
     terminal.view.webContents.close()
   }
 
-  async function newSession(agent: Agent): Promise<number | null> {
+  async function newSession(agent: Agent, commit = false): Promise<number | null> {
     const { programs, problem } = usable
     if (starting || closed || !isAgent(agent)) return null
     if (programs === null) {
@@ -496,10 +597,10 @@ export async function startApp(host: AppHost) {
     }
     starting = true
     try {
-      const project = current === null ? await pickProject(programs) : checkSavedProject(current, programs, host.appRoot)
+      const project = current === null ? await pickProject(programs) : checkSavedProject(current, programs, host.appRoot, host.dataDir)
       if (project === null) return null
       if (!projects.paths.includes(project)) saved(projects.open(project))
-      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs), project, sessionEnv(host.env, programs, project, host.appRoot), made => addTerminal(made, agentTitle(agent), project))
+      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs, setupFlags(project, projects.setup(project), commit)), project, projectEnv(project), made => addTerminal(made, agentTitle(agent), project))
       select(key)
       return key
     } catch (error) {
@@ -938,7 +1039,7 @@ export async function startApp(host: AppHost) {
     })
   }
   handle('bar:state', () => state())
-  handle('bar:new', agent => { if (isAgent(agent)) void newSession(agent) })
+  handle('bar:new', (agent, commit) => { if (isAgent(agent)) void newSession(agent, commit === true) })
   handle('bar:select', key => { if (typeof key === 'number') select(key) })
   handle('bar:close', key => { if (typeof key === 'number') void closeSession(key) })
   // From the settings, the button goes to the dashboard rather than hiding it unseen.
@@ -960,6 +1061,20 @@ export async function startApp(host: AppHost) {
   handle('bar:project', (path, page) => { if (typeof path === 'string') showProject(path, page === true) })
   handle('bar:forget-project', path => { if (typeof path === 'string') forgetProject(path) })
   handle('bar:session', id => { if (typeof id === 'string') showSession(id) })
+  handle('bar:setup', open => {
+    if (current === null || !projects.paths.includes(current)) return
+    showPage(open === true ? current : null)
+  })
+  handle('bar:setup-access', (path, access) => setAccess(path, access))
+  handle('bar:setup-all', access => {
+    if (access !== 'edit' && access !== 'read') return
+    changeSetup((setup, project) => access === 'read'
+      ? { ...setup, edit: [] }
+      : listEntries(project, setup, asked?.path === project ? asked.hidden : []).filter(one => one.access === 'read' && one.choices.includes('edit') && !one.missing).reduce((next, one) => withAccess(next, one.path, 'edit'), setup))
+  })
+  handle('bar:setup-folder', () => { void addFolder() })
+  handle('bar:setup-ports', (kind, text) => setPorts(kind, text))
+  handle('bar:setup-setting', (name, value) => { void changeProjectSetting(name, value) })
   handle('bar:sidebar', () => { sidebarShown = !sidebarShown; layout(); publish() })
   handle('bar:panel', name => { if (name === 'helpers') void openHelpers(); else if (name === 'machine') void openMachine() })
   handle('bar:settings', () => toggleSettings())

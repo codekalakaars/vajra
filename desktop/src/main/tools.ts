@@ -454,6 +454,37 @@ export function readDefaults(output: string): DefaultRow[] | null {
   })
 }
 
+/** The same settings for one project: its own value, or null where it follows every other project. */
+export interface ProjectDefaultRow extends DefaultRow { own: string | null; inherited: string }
+
+export function readProjectDefaults(output: string): ProjectDefaultRow[] | null {
+  const general = readDefaults(output)
+  if (general === null) return null
+  const list = (JSON.parse(output) as { settings: { name?: unknown; layers?: Record<string, unknown> }[] }).settings
+  return general.map(row => {
+    const raw = list.find(one => one?.name === row.name)?.layers?.project
+    const own = raw === true ? 'on' : raw === false ? 'off' : raw
+    const kept = isDefault(row.name, own) ? own as string : null
+    const value = kept ?? row.value
+    return { ...row, own: kept, inherited: row.value, value, risk: riskOf(row.name, value) }
+  })
+}
+
+export async function projectDefaults(vajra: string, env: Record<string, string>, project: string): Promise<ProjectDefaultRow[] | null> {
+  const { code, stdout } = await run(vajra, ['settings', 'list', '--json', '--project', project], env, project)
+  return code === 0 ? readProjectDefaults(stdout) : null
+}
+
+/** Null takes the project's own value away. */
+export async function setProjectDefault(vajra: string, env: Record<string, string>, project: string, name: DefaultName, value: string | null): Promise<boolean> {
+  return (await run(vajra, ['settings', ...(value === null ? ['clear', name] : ['set', name, value]), '--project', project], env, project)).code === 0
+}
+
+/** What Vajra would propose for a project, as text: read for the names it hides by itself. */
+export async function proposal(vajra: string, env: Record<string, string>, project: string): Promise<string> {
+  return (await run(vajra, ['init', '--json'], env, project)).stdout
+}
+
 /** `empty` is a folder with nothing in it: `vajra settings` always speaks for some project. Null when this vajra has no such list. */
 export async function defaults(vajra: string, env: Record<string, string>, empty: string): Promise<DefaultRow[] | null> {
   return new Promise(done => {

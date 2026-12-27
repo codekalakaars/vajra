@@ -64,7 +64,7 @@ test('opened projects are kept between runs, and a damaged file is an empty list
   assert.deepEqual([again.paths, again.current], [['/work/site', '/work/app'], '/work/app'])
   again.forget('/work/app')
   assert.deepEqual([new OpenedProjects(file).paths, new OpenedProjects(file).current], [['/work/site'], null])
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf-8'))), ['projects', 'current'])
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf-8'))), ['projects', 'current', 'setups'])
   for (const bad of ['{"projects":["/a"', 'null', '{"projects":"/a","current":"/a"}', '{"projects":["relative",3,null],"current":"relative"}']) {
     writeFileSync(file, bad)
     const read = new OpenedProjects(file)
@@ -82,4 +82,21 @@ test('a list that cannot be saved says so and still works until the app closes',
 test('an id reaches the dashboard page only as text', () => {
   const script = showSessionScript('x"); alert(1); ("')
   assert.ok(script.endsWith('("x\\"); alert(1); (\\"")'))
+})
+
+test('what was allowed in a project is kept with it, checked when read, and goes when it leaves the list', () => {
+  const file = join(root, 'setups.json')
+  const projects = new OpenedProjects(file)
+  projects.open('/work/app')
+  const setup = { edit: ['src/'], hide: ['notes.txt'], publish: [3000], reach: [5432] }
+  projects.configure('/work/app', setup)
+  projects.configure('/work/never-opened', setup)
+  assert.deepEqual(new OpenedProjects(file).setup('/work/app'), setup)
+  assert.deepEqual(new OpenedProjects(file).setup('/work/never-opened').edit, [])
+  projects.forget('/work/app')
+  projects.open('/work/app')
+  assert.deepEqual(new OpenedProjects(file).setup('/work/app').edit, [])
+  writeFileSync(file, JSON.stringify({ projects: ['/work/app'], current: null, setups: { '/work/app': { edit: ['../x', '/etc', '--git', 'ok/', 3, '.git/', '.git/hooks/', 'a//b', 'a/../b', 'src/\u0000'], hide: 'x', publish: [0, 70000, '80', 80], reach: null }, '/other': setup } }))
+  assert.deepEqual(new OpenedProjects(file).setup('/work/app'), { edit: ['ok/'], hide: [], publish: [80], reach: [] })
+  assert.deepEqual(new OpenedProjects(file).setup('/other').edit, [])
 })

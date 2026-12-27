@@ -4,6 +4,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute } from 'node:path'
 import type { Watched } from './dashboard.js'
+import { nothing, readSetup, type Setup } from './setup.js'
 
 const MAX_OPENED = 100
 const MAX_TITLE = 80
@@ -107,13 +108,18 @@ export function groupProjects(opened: readonly string[], watched: readonly Watch
 export class OpenedProjects {
   paths: string[] = []
   current: string | null = null
+  /** Only for folders in the list. */
+  private setups = new Map<string, Setup>()
 
   constructor(private readonly file: string) {
     try {
-      const saved = JSON.parse(readFileSync(file, 'utf-8')) as { projects?: unknown; current?: unknown }
+      const saved = JSON.parse(readFileSync(file, 'utf-8')) as { projects?: unknown; current?: unknown; setups?: unknown }
       const isPath = (one: unknown): one is string => typeof one === 'string' && isAbsolute(one)
       if (Array.isArray(saved.projects)) this.paths = [...new Set(saved.projects.filter(isPath))].slice(0, MAX_OPENED)
       if (isPath(saved.current) && this.paths.includes(saved.current)) this.current = saved.current
+      if (typeof saved.setups === 'object' && saved.setups !== null) {
+        for (const [path, setup] of Object.entries(saved.setups)) if (this.paths.includes(path)) this.setups.set(path, readSetup(setup))
+      }
     } catch {}
   }
 
@@ -129,8 +135,19 @@ export class OpenedProjects {
     return this.save()
   }
 
+  setup(path: string): Setup {
+    return this.setups.get(path) ?? nothing()
+  }
+
+  configure(path: string, setup: Setup): boolean {
+    if (this.paths.includes(path)) this.setups.set(path, setup)
+    return this.save()
+  }
+
+  /** Its setup goes with it: what was allowed once should not come back unasked. */
   forget(path: string): boolean {
     this.paths = this.paths.filter(one => one !== path)
+    this.setups.delete(path)
     if (this.current === path) this.current = null
     return this.save()
   }
@@ -139,7 +156,7 @@ export class OpenedProjects {
     try {
       mkdirSync(dirname(this.file), { recursive: true })
       // Whole or not at all: a half-written file would lose the list.
-      writeFileSync(`${this.file}.new`, `${JSON.stringify({ projects: this.paths, current: this.current })}\n`, { mode: 0o600 })
+      writeFileSync(`${this.file}.new`, `${JSON.stringify({ projects: this.paths, current: this.current, setups: Object.fromEntries([...this.setups].filter(([path]) => this.paths.includes(path))) })}\n`, { mode: 0o600 })
       renameSync(`${this.file}.new`, this.file)
       return true
     } catch {

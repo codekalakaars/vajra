@@ -18,10 +18,10 @@ export interface Programs {
   flags?: readonly string[]
 }
 
-/** The only command lines the app starts in a terminal. Nothing here grants a right. */
-export function launchArgs(agent: Agent, programs?: Pick<Programs, 'flags'>): string[] {
+/** The only command lines the app starts in a terminal. `rights` are the flags of setup.ts: what the person chose for this project. */
+export function launchArgs(agent: Agent, programs?: Pick<Programs, 'flags'>, rights: readonly string[] = []): string[] {
   if (!isAgent(agent)) throw new Error('unknown kind of session')
-  return ['--stop-with-parent', ...(programs?.flags ?? []), ...(agent === 'shell' ? [] : [agent])]
+  return ['--stop-with-parent', ...(programs?.flags ?? []), ...rights, ...(agent === 'shell' ? [] : [agent])]
 }
 
 function real(path: string): string {
@@ -194,7 +194,7 @@ export function codeFolders(vajra: string): string[] {
 }
 
 /** The folder a session works in, resolved, or an error in words for the person. */
-export function checkProject(folder: string, programs: Programs, appRoot?: string): string {
+export function checkProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string): string {
   if (!isAbsolute(folder)) throw new Error('The folder must be a full path.')
   let project: string
   try {
@@ -209,6 +209,9 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
   for (const code of codeFolders(programs.vajra)) {
     if (isInside(code, project) || isInside(project, code)) throw new Error(`That folder overlaps the Vajra this app runs (${code}), so an agent there could change it. Pick another folder, or use a Vajra installed elsewhere.`)
   }
+  if (dataDir !== undefined && (isInside(dataDir, project) || isInside(project, dataDir))) {
+    throw new Error(`That folder holds what this app remembers of your projects (${dataDir}), so an agent there could give itself more. Pick another folder.`)
+  }
   // An agent that could write here could change what the app itself runs.
   if (appRoot !== undefined && (isInside(appRoot, project) || isInside(project, appRoot))) {
     throw new Error(`That folder overlaps this app (${appRoot}), so an agent there could change it. Pick another folder, or start that session from a terminal.`)
@@ -220,8 +223,8 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
  * A folder chosen earlier, checked again. It was saved with every link resolved, so one that now leads
  * elsewhere was changed since, maybe by an agent working in a folder above it.
  */
-export function checkSavedProject(folder: string, programs: Programs, appRoot?: string): string {
-  const project = checkProject(folder, programs, appRoot)
+export function checkSavedProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string): string {
+  const project = checkProject(folder, programs, appRoot, dataDir)
   if (project !== folder) throw new Error(`${folder} is now a link to ${project}. If you want to work there, use "Open project" and pick it.`)
   return project
 }

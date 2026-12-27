@@ -95,3 +95,12 @@ code { font-family: ui-monospace, monospace; }
 .update.failed { color: #fc8181; }
 .update button { margin-left: 4px; padding: 0 4px; text-decoration: underline; text-underline-offset: 3px; }
 pre.output { margin: 6px 0 0; padding: 8px; max-height: 180px; overflow: auto; background: #0c0d0f; border: 1px solid #2e3238; border-radius: 6px; font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#home section { margin-top: 36px; }
+#home section .plain { font-size: 13px; }
+#home .heading h2 { margin: 0 auto 0 0; }
+#home input[type="text"] { width: 160px; flex: none; font: inherit; color: inherit; background: #1b1d20; border: 1px solid #444a52; border-radius: 6px; padding: 4px 8px; }
+#home .fixed { width: 140px; flex: none; color: #a0a4ab; }
+#home select { width: 160px; }
+#home .standing { min-height: 0; margin: 0 0 20px; padding: 10px 14px; border: 1px solid #23262b; border-radius: 8px; }
+#home .commit { display: block; margin: -22px 0 32px; font-size: 13px; }
+#more-files, #deeper { display: block; margin: 8px 0 0 -9px; }

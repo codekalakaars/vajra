@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url'
 
 const electron = createRequire(import.meta.url)('electron')
 const main = fileURLToPath(new URL('main.mjs', import.meta.url))
+const day = fileURLToPath(new URL('project.mjs', import.meta.url))
 const roots = []
 
-function start(extra, stdio) {
+function start(extra, stdio, script = main) {
   const root = mkdtempSync(join(tmpdir(), 'vd-'))
   roots.push(root)
   // With a display to reach, the run would open windows on it and write over the person's clipboard.
@@ -19,11 +20,11 @@ function start(extra, stdio) {
   delete env.WAYLAND_DISPLAY
   // A terminal opened by an Electron app sets this, which would run Electron as Node instead.
   delete env.ELECTRON_RUN_AS_NODE
-  return spawn(electron, ['--ozone-platform=headless', main], { env, stdio })
+  return spawn(electron, ['--ozone-platform=headless', script], { env, stdio })
 }
 
-async function checks() {
-  const app = start({}, ['ignore', 'inherit', 'inherit'])
+async function checks(script) {
+  const app = start({}, ['ignore', 'inherit', 'inherit'], script)
   return new Promise(done => app.on('exit', code => done(code === 0)))
 }
 
@@ -63,7 +64,8 @@ async function killed() {
 
 let passed = false
 try {
-  passed = [await checks(), await killed()].every(Boolean)
+  // One of them alone: VAJRA_SMOKE_ONLY=project.
+  passed = process.env.VAJRA_SMOKE_ONLY === 'project' ? await checks(day) : [await checks(main), await checks(day), await killed()].every(Boolean)
 } finally {
   // What is left of a killed app may still be writing.
   await new Promise(done => setTimeout(done, 1000))
