@@ -947,7 +947,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           }
           if (req.method === 'POST' && url.pathname === '/api/helpers') {
             const body = await readJson(req, MAX_HELPERS_BODY)
-            if (!isHelperMain(body.main)) throw new UiError(400, '"main" must be claude or opencode')
+            if (!isHelperMain(body.main)) throw new UiError(400, '"main" must be claude, opencode or codex')
             if (body.value === undefined) throw new UiError(400, '"value" must be the choices, or null to clear them')
             const confirm = saveHelpers({ main: body.main, project: projectOf(body.session), value: body.value, confirm: body.confirm })
             return send(res, 200, confirm === null ? { ok: true } : { ok: false, confirm: safe(confirm) })

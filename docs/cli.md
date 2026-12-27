@@ -754,10 +754,10 @@ neither, the paste says which to install.
 ## Handing a task to a helper
 
 **Experimental.** Helpers are normally chosen in the
-[dashboard](dashboard.md#helpers). `vajra --delegate <file> claude` and
-`vajra --delegate <file> opencode` set the ceiling for one session instead:
-Claude can have OpenCode, Codex or another Claude as helpers, and OpenCode can
-have Codex and Claude. Passing `--delegate <file>` replaces the dashboard's saved
+[dashboard](dashboard.md#helpers). `vajra --delegate <file> claude`, and the same
+with `opencode` or `codex`, sets the ceiling for one session instead. Each of the
+three can have all three as helpers, its own kind among them.
+Passing `--delegate <file>` replaces the dashboard's saved
 choice whole for that session. The option goes before the agent's name. The
 ceiling file lists the helpers and models that can run without your approval.
 Codex runs with its own sandbox off, because it cannot start inside Vajra, and
@@ -792,14 +792,14 @@ Replace `your-codex-model` with a model available to your Codex installation.
   days. A task counts from before it starts, with all the minutes it asked for,
   also when it fails or ends early.
 - `maxAtOnce` is how many helpers may run at the same time, from 1 to 4; without it,
-  one. Codex helpers always run one at a time, because OpenAI asks that jobs running
-  together do not share a login. Helpers running together each have their own copy
+  one. Helpers running together each have their own copy
   and do not see each other's changes, so two patches that change the same lines may
   not both apply. Only one request at a time can wait for your answer.
 - The main agent starts a helper with `vajra-delegate start`, then runs
   `vajra-delegate watch <id>` in the background. That command ends when the helper
   does, so Claude Code and OpenCode tell the agent by themselves and it can do other
   work, or nothing, until then.
+  Codex does not, so it is told to wait for the command before it ends its turn.
 - The session's page in the dashboard shows what each helper is doing, and stops one.
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
@@ -829,6 +829,13 @@ Replace `your-codex-model` with a model available to your Codex installation.
   such as one in `config.toml`. Give helpers only work you trust them with.
 - The `.env` file of the Codex home is not given to a helper. Vajra does not support
   Bedrock logins for one.
+- **A helper of the main agent's own kind gets none of that agent's folders**, because
+  the main agent can write them and could change what the helper does after you allowed
+  its task. A Codex helper of Codex gets the login copy, and no settings, rules, skills or
+  plugins. An OpenCode helper of OpenCode gets your OpenCode settings, which a session can
+  only read, and the API key of the one provider its model is from. Vajra asks
+  `opencode auth export` for it, in a sandbox. A sign-in that is not an API key is not
+  passed on. Its plugins, cache, conversations and other sign-ins are not there.
 - A Claude helper gets an empty, temporary Claude folder. Your saved login, settings,
   `CLAUDE.md`, skills, hooks, plugins and saved conversations are not there, because
   the main Claude can write that folder and could use it to change what a helper does.

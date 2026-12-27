@@ -209,17 +209,6 @@ test('as many helpers as allowed run together, and each place is free again only
   assert.deepEqual(await d.wait(all[2].id, 5), { state: 'running' }, 'the others go on')
 })
 
-test('an agent that must run alone does, beside others', async () => {
-  const d = desk({ ceiling: several(), alone: agent => agent === 'codex' })
-  const codex = { ...inside, agent: 'codex', model: 'c' }
-  const first = await d.submit(codex)
-  assert.equal(first.state, 'running')
-  assert.match((await d.submit(codex)).refused, /only one codex/)
-  assert.equal((await d.submit(inside)).state, 'running')
-  d.started[0].finish(ok); await d.wait(first.id, 1000)
-  assert.equal((await d.submit(codex)).state, 'running')
-})
-
 test('one question at a time, others run beside it, and what they used up is not allowed again by its answer', async () => {
   const d = desk({ ceiling: several({ maxRuns: 2 }) })
   const asked = await d.submit(outside)

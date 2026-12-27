@@ -329,6 +329,7 @@ export const helpersScript = `
       box.appendChild(askLine);
     }
     if (agent === 'claude' && option.installed) box.appendChild(el('div', 'muted', 'Needs a token or key of its own: set CLAUDE_CODE_OAUTH_TOKEN (claude setup-token makes one) or ANTHROPIC_API_KEY where you start Vajra. Vajra does not read your saved Claude login.'));
+    if (agent === helpersMain && agent !== 'claude' && option.installed) box.appendChild(el('div', 'muted', agent === 'codex' ? 'A Codex helper of Codex gets your login, but none of your Codex settings, rules or skills, because the main Codex could change them.' : 'An OpenCode helper of OpenCode gets the API key of the model it uses and your settings, but no other sign-in, plugin or conversation.'));
     if (known && known.state === 'failed') box.appendChild(el('div', 'muted', known.why));
     var line = el('div', 'allow-line');
     var typed = el('input');
@@ -407,7 +408,6 @@ export const helpersScript = `
       typeRow(files, 'Never show (one a line)', 'hide', 'textarea');
       var limits = helperRow(allowed, 'helper-part', 'Limits', limitsState);
       typeRow(limits, 'helpers at once (1 to 4)', 'maxAtOnce', 'input', 'number');
-      limits.appendChild(el('div', 'muted', 'Codex helpers always run one at a time: OpenAI asks that jobs running together do not share a login.'));
       typeRow(limits, 'minutes at most for each task', 'maxMinutes', 'input', 'number');
       typeRow(limits, 'tasks at most in one session', 'maxRuns', 'input', 'number');
       typeRow(limits, 'tasks at most a day (empty: no limit)', 'maxRunsPerDay', 'input', 'number');

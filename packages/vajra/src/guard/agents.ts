@@ -20,19 +20,25 @@ export interface AgentProfile {
   // Service directories covered by empty, writable mounts in the session view.
   privateServiceDirs?: (env: AgentEnv) => readonly string[]
   helperLoginHosts?: readonly string[]
-  helperSettings?: (env: AgentEnv) => HelperSettings
+  // `apart` is for a helper of the main agent's own kind: that agent can write these folders, so the helper gets nothing of them but a login that was checked. Undefined when a helper simply uses the folders as they are.
+  helperSettings?: (env: AgentEnv, apart?: boolean) => HelperSettings | undefined
 }
 
 export interface HelperSettings {
   home: string
-  // The agent's own variable for that folder. A helper always gets it, with the folder's real path.
-  homeVariable: string
+  // More folders the agent writes, empty and temporary like the first.
+  extraHomes?: readonly string[]
+  // The agent's own variable for that folder, if it has one. A helper always gets it, with the folder's real path.
+  homeVariable?: string
+  // Set when the folders the agent only reads stay: the main agent cannot write them either.
+  keepsReads?: true
   // Variables the agent takes a login from before it looks in the file, which is then not needed.
   loginEnv?: readonly string[]
   // Variables a helper does not get.
   withoutEnv?: readonly string[]
   // Not one of `files`: whoever starts the helper reads it once and passes on a copy without what renews it (delegate/login.ts). Without one, a helper runs only with a login from `loginEnv`.
   login?: string
+  loginFormat?: LoginFormat
   files: readonly string[]
   existingFile?: (name: string) => boolean
   directories: readonly string[]
@@ -51,16 +57,11 @@ export interface ConcealedFiles {
 }
 
 export type AgentName = 'claude' | 'opencode' | 'codex'
+export type LoginFormat = 'codex' | 'opencode'
 
 // Whether a helper is given anything of the user's own folder for that agent.
 export function sharesSettings(settings: HelperSettings): boolean {
   return settings.login !== undefined || settings.files.length > 0 || settings.directories.length > 0 || settings.existingFile !== undefined
-}
-
-// Whether a helper of this kind gets nothing of the user's own folder, so that it can also help an agent of the same kind.
-export function helpsItsOwnKind(name: AgentName): boolean {
-  const settings = AGENTS.find(agent => agent.name === name)?.helperSettings?.({ home: '/', env: {} })
-  return settings !== undefined && !sharesSettings(settings)
 }
 
 export interface AgentEnv {
@@ -169,6 +170,17 @@ export const AGENTS: readonly AgentProfile[] = [
       opencodeStateDir(e),
       join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
+    // Its database holds the sign-ins and the conversations, and its cache the plugins it runs. The settings are read-only for the main agent too.
+    helperSettings: (e, apart = false) => (!apart ? undefined : {
+      home: join(xdg(e, 'XDG_DATA_HOME', '.local/share'), 'opencode'),
+      extraHomes: [opencodeStateDir(e), join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode')],
+      keepsReads: true,
+      login: 'auth.json',
+      loginFormat: 'opencode',
+      files: [],
+      directories: [],
+      serviceDirs: [],
+    }),
     read: e => [opencodeConfigDir(e)],
     readDirs: e => [opencodeConfigDir(e)],
     env: ['OPENCODE_*', 'XDG_*'],
@@ -195,14 +207,16 @@ export const AGENTS: readonly AgentProfile[] = [
     write: e => [codexHome(e)],
     privateServiceDirs: e => CODEX_SERVICE_DIRS.map(name => join(codexHome(e), name)),
     helperLoginHosts: ['auth.openai.com:443'],
-    helperSettings: e => ({
+    helperSettings: (e, apart = false) => ({
       home: codexHome(e),
       homeVariable: 'CODEX_HOME',
       login: 'auth.json',
+      loginFormat: 'codex',
       // Without .env, which is there to hold keys.
-      files: ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
-      existingFile: name => name.endsWith('.config.toml'),
-      directories: ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
+      files: apart ? [] : ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
+      ...(apart ? {} : { existingFile: (name: string) => name.endsWith('.config.toml') }),
+      // The program itself can be in there, and no session can change that part (programPins).
+      directories: apart ? ['packages'] : ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
       serviceDirs: CODEX_SERVICE_DIRS,
     }),
     read: () => [],

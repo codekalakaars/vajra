@@ -39,6 +39,10 @@ later. See [cli.md](cli.md).
   warning.
 - OpenCode cannot edit its own settings or add plugins; Claude cannot rewrite its
   install.
+- An agent installed inside a folder it writes, as Codex's own installer does with
+  `~/.codex/packages`, cannot change that part of it, so it cannot update itself in a
+  session: update it outside. If a link in a writable folder leads to the program, the
+  session does not start.
 - Codex's own command sandbox cannot start inside Vajra (seen with Codex
   0.180.0): it needs namespaces, which Vajra refuses, so the commands Codex runs
   fail. Turn it off with `vajra codex --sandbox danger-full-access`. Despite the
@@ -47,9 +51,9 @@ later. See [cli.md](cli.md).
   it out of the resume command it prints, so type it again when you resume.
 - Codex as a [helper](cli.md#handing-a-task-to-a-helper) is different: its own
   sandbox is already off, and its Codex home is a temporary folder with your login
-  and settings read-only.
-- Claude as a helper gets a temporary Claude folder with only your login in it, so
-  it can run beside your own Claude session.
+  and settings read-only. For Codex itself it has the login only.
+- Claude as a helper gets an empty Claude folder, so it can run beside your own
+  Claude session. It needs a token or key you set yourself.
 - Codex's `app-server-control` and `app-server-daemon` directories are mounted
   empty in each session, so host service files stay outside and session files
   written there are temporary. Ordinary login, settings, history and session

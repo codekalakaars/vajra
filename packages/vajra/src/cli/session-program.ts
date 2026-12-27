@@ -93,6 +93,7 @@ export interface CliSessionOptions {
   stopWithParent?: boolean
   configGrants?: boolean
   lockAgentSettings?: boolean
+  agentApart?: boolean
   agentLoginFd?: string
   keepOut?: string[]
   keepUnchanged?: string[]
@@ -188,6 +189,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
     .option('--delegate <file>', 'Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project')
     .addOption(new Option('--no-config-grants', 'Leave out the folders granted in the user configuration (Vajra starts a helper this way)').hideHelp())
+    .addOption(new Option('--agent-apart', 'Give the locked agent nothing of its own folders (Vajra starts a helper this way)').hideHelp())
     .addOption(new Option('--lock-agent-settings', 'Lock the agent settings (Vajra starts a helper this way)').hideHelp())
     .addOption(new Option('--agent-login-fd <number>', 'Read the login for the locked agent from this open file (Vajra starts a helper this way)').hideHelp().argParser(readInheritedText))
     .addOption(new Option('--keep-unchanged <path>', 'Refuse to start if the session could change this file or folder; repeatable (Vajra starts a helper this way)').hideHelp().argParser((value: string, before: string[] | undefined) => [...(before ?? []), value]))
@@ -263,6 +265,7 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.configGrants === false ? { noConfigGrants: true } : {}),
     ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
+    ...(options.agentApart === true ? { agentApart: true } : {}),
     ...(options.agentLoginFd !== undefined ? { agentLogin: options.agentLoginFd } : {}),
     ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
     ...(options.keepUnchanged !== undefined ? { keepUnchanged: options.keepUnchanged } : {}),

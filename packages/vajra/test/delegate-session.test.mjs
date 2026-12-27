@@ -89,17 +89,14 @@ test('the end of the session ends its helper', options, async t => {
   assert.equal(tick(), first)
 })
 
-test('without --delegate there is no command and no socket, and with it only claude may start', options, async t => {
+test('without --delegate there is no command and no socket, and with it only an agent started directly may start', options, async t => {
   const f = fixture(t, `command -v vajra-delegate; echo "command $?"; ls /tmp/vajra-delegate; echo "socket $?"`, 'echo ran')
   const plain = await f.run(['--headless', 'claude'])
   assert.match(plain.out, /^command [1-9]/m)
   assert.match(plain.out, /^socket [1-9]/m)
-  for (const args of [['opencode'], ['run', '--', 'true']]) {
-    const file = ['--headless', '--delegate', join(f.root, 'ceiling.json')]
-    const other = await f.run(args[0] === 'run' ? ['run', ...file, '--', 'true'] : [...file, ...args])
-    assert.equal(other.code, 125, other.out + other.err)
-    assert.doesNotMatch(other.out, /ran/)
-  }
+  const other = await f.run(['run', '--headless', '--delegate', join(f.root, 'ceiling.json'), '--', 'sh', '-c', 'echo ran'])
+  assert.equal(other.code, 125, other.out + other.err)
+  assert.doesNotMatch(other.out, /ran/)
 })
 
 test('a ceiling the agent could change, or that is not a plain file, is refused', async t => {

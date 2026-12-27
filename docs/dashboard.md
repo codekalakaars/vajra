@@ -393,8 +393,8 @@ An ended session has no Settings to change; what it had is in
 
 ## Helpers
 
-The **Helpers** button in the header opens a window for `vajra claude` and
-`vajra opencode`. The switch at the top chooses which one you are setting.
+The **Helpers** button in the header opens a window for `vajra claude`,
+`vajra opencode` and `vajra codex`. The switch at the top chooses which one you are setting.
 The window sets whether the agent may hand tasks to helpers, which helper agents
 and exact models, which files, extra hosts, and limits: minutes for each task,
 tasks in a session, tasks a day and minutes a day. Each part is one row saying how
@@ -403,13 +403,13 @@ yellow means something needs you, such as helpers being on with no model chosen,
 today's limit being used up, or changes not saved yet.
 
 - **Where it applies:** **Every project** saves the choice in `config.json` under
-  `agents.claude.helpers` or `agents.opencode.helpers`; **Only <project>** saves
+  `agents.claude.helpers`, or the same under `opencode` or `codex`; **Only <project>** saves
   it for the project of the selected session in `vajra.db`. A project's own
   choice replaces the general one whole, and **Use the general choice again**
   clears it.
-- **Agents and models:** Claude can have OpenCode, Codex and another Claude
-  as helpers; OpenCode can have Codex and Claude. OpenCode cannot help itself,
-  because both would use the same login and settings folder.
+- **Agents and models:** each of the three can have Claude, OpenCode and Codex as
+  helpers. One of the main agent's own kind gets none of the folders that agent can
+  write ([details](cli.md#handing-a-task-to-a-helper)).
   **Show all models** asks the agent's own command (`opencode models` or
   `codex debug models`) in a confined session on an empty folder. Claude has no
   such command, so names Vajra knows are offered. A name can
@@ -428,8 +428,7 @@ today's limit being used up, or changes not saved yet.
   itself could report them. Anything beyond the limits waits for your answer in
   the dashboard, as with `--delegate`.
 - **Helpers at once:** from 1 to 4. A first choice starts at 3; one saved before this
-  limit existed keeps running one at a time until you raise it. Codex helpers always
-  run one at a time.
+  limit existed keeps running one at a time until you raise it.
 - **Network:** extra hosts besides the helper's own model service.
 
 Saving a choice that allows more asks you to confirm a sentence naming what it
@@ -437,7 +436,7 @@ adds and where it applies. Allowing less needs no confirmation. The saved choice
 applies to sessions started later, and to a running one at its next restart; if
 it changed, that restart stops a running helper and takes earlier replies away
 from the main agent. The patches stay for you. It applies only to
-`vajra claude` and `vajra opencode` typed at a terminal: not `--headless`, a
+`vajra claude`, `vajra opencode` and `vajra codex` typed at a terminal: not `--headless`, a
 script without a terminal, `vajra run`, a shell, a session started with
 `--policy`, or a helper itself. `--delegate <file>` replaces it whole for one
 session.
@@ -593,8 +592,8 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/sessions/<id>/control/settings` | Every setting: value, deciding layer, each layer's value, what the running shell has, what clearing falls back to. Labels, sentences and choices come from this build's registry, never from the session. |
 | `POST /api/sessions/<id>/control/settings` | Body `{"name": "<setting>", "value": <value>\|null, "confirm": "<sentence>"}`; sets (or, with `null`, clears) this session's own value. An unknown name, a value outside the registry's list, or a loosening value without its exact sentence is 400 and changes nothing. Answers with the new rows. |
 | `POST /api/sessions/<id>/defaults` | Body `{"scope": "project"\|"global", "name": …, "value": …\|null, "confirm": …}`; stores a default for new sessions, for the project the named session ran in or for every project, with the same checks; Git commit mode is refused. Handled by the dashboard itself, not forwarded; works for any listed session. |
-| `GET /api/helpers` | The Helpers window's answer: for `claude` and `opencode`, the helper agents and whether they are installed, the every-project and project choices, and today's runs and minutes by model. An optional `session` query names the project from that listed session. |
-| `POST /api/helpers` | Body `{"main": "claude"\|"opencode", "value": <choices>\|null, "session": "<id>", "confirm": "<sentence>"}`; saves the every-project choice in `config.json`, or with `session` the project's own choice in `vajra.db` (`null` clears it). A change that allows more answers `{"ok": false, "confirm": "<sentence>"}` until sent back as `confirm`; otherwise `{"ok": true}`. |
+| `GET /api/helpers` | The Helpers window's answer: for `claude`, `opencode` and `codex`, the helper agents and whether they are installed, the every-project and project choices, and today's runs and minutes by model. An optional `session` query names the project from that listed session. |
+| `POST /api/helpers` | Body `{"main": "claude"\|"opencode"\|"codex", "value": <choices>\|null, "session": "<id>", "confirm": "<sentence>"}`; saves the every-project choice in `config.json`, or with `session` the project's own choice in `vajra.db` (`null` clears it). A change that allows more answers `{"ok": false, "confirm": "<sentence>"}` until sent back as `confirm`; otherwise `{"ok": true}`. |
 | `GET /api/helpers/models?agent=<agent>` | The model names the agent's own command printed, asked in a confined session on an empty folder, or for `claude` the names Vajra knows. |
 | `POST /api/sessions/<id>/control/helper-stop` | Body `{"id": "<helper>"}`; stops that helper only. 409 when it is not running. |
 | `POST /api/sessions/<id>/control/helpers-off` | Turns helpers off for the rest of that session: stops a running helper and refuses new ones until it ends, restarts included. 409 when helpers are not on. |

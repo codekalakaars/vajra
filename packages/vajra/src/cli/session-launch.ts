@@ -15,8 +15,8 @@ import { floorLimits, limitsSettingsJson, processLimitRank, type LimitSource, ty
 import { detectEcosystemPresets, detectProject, type InitProposal } from './init-proposal.js'
 import { timingMeasure } from '../timing.js'
 import { defaultNetwork, effectiveUserNetwork } from '../guard/default-network.js'
-import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes, type HelperSettings } from '../guard/agents.js'
-import { helperLogin } from '../delegate/login.js'
+import { AGENTS, agentScopeLine, resolveAgents, relativeOverrideNotes, type HelperSettings, executablesOnPath, type AgentProfile } from '../guard/agents.js'
+import { helperLogin, loginFileText } from '../delegate/login.js'
 import { OPENCODE_SERVER_REFUSAL, opencodeStandaloneArgs } from '../guard/opencode-args.js'
 import { buildConfinedEnv } from '../guard/env-policy.js'
 import { createAgentState } from '../session/agent-state.js'
@@ -122,6 +122,8 @@ export interface SessionLaunchOptions {
   keepOut?: readonly string[]
   keepUnchanged?: readonly string[]
   lockAgentSettings?: boolean
+  // With it: a helper of the main agent's own kind, which gets nothing of that agent's folders.
+  agentApart?: boolean
   // The login a helper gets, already read by whoever starts it. The session never reads the user's own file.
   agentLogin?: string
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
@@ -557,6 +559,21 @@ export function refuseReach(
   }
 }
 
+// An agent can be installed inside a folder it writes: Codex's own installer uses ~/.codex/packages. Its program runs outside the sandbox the next time the developer starts it, so the part of the folder that holds it, or a link on the way to it, is read-only in every session.
+export function programPins(profiles: readonly AgentProfile[], pathValue: string, writable: readonly string[]): string[] {
+  const pins = new Set<string>()
+  for (const candidate of profiles.flatMap(profile => profile.commands.flatMap(name => executablesOnPath(name, pathValue)))) {
+    for (const place of placesAlong(candidate)) {
+      const folder = writable.find(root => place.startsWith(`${root}/`))
+      if (folder === undefined) continue
+      const top = join(folder, place.slice(folder.length + 1).split('/')[0] as string)
+      if (lstatSync(top).isSymbolicLink()) throw new Error(`vajra: ${candidate} is reached through the link ${top}, which this session could change; refusing to start. Put a real folder there, or install the agent somewhere else`)
+      pins.add(top)
+    }
+  }
+  return [...pins].sort()
+}
+
 // Every place the kernel passes on its way along a path, the end last, also when that is not there yet. Whoever can change one of them, link or folder, decides where the path leads next time.
 export function placesAlong(path: string): string[] {
   const places: string[] = []
@@ -663,6 +680,13 @@ interface HelperSettingsMount {
   entries: { fd: number; path: string }[]
 }
 
+function emptyHome(host: string, temp: string, name: string): HelperSettingsMount {
+  const source = join(temp, `agent-home-${name}`)
+  mkdirSync(source, { mode: 0o700 })
+  chmodSync(source, 0o700)
+  return { host, source, entries: [] }
+}
+
 function prepareHelperSettings(spec: HelperSettings, temp: string, index: number, fds: number[], agentLogin: string | undefined): HelperSettingsMount {
   const host = realPathAnywhere(spec.home)
   const source = join(temp, `agent-home-${index}`)
@@ -674,7 +698,7 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
   if (agentLogin !== undefined && spec.login !== undefined) {
     // Beside the helper's home, where nothing in the session can reach it but through this mount.
     const copy = join(temp, `agent-login-${index}`)
-    writeFileSync(copy, JSON.stringify(helperLogin(agentLogin)), { flag: 'wx', mode: 0o600 })
+    writeFileSync(copy, loginFileText(helperLogin(agentLogin, spec.loginFormat)), { flag: 'wx', mode: 0o600 })
     const fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW)
     fds.push(fd)
     writeFileSync(join(source, spec.login), '', { flag: 'wx', mode: 0o600 })
@@ -768,7 +792,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const vajraOverrides: Record<string, string> = { HOME: home, VAJRA: '1', VAJRA_NOTICE_FILE: `${SHIM_DIR}/notice.md`, PATH: `${SHIM_DIR}:${process.env.PATH ?? ''}`, ...(enforcement.degraded ? { [ALLOW_DEGRADED]: '1' } : {}), ...(process.env[ALLOW_ROOT] === '1' ? { [ALLOW_ROOT]: '1' } : {}), ...(linkedWorktree ? { GIT_OPTIONAL_LOCKS: '0' } : {}), ...(process.env.VAJRA_TIMING === '1' ? { VAJRA_TIMING: '1' } : {}) }
   for (const profile of resolution.chosen) Object.assign(vajraOverrides, profile.setEnv ?? {})
   for (const profile of options.lockAgentSettings === true ? resolution.chosen : []) {
-    for (const name of profile.helperSettings?.({ home, env: developerEnv }).withoutEnv ?? []) delete developerEnv[name]
+    for (const name of profile.helperSettings?.({ home, env: developerEnv }, options.agentApart)?.withoutEnv ?? []) delete developerEnv[name]
   }
   const rawShellEnv = { ...developerEnv, ...vajraOverrides }
   const direct = resolution.direct
@@ -783,7 +807,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     standaloneAdded = adjusted.length !== options.command.length - 1
     launchCommand = [options.command[0] as string, ...adjusted]
   }
-  const isolatedProfiles = options.lockAgentSettings === true ? chosen.filter(profile => profile.helperSettings !== undefined) : []
+  const isolatedProfiles = options.lockAgentSettings === true ? chosen.filter(profile => profile.helperSettings?.({ home, env: rawShellEnv }, options.agentApart) !== undefined) : []
   const madeState = createAgentState(direct && chosen.length === 1 && isolatedProfiles.length === 0 ? chosen : [], rawShellEnv)
   const envAgentProfiles = chosen
   const confinedEnv = buildConfinedEnv({
@@ -826,12 +850,13 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
 
   const cacheDir = projectCacheDir(projectRoot, home)
   for (const profile of isolatedProfiles) {
-    const spec = profile.helperSettings?.({ home, env: rawShellEnv })
+    const spec = profile.helperSettings?.({ home, env: rawShellEnv }, options.agentApart)
     if (spec === undefined) continue
-    const agentHome = realPathAnywhere(spec.home)
     const cache = realPathAnywhere(cacheDir)
-    if (agentHome === '/' || agentHome === cache || isUnder(agentHome, cache)) {
-      throw new Error(`vajra: the project cache is inside the original agent home ${agentHome}; refusing to start`)
+    for (const agentHome of [spec.home, ...spec.extraHomes ?? []].map(realPathAnywhere)) {
+      if (agentHome === '/' || agentHome === cache || isUnder(agentHome, cache)) {
+        throw new Error(`vajra: the project cache is inside the original agent home ${agentHome}; refusing to start`)
+      }
     }
   }
   ensureProjectCache(cacheDir)
@@ -890,7 +915,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const linkedWritePaths = linkedCommit && linkedWorktree ? linkedWorktree.writableGrants : []
   // Folders holding a socket the shell may ask something of Vajra through.
   const askDirs = [...(broker === null ? [] : [CLIP_DIR]), ...(options.delegateDir === undefined ? [] : [DELEGATE_DIR])]
-  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths, options.lockAgentSettings === true)
+  const grantPolicy = buildShellGuardPolicy(projectRoot, cacheDir, tmpDir, rawShellEnv, [SHIM_DIR, ...askDirs], runtimePackages, direct ? launchCommand ?? null : null, options.agent, linkedReadPaths, { read: [...resolution.grantRead, ...askDirs], write: resolution.grantWrite }, linkedWritePaths, options.lockAgentSettings === true, options.agentApart === true)
   const grants = existingShellGrantPaths(grantPolicy, home, tmpDir)
   const privateServiceMounts = preparePrivateServiceDirs(grantPolicy.privateServiceDirs, projectRoot, grants.readWrite)
   const settingsFds: number[] = []
@@ -901,14 +926,17 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   const overlaps = (first: string, second: string): boolean => first === second || isUnder(first, second) || isUnder(second, first)
   try {
     for (const [index, spec] of (grantPolicy.helperSettings ?? []).entries()) {
-      const helperHome = realPathAnywhere(spec.home)
-      if (helperHome === '/' || overlaps(projectRoot, helperHome) || helperHome === home || isUnder(helperHome, home) || overlaps(helperHome, tmpSource)) {
-        throw new Error(`vajra: cannot mount a temporary agent home at ${helperHome}; refusing to start`)
+      const homes = [spec.home, ...spec.extraHomes ?? []].map(realPathAnywhere)
+      for (const [at, helperHome] of homes.entries()) {
+        if (helperHome === '/' || overlaps(projectRoot, helperHome) || helperHome === home || isUnder(helperHome, home) || overlaps(helperHome, tmpSource) || homes.some((other, position) => position !== at && overlaps(other, helperHome))) {
+          throw new Error(`vajra: cannot mount a temporary agent home at ${helperHome}; refusing to start`)
+        }
       }
-      const mount = prepareHelperSettings(spec, tmpSource, index, settingsFds, options.agentLogin)
-      helperHomes.push(mount)
-      grantPolicy.readWrite = [...grantPolicy.readWrite.filter(path => !overlaps(path, mount.host)), mount.host]
-      grantPolicy.readExecute = [...grantPolicy.readExecute.filter(path => path !== mount.host && !isUnder(mount.host, path)), ...mount.entries.map(entry => entry.path)]
+      for (const mount of [prepareHelperSettings(spec, tmpSource, index, settingsFds, options.agentLogin), ...homes.slice(1).map((host, extra) => emptyHome(host, tmpSource, `${index}-${extra}`))]) {
+        helperHomes.push(mount)
+        grantPolicy.readWrite = [...grantPolicy.readWrite.filter(path => !overlaps(path, mount.host)), mount.host]
+        grantPolicy.readExecute = [...grantPolicy.readExecute.filter(path => path !== mount.host && !isUnder(mount.host, path)), ...mount.entries.map(entry => entry.path)]
+      }
     }
   } catch (error) {
     closeSettingsFds()
@@ -1191,7 +1219,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
       ...(restricted && !learning ? { network: { mode: 'restricted' as const, allow: [...policy.network.effective] } } : {}),
     ...(direct && chosen.length === 1 ? {} : { agents: chosen.map(profile => profile.name) }),
       ...(broker === null ? {} : { clipboard: { node: nodeBinary } }),
-      ...(options.delegateDir === undefined ? {} : { delegate: { node: nodeBinary } }),
+      ...(options.delegateDir === undefined ? {} : { delegate: { node: nodeBinary, ...(direct && chosen.length === 1 ? { main: chosen[0]?.name } : {}) } }),
       // The agent is told what it could run into: every rule the developer wrote, and a built-in one only when its program is installed.
       commands: resolution.commands.filter(rule => rule.source !== 'built-in' || programInstalled(rule.rule.split(' ')[0] as string, process.env.PATH ?? '')),
     }
@@ -1221,10 +1249,19 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     throw error
   }
   const { masks, notes: maskNotes } = commandMounts
+  let programFolders: string[]
+  try {
+    programFolders = programPins(chosen, process.env.PATH ?? '', viewReadWriteGrants)
+  } catch (error) {
+    for (const dir of [shims, tmpSource]) rmSync(dir, { recursive: true, force: true })
+    scrubStore.cleanup()
+    throw error
+  }
   messages.push(...maskNotes.flatMap(note => proseLines(`vajra: warning: ${displaySafe(note)}`, outputWidth).map(line => `${line}\n`)))
 
   const readOnlyMounts = [
     { source: shims, dest: SHIM_DIR },
+    ...programFolders.map(path => ({ source: path, dest: path })),
     ...(broker === null ? [] : [{ source: broker.dir, dest: CLIP_DIR }]),
     ...(options.delegateDir === undefined ? [] : [{ source: options.delegateDir, dest: DELEGATE_DIR }]),
     ...(gitAudit ? [{ source: auditFile, dest: auditFile }] : []),

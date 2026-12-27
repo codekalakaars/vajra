@@ -124,17 +124,16 @@ test('a helper cannot be given what the session itself may not read', options, a
   assert.equal(readFileSync(join(f.project, 'src/listing.txt'), 'utf-8'), 'a.txt\nlisting.txt\n')
 })
 
-test('`vajra opencode` can have helpers too, but never another OpenCode', options, async t => {
+test('`vajra opencode` can have helpers too, another OpenCode among them only when it is chosen', options, async t => {
   const f = fixture(t, '', `vajra-delegate ceiling; printf '%s' '${JSON.stringify(request)}' | vajra-delegate start -; echo "start $?"`, { opencode: saved({ helpers: { codex: ['small'] } }) })
   const { code, out } = await f.atTerminal(['opencode'])
   assert.equal(code, 0, out)
   assert.match(out, /"codex":/)
-  assert.match(out, /opencode cannot be a helper in this session/)
-  assert.match(out, /^start 1$/m)
+  assert.match(out, /waiting for the user to approve it/, 'one that was not chosen has to be asked for')
   f.configure({ opencode: { helpers: saved() } })
-  const refused = await f.atTerminal(['opencode'])
-  assert.equal(refused.code, 125, refused.out)
-  assert.match(refused.out, /opencode cannot help opencode/)
+  const chosen = await f.atTerminal(['opencode'])
+  assert.equal(chosen.code, 0, chosen.out)
+  assert.match(chosen.out, /^start 0$/m)
 })
 
 test('Claude can help Claude, also when helpers are switched on only for a restart', options, async t => {

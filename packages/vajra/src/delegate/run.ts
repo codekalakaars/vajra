@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
-import { constants, openSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, constants, openSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +12,7 @@ import { HELPER_ADAPTERS } from './adapters.js'
 import { existingRealPath } from './broker.js'
 import { DelegateError, type DelegateRequest } from './ceiling.js'
 import { makeCopy } from './copy.js'
-import { LoginError, environmentSecrets, holdsSecret, loginHasRunOut, loginSecrets, readLogin, secretPieces, type HelperLogin } from './login.js'
+import { LoginError, environmentSecrets, fromOpenCodeExport, holdsSecret, loginHasRunOut, loginFileText, loginSecrets, onlyProvider, readLogin, secretPieces, type HelperLogin } from './login.js'
 import type { Helper, Outcome } from './desk.js'
 import { protectedPlaces } from './protected.js'
 import { lineReader } from './progress.js'
@@ -30,12 +30,15 @@ const renewLogin = (agent: AgentName): string => agent === 'claude'
   : `The ${TITLES[agent]} login needs refreshing. Run ${TITLES[agent]} once outside the helper, then try again.`
 const KILL_AFTER_MS = 15_000
 const DRAIN_MS = 10_000
+const EXPORT_MS = 60_000
 
 const NOT_STARTED: Outcome = { kind: 'not-started', message: 'the helper\'s session could not be started; the user can see why in Vajra' }
 const UNSAFE_RESULT: Outcome = { kind: 'result-refused', message: 'what the helper left could not be handed on safely; the user can see why in Vajra' }
 
 export interface RunnerOptions {
   project: string
+  // The agent that asks: a helper of its own kind gets nothing of its folders.
+  main?: AgentName
   // Where each helper gets a folder. Outside the project and every session's view.
   root: string
   // Asked at each start, because a restart may change it.
@@ -110,7 +113,7 @@ export interface AgentHome {
 // Found and opened once, before the main agent runs. That agent may be able to change a link on the way to its own folder, and could otherwise have Vajra read another account's login for it.
 export function openAgentHomes(places: { home: string; env: NodeJS.ProcessEnv }): Map<AgentName, AgentHome> {
   return new Map(AGENTS.flatMap(agent => {
-    const settings = agent.helperSettings?.(places)
+    const settings = agent.helperSettings?.(places, true)
     if (settings === undefined) return []
     const path = existingRealPath(settings.home)
     let fd: number | null = null
@@ -130,18 +133,19 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       terminate?.()
     }
 
-    const settings = AGENTS.find(agent => agent.name === request.agent)?.helperSettings?.(places)
-    const agentHome = homes.get(request.agent)
-    const ownHome = settings === undefined || agentHome === undefined ? {} : { [settings.homeVariable]: agentHome.path }
+    const sameKind = request.agent === options.main
+    const settings = AGENTS.find(agent => agent.name === request.agent)?.helperSettings?.(places, sameKind)
+    const agentHome = settings === undefined ? undefined : homes.get(request.agent)
+    const ownHome = settings?.homeVariable === undefined || agentHome === undefined ? {} : { [settings.homeVariable]: agentHome.path }
 
-    const session = (args: string[], limitMs: number, login: HelperLogin | null, read: { line: (text: string) => boolean }): Promise<Ran & { late: boolean }> => new Promise(resolve => {
+    const session = (args: string[], limitMs: number, login: HelperLogin | null, read: { line: (text: string) => boolean }, extraEnv: NodeJS.ProcessEnv = {}): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...HELPER_ADAPTERS[request.agent]?.env?.(places.env), ...ownHome }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...HELPER_ADAPTERS[request.agent]?.env?.(places.env), ...ownHome, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
       if (login !== null) {
         const pipe = child.stdio[3] as Writable
         // A session that ended before reading it says why itself.
         pipe.on('error', () => {})
-        pipe.end(JSON.stringify(login))
+        pipe.end(loginFileText(login))
       }
       const out: string[] = []
       let size = 0
@@ -180,6 +184,32 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
     })
 
     const hide = typeof options.hide === 'function' ? options.hide() : options.hide
+    // OpenCode's own command prints its sign-ins. It runs in a confined session with the rights the main agent has, because that agent can write what it reads.
+    const exportedLogin = async (): Promise<HelperLogin | null> => {
+      const asked = join(options.root, `${id}-login`)
+      try {
+        mkdirSync(join(asked, 'project'), { recursive: true, mode: 0o700 })
+        const kept = protectedPlaces(join(options.root, 'patches'), places.env)
+        const ran = await session([
+          'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', ...[options.project, ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]),
+          '--project', join(asked, 'project'), '--agent', request.agent, '--', 'opencode', 'auth', 'export',
+        ], EXPORT_MS, null, { line: () => true }, { XDG_STATE_HOME: join(asked, 'state') })
+        if (ran.code === 0 && !ran.cut) return fromOpenCodeExport(ran.stdout)
+      } catch (error) {
+        if (!(error instanceof LoginError)) throw error
+      } finally {
+        removeTree(projectCacheDir(join(asked, 'project'), options.home))
+        removeTree(asked)
+      }
+      // OpenCode 1 has no such command, and keeps the file itself.
+      try {
+        return agentHome?.fd == null ? null : readLogin(`/proc/self/fd/${agentHome.fd}/auth.json`, 'opencode')
+      } catch (error) {
+        if (error instanceof LoginError) return null
+        throw error
+      }
+    }
+
     const run = async (): Promise<Outcome> => {
       const adapter = HELPER_ADAPTERS[request.agent]
       if (adapter === undefined) return { kind: 'not-started', message: `${request.agent} cannot be run as a helper yet` }
@@ -192,7 +222,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       // The agent's own folders are open to it, some for writing, so none may be part of the project or of the main agent's folder.
       const mine = agentHome !== undefined ? [agentHome.path] : [...(profile?.read(places) ?? []), ...(profile?.write(places) ?? [])]
       // A helper that gets nothing from its agent's folder can run beside a main agent using that same folder.
-      const apart = settings !== undefined && !sharesSettings(settings)
+      const apart = settings !== undefined && (sameKind || !sharesSettings(settings))
       const clash = [options.project, ...(apart ? [] : options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
       if (clash !== undefined) {
         options.tell(id, `${clash.path} belongs to ${request.agent} and is inside ${clash.folder === options.project ? 'the project, where a helper must not reach' : `${clash.folder}, which it must not reach`}; move it somewhere else`)
@@ -203,9 +233,15 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       if (settings !== undefined && !settings.loginEnv?.some(name => (places.env[name] ?? '') !== '')) {
         if (settings.login === undefined) return { kind: 'not-started', message: `a ${TITLES[request.agent]} helper needs a token or key of its own, and there is none; the user has to ${CLAUDE_LOGIN}` }
         const folder = agentHome?.fd ?? null
-        try {
+        if (settings.loginFormat === 'opencode') {
+          const provider = request.model.split('/')[0] as string
+          login = onlyProvider(await exportedLogin(), provider)
+          if (stopped) return { kind: 'stopped', message: 'the helper was stopped before it started' }
+          // Without one OpenCode may still have a model that needs none, or a key in the environment.
+          if (login === null) options.tell(id, `no API key for ${provider} was found among your OpenCode sign-ins, so the helper starts without one. A helper of OpenCode for OpenCode can use only API keys, not other kinds of sign-in`)
+        } else try {
           // Through what was opened before the main agent ran, not by a path it may have changed since.
-          login = readLogin(folder !== null ? `/proc/self/fd/${folder}/${settings.login}` : join(settings.home, settings.login))
+          login = readLogin(folder !== null ? `/proc/self/fd/${folder}/${settings.login}` : join(settings.home, settings.login), settings.loginFormat)
         } catch (error) {
           options.tell(id, `${join(settings.home, settings.login)} is not a login file Vajra can use: ${error instanceof LoginError ? error.message : 'it cannot be read'}`)
           return NOT_STARTED
@@ -233,6 +269,8 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
         // The helper's own folder is one of those beside the patches, so a name next to it stands for them all: only a mount that holds every helper's folder holds this.
         const kept = protectedPlaces(join(options.root, 'patches'), places.env)
+        // Settings the main agent can only read are safe to read for a helper of its kind too.
+        const readable = new Set(sameKind && settings?.keepsReads === true ? (profile?.read(places) ?? []).flatMap(path => [path, existingRealPath(path)]) : [])
         const line = (text: string): boolean => {
           let event: unknown
           try { event = JSON.parse(text) } catch { return adapter.keeps === undefined }
@@ -243,7 +281,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
           return adapter.keeps === undefined || adapter.keeps(event)
         }
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(sameKind ? ['--agent-apart'] : []), ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []).filter(path => !readable.has(path)), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...adapter.command(request.model, taskFile),
         ], request.minutes * (options.minuteMs ?? 60_000), login, { line })
         // Checked before it is recorded: the hosts told to the main agent come from here too.

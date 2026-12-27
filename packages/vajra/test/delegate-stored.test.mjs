@@ -94,14 +94,11 @@ test('enabled must be true or false, and unknown keys and version are refused', 
   assert.throws(() => parseHelperPolicy([], 'claude'), DelegateError)
 })
 
-test('any agent may help another, and itself only when its helpers get a folder of their own', () => {
-  const withHelper = agent => baseValue({ helpers: { [agent]: ['m'] } })
-  assert.doesNotThrow(() => parseHelperPolicy(withHelper('opencode'), 'claude'))
-  assert.doesNotThrow(() => parseHelperPolicy(withHelper('codex'), 'claude'))
-  assert.doesNotThrow(() => parseHelperPolicy(withHelper('codex'), 'opencode'))
-  assert.doesNotThrow(() => parseHelperPolicy(withHelper('claude'), 'claude'))
-  assert.doesNotThrow(() => parseHelperPolicy(withHelper('claude'), 'opencode'))
-  assert.throws(() => parseHelperPolicy(withHelper('opencode'), 'opencode'), DelegateError)
+test('every agent may help every other and its own kind', () => {
+  for (const main of ['claude', 'opencode', 'codex']) {
+    for (const agent of ['claude', 'opencode', 'codex']) assert.doesNotThrow(() => parseHelperPolicy(baseValue({ helpers: { [agent]: ['m'] } }), main), `${agent} for ${main}`)
+    assert.throws(() => parseHelperPolicy(baseValue({ helpers: { gemini: ['m'] } }), main), DelegateError)
+  }
 })
 
 test('a saved value may name the whole project and may read nothing, but a delegate file and a request may not', () => {
@@ -320,16 +317,15 @@ test('setGlobalHelpers writes nothing when the value is refused', t => {
   assert.equal(existsSync(fx.configFile), false)
   fx.writeConfig({ version: 1, default: { tracing: 'off' } })
   const before = readFileSync(fx.configFile, 'utf-8')
-  assert.throws(() => setGlobalHelpers('opencode', baseValue({ helpers: { opencode: ['m'] } }), fx.configFile), /cannot help opencode/)
+  assert.throws(() => setGlobalHelpers('opencode', baseValue({ helpers: { gemini: ['m'] } }), fx.configFile), /gemini/)
   assert.equal(readFileSync(fx.configFile, 'utf-8'), before)
 })
 
-test('helpers under default or agents.codex makes the user configuration invalid', t => {
+test('helpers under default makes the user configuration invalid, and under each agent they are read', t => {
   const root = tempDir(t, 'vajra-helper-invalid-')
   const env = { HOME: root }
-  for (const section of [{ default: { helpers: { enabled: false } } }, { agents: { codex: { helpers: { enabled: false } } } }]) {
-    assert.throws(() => parseUserConfig({ version: 1, ...section }, join(root, 'config.json'), env), /only "agents\.claude" and "agents\.opencode" can have helpers/)
-  }
+  assert.throws(() => parseUserConfig({ version: 1, default: { helpers: { enabled: false } } }, join(root, 'config.json'), env), /only "agents\.claude", "agents\.opencode", "agents\.codex" can have helpers/)
+  assert.doesNotThrow(() => parseUserConfig({ version: 1, agents: { codex: { helpers: baseValue() } } }, join(root, 'config.json'), env))
   assert.doesNotThrow(() => parseUserConfig({ version: 1, agents: { claude: { helpers: baseValue() } } }, join(root, 'config.json'), env))
   assert.doesNotThrow(() => parseUserConfig({ version: 1, agents: { opencode: { helpers: baseValue() } } }, join(root, 'config.json'), env))
 })

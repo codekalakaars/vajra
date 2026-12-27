@@ -85,6 +85,7 @@ export interface SessionRunOptions {
   keepOut?: string[]
   keepUnchanged?: string[]
   lockAgentSettings?: boolean
+  agentApart?: boolean
   agentLogin?: string
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
@@ -383,6 +384,7 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
         ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
+        ...(options.agentApart === true ? { agentApart: true } : {}),
         ...(options.agentLogin !== undefined ? { agentLogin: options.agentLogin } : {}),
         ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
         ...(options.keepUnchanged !== undefined ? { keepUnchanged: options.keepUnchanged } : {}),

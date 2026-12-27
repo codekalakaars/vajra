@@ -63,8 +63,6 @@ export interface DeskOptions {
   ledger?: DayLedger
   // Whether this session can run this agent as a helper at all. No approval changes that.
   supports?: (agent: string) => boolean
-  // Whether only one helper of this agent may run at a time.
-  alone?: (agent: string) => boolean
   // The commit a request is about, taken when it arrives, so what runs is what was asked and shown.
   base: () => Promise<string>
   // False when nobody could answer, such as in a headless session.
@@ -97,7 +95,6 @@ export interface Desk {
 
 interface Job {
   id: string
-  agent: string
   view: HelperView | null
   state: State
   pending: Pending | null
@@ -172,10 +169,9 @@ export function createDesk(options: DeskOptions): Desk {
   }
 
   // Why there is no place for one more, or null.
-  const full = (limits: Ceiling, agent: string): string | null => {
+  const full = (limits: Ceiling): string | null => {
     const places = limits.maxAtOnce ?? 1
     if (open.size >= places) return places === 1 ? 'another helper is running or waiting for approval; one is handled at a time' : `${open.size} helpers are running or waiting for approval, which is as many as are allowed at once; wait for one to end`
-    if (options.alone?.(agent) === true && [...open].some(job => job.agent === agent)) return `another ${agent} helper is running or waiting for approval, and only one ${agent} runs at a time`
     return null
   }
 
@@ -195,7 +191,7 @@ export function createDesk(options: DeskOptions): Desk {
       return { refused: check.reason }
     }
     if (options.supports !== undefined && !options.supports(check.request.agent)) return { refused: `${check.request.agent} cannot be a helper in this session` }
-    const noPlace = full(limits, check.request.agent)
+    const noPlace = full(limits)
     if (noPlace !== null) return { refused: noPlace }
     if (check.kind === 'beyond') {
       const what = check.beyond.map(entry => `${entry.what} ${entry.value}`).join(', ')
@@ -212,7 +208,7 @@ export function createDesk(options: DeskOptions): Desk {
     if (closed || ceiling !== limits) {
       return { refused: closed ? 'the session is ending' : 'the user has just changed what helpers may do; look at the ceiling again' }
     }
-    const job: Job = { id: randomBytes(6).toString('hex'), agent: check.request.agent, view: null, state: { state: 'waiting' }, pending: null, helper: null, stopping: false, changed: new Set() }
+    const job: Job = { id: randomBytes(6).toString('hex'), view: null, state: { state: 'waiting' }, pending: null, helper: null, stopping: false, changed: new Set() }
     open.add(job)
     jobs.set(job.id, job)
     for (const [id, old] of jobs) {

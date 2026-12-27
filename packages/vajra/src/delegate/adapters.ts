@@ -25,8 +25,6 @@ export interface HelperAdapter {
   keeps?: (event: unknown) => boolean
   // Variables that keep the agent from handing its task on to agents of its own, which could use a model nobody allowed. This is the agent's own switch, so it does not stop a command that calls the agent again.
   env?: (own: NodeJS.ProcessEnv) => Record<string, string>
-  // Only one of it at a time, whatever the developer's limit.
-  alone?: boolean
   // The agent's own command that prints the models it can use, and the names in what it prints. Or, for an agent without such a command, names to offer.
   models: { command: readonly string[]; names: (stdout: string) => string[] } | { known: readonly string[] }
 }
@@ -101,8 +99,6 @@ const opencode: HelperAdapter = {
 
 // Codex builds its own sandbox from namespaces, which Vajra refuses, so with it on every command fails. Vajra's session is what confines the helper.
 const codex: HelperAdapter = {
-  // OpenAI asks that one login is not shared by jobs running at once (learn.chatgpt.com/docs/auth/ci-cd-auth, 2026-12-27).
-  alone: true,
   models: {
     command: ['codex', 'debug', 'models'],
     names: stdout => {

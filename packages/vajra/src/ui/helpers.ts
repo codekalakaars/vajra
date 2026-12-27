@@ -7,7 +7,7 @@ import { activityRoot } from '../activity/log.js'
 import { safe } from '../activity/sanitize.js'
 import { DelegateError, type Ceiling } from '../delegate/ceiling.js'
 import { HELPER_ADAPTERS } from '../delegate/adapters.js'
-import { HELPER_MAINS, helpersFor, parseHelperPolicy, wideningSentence, type HelperMain, type HelperPolicy } from '../delegate/stored.js'
+import { HELPER_AGENTS, HELPER_MAINS, parseHelperPolicy, wideningSentence, type HelperMain, type HelperPolicy } from '../delegate/stored.js'
 import { usageByModel, usedToday, type UsageRow } from '../delegate/usage.js'
 import type { AgentName } from '../guard/agents.js'
 import { findExecutable } from '../guard/launch.js'
@@ -47,7 +47,7 @@ export function helpersView(project: string | null): HelpersView {
   return {
     mains: HELPER_MAINS.map(main => ({
       main,
-      options: helpersFor(main).map(agent => ({ agent, installed: installed(agent) })),
+      options: HELPER_AGENTS.map(agent => ({ agent, installed: installed(agent) })),
       everywhere: globalHelpers(main)?.kept ?? null,
       project: project === null ? null : ownHelpers(project, main)?.kept ?? null,
     })),
