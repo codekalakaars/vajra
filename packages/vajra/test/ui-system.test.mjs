@@ -454,7 +454,7 @@ function bootSystem({ system = systemFixture(), down = false } = {}) {
 // several sections reuse a label such as Used, so the pairs are read with
 // their section heading rather than flattened into one map.
 function popupSections(h) {
-  return h.byId('system-detail').children
+  return h.byId('system-figures').children
     .filter(node => node.className === 'sys-section')
     .map(sec => {
       const heading = sec.children.find(node => node.tagName === 'H3')
@@ -740,4 +740,81 @@ test('dashboard popup: losing the server marks the open popup stale, without clo
   assert.match(h.textOf('system-detail'), /Stale — showing the last values received/)
   assert.match(h.textOf('system-summary'), /stale/)
   assert.equal(popupRow(h, 'Memory', 'Used').value, '8 GiB (50%)', 'the last figures stay, marked stale')
+})
+
+function cards(h) {
+  return h.byId('system-now').querySelectorAll('.sys-card').map(card => ({ title: card.querySelector('h3').textContent, big: card.querySelector('.sys-big').textContent, state: card.querySelector('.sys-state')?.textContent ?? '', className: card.className, text: card.textContent, card }))
+}
+const headline = h => h.byId('system-now').querySelector('.sys-headline').textContent
+
+test('dashboard popup: with nothing to worry about it says so, and shows a card for each resource', async () => {
+  const { harness: h } = bootSystem()
+  await h.flush()
+  assert.equal(headline(h), 'Nothing needs attention')
+  assert.deepEqual(cards(h).map(one => [one.title, one.big, one.state]), [['Memory', '50%', ''], ['CPU', '23%', ''], ['home disk', '24%', '']])
+  assert.match(cards(h)[0].text, /8 GiB available of 16 GiB/)
+  assert.match(cards(h)[1].text, /Load 0\.82 of the 8 it can carry/)
+  assert.match(cards(h)[2].text, /380 GiB free of 510 GiB/)
+  assert.equal(cards(h)[0].card.querySelector('.sys-meter').children[0].style.width, '50%')
+})
+
+test('dashboard popup: what is close to its limit is named first, and never rounded up to high', async () => {
+  const disk = { label: 'home', roles: ['home'], totalBytes: 160 * GIB, freeBytes: 15 * GIB, usedBytes: 137 * GIB, reservedBytes: 8 * GIB, usedPercent: 89.9 }
+  const { harness: h } = bootSystem({ system: systemFixture({ disks: [disk] }) })
+  await h.flush()
+  assert.equal(h.textOf('system-summary'), 'Machine OK', 'the chip speaks up only at the high mark')
+  assert.equal(headline(h), 'Home disk is filling up: 15 GiB left')
+  assert.deepEqual([cards(h)[0].title, cards(h)[0].big, cards(h)[0].state, cards(h)[0].className], ['home disk', '89%', 'Filling up', 'sys-card watch'], 'its card comes first')
+})
+
+test('dashboard popup: the worst thing is the headline and the others follow it', async () => {
+  const { harness: h } = bootSystem({
+    system: systemFixture({
+      memory: { totalBytes: 16 * GIB, availableBytes: 2.4 * GIB, usedBytes: 13.6 * GIB, usedPercent: 85 },
+      load: { one: 9.5, five: 8, fifteen: 7, cores: 8 },
+    }),
+  })
+  await h.flush()
+  assert.equal(headline(h), 'More work is waiting than the processor can do: load 9.50 on 8 cores')
+  assert.deepEqual(h.byId('system-now').querySelectorAll('.sys-more').map(one => one.textContent), ['Memory is getting tight: 2.4 GiB available'])
+  assert.deepEqual(cards(h).map(one => [one.title, one.state]), [['CPU', 'Overloaded'], ['Memory', 'Getting tight'], ['home disk', '']])
+})
+
+test('dashboard popup: what cannot be read is never called fine', async () => {
+  const none = bootSystem({ system: systemFixture({ memory: null, swap: null, cpu: null, load: null, disks: [], uptimeSeconds: null }) }).harness
+  await none.flush()
+  assert.equal(headline(none), 'The figures are unavailable')
+  const some = bootSystem({ system: systemFixture({ memory: null }) }).harness
+  await some.flush()
+  assert.equal(headline(some), 'Nothing needs attention in what could be read')
+  assert.match(some.textOf('system-now'), /Not readable: memory/)
+  assert.equal(cards(some)[0].big, 'unavailable')
+  const [home] = systemFixture().disks
+  const lost = bootSystem({ system: systemFixture({ disks: [home, { ...home, label: 'project', roles: ['project'], totalBytes: null, freeBytes: null, usedBytes: null, reservedBytes: null, usedPercent: null }] }) }).harness
+  await lost.flush()
+  assert.match(lost.textOf('system-now'), /Not readable: project disk/)
+  assert.equal(cards(lost).length, 3, 'a disk that cannot be read takes no card')
+})
+
+test('dashboard popup: one busy moment is not called busy, three readings in a row are', async () => {
+  const { harness: h } = bootSystem({ system: systemFixture({ cpu: { percent: 97, cores: 8 } }) })
+  await h.flush()
+  assert.equal(headline(h), 'Nothing needs attention')
+  await h.runIntervals()
+  await h.runIntervals()
+  assert.equal(headline(h), 'The processor is busy: 97% in use')
+  assert.deepEqual([cards(h)[0].title, cards(h)[0].state], ['CPU', 'Busy'])
+})
+
+test('dashboard popup: the trend appears once there are readings to compare', async () => {
+  const { harness: h, setSystem } = bootSystem()
+  await h.flush()
+  assert.equal(h.byId('system-now').querySelectorAll('.sys-trend').length, 0)
+  for (const percent of [61, 40]) {
+    setSystem(systemFixture({ cpu: { percent, cores: 8 } }))
+    await h.runIntervals()
+  }
+  assert.match(cards(h)[1].text, /between 23% and 61%/)
+  assert.match(cards(h)[0].text, /steady at 50%/)
+  assert.deepEqual(cards(h)[1].card.querySelector('.sys-trend').children.map(bar => bar.style.height), ['23%', '61%', '40%'])
 })

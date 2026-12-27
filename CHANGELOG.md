@@ -6,6 +6,12 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The dashboard's machine popup says what matters first.** One sentence names
+  what needs attention, with a card and a meter for memory, CPU and each disk, and
+  the last two minutes of CPU and memory. The exact figures are folded below.
+
 ## [0.0.3] - 2026-12-26
 
 The third release, still an experimental one. It fixes security problems in 0.0.2,

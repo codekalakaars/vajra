@@ -135,7 +135,19 @@ percentage (the filesystems holding home, Vajra's state directory and running
 sessions' projects, each listed once). Disks go by plain names: **home disk**
 whenever home is on the filesystem, **Vajra data disk** when Vajra's records
 are on a filesystem of their own, and **project disk** (then **project disk
-2**, and so on) for the rest. The popup is laid out in sections: memory used,
+2**, and so on) for the rest.
+
+The popup opens with one sentence on what matters most, such as "Home disk is
+filling up: 15.7 GiB left", or "Nothing needs attention". Below it is a card for
+memory, CPU and each disk, with the percentage, a meter and what is left. A card
+says so in words when memory, swap or a disk passes 80% (**Filling up**, **Getting
+tight**) and again at 90%, when load is above the core count, or when the CPU
+stayed at 90% or more for three readings; those cards come first. The chip in the
+header speaks up only at the high mark. CPU and memory also show their last two
+minutes, which only the open page remembers. Percentages on the cards are rounded
+down.
+
+**All figures**, folded below, has the exact values in sections: memory used,
 available and total; swap
 (or that none is configured); CPU use over its cores, from a short sample;
 the 1, 5 and 15 minute load averages against the core count; each disk's
