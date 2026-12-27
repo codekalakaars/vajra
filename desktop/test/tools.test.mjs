@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { commandFor, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readVersion, riskOf, withLatest } from '../dist/main/tools.js'
+import { commandFor, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readProviders, readVersion, riskOf, withLatest } from '../dist/main/tools.js'
 
 function setUp(t) {
   const root = mkdtempSync(join(tmpdir(), 'vd-tools-'))
@@ -95,6 +95,23 @@ test('signed in is said only when the tool says so, and nothing else it prints i
   program(join(root, 'codex'), say('codex-cli 1.0.0', 'unknown command', 2))
   assert.equal((await installed('codex', env, root)).signedIn, null)
   assert.deepEqual([(await installed('opencode', env, root)).path, (await installed('opencode', env, root)).version], [null, null])
+})
+
+test('OpenCode is signed in when it lists a connected provider, and what it lists is not kept', async t => {
+  const { root, program } = setUp(t)
+  const list = [{ id: 'go', name: 'Secret Name', connections: [{ type: 'key', label: 'someone' }] }, { id: 'x', name: 'X', connections: [] }]
+  assert.equal(readProviders(JSON.stringify(list)), 1)
+  assert.equal(readProviders('[]'), 0)
+  assert.equal(readProviders('{"error":"x"}'), null)
+  assert.equal(readProviders('unknown flag'), null)
+  assert.equal(readProviders('\u2514  2 credentials'), 2)
+  const answer = text => program(join(root, 'opencode'), `[ "$1" = --version ] && { echo 'opencode v2.6.7'; exit 0; }\necho 'a warning' >&2\necho '${text}'`)
+  answer(JSON.stringify(list))
+  const state = await installed('opencode', { PATH: root }, root)
+  assert.deepEqual([state.signedIn, state.providers], [true, 1])
+  assert.ok(!/Secret|someone/.test(JSON.stringify(state)))
+  answer('[]')
+  assert.equal((await installed('opencode', { PATH: root }, root)).signedIn, null)
 })
 
 test('the latest version comes from npm, and a failure is no version', async () => {

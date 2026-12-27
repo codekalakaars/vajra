@@ -30,6 +30,8 @@ interface Tool {
   update: readonly string[] | null
   login: readonly string[] | null
   status: { args: readonly string[]; read(code: number, output: string): boolean | null } | null
+  /** For a tool that signs in to many services: lists them. */
+  providers?: { args: readonly string[]; read(output: string): number | null }
 }
 
 const DETAILS: Record<ToolId, Tool> = {
@@ -48,8 +50,21 @@ const DETAILS: Record<ToolId, Tool> = {
     login: ['login'],
     status: { args: ['login', 'status'], read: (code, output) => /not logged in/i.test(output) ? false : code === 0 && /logged in/i.test(output) ? true : null },
   },
-  // It signs in to many providers, so there is no single yes or no. 2.x and later are @opencode/cli.
-  opencode: { name: 'OpenCode', npm: '@opencode/cli', legacyNpm: 'opencode-ai', update: ['upgrade'], login: ['auth', 'login'], status: null },
+  // It signs in to many providers, so one that is connected is signed in. None is no answer: its free
+  // models need no sign-in. --standalone leaves no OpenCode server running behind the question. 2.x and later are @opencode/cli.
+  opencode: { name: 'OpenCode', npm: '@opencode/cli', legacyNpm: 'opencode-ai', update: ['upgrade'], login: ['auth', 'login'], status: null, providers: { args: ['auth', 'list', '--format', 'json', '--standalone'], read: readProviders } },
+}
+
+/** How many providers OpenCode has a connection for: 2.x answers in JSON, 1.x in words. Their names and keys are not kept. */
+export function readProviders(output: string): number | null {
+  try {
+    const list = JSON.parse(output) as unknown
+    if (!Array.isArray(list)) return null
+    return list.filter(one => Array.isArray(one?.connections) && one.connections.length > 0).length
+  } catch {
+    const said = /(\d{1,4}) credentials?\b/.exec(output)?.[1]
+    return said === undefined ? null : Number(said)
+  }
 }
 
 export function isTool(value: unknown): value is ToolId {
@@ -74,6 +89,8 @@ export interface ToolState {
   /** Null when nobody can tell. */
   outdated: boolean | null
   signedIn: boolean | null
+  /** How many services it is signed in to, for a tool that has many. */
+  providers: number | null
   canLogin: boolean
   update: UpdateState
 }
@@ -316,26 +333,31 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
   return { file: path, args: [...update], text: [id, ...update].join(' '), lock: id }
 }
 
-function run(file: string, args: readonly string[], env: Record<string, string>, cwd?: string): Promise<{ code: number; output: string }> {
+function run(file: string, args: readonly string[], env: Record<string, string>, cwd?: string): Promise<{ code: number; stdout: string; output: string }> {
   return new Promise(done => {
     const child = execFile(file, [...args], { env, timeout: 15_000, maxBuffer: 1024 * 1024, ...(cwd === undefined ? {} : { cwd }) }, (error, stdout, stderr) => {
-      done({ code: error === null ? 0 : typeof error.code === 'number' ? error.code : -1, output: `${stdout}\n${stderr}` })
+      done({ code: error === null ? 0 : typeof error.code === 'number' ? error.code : -1, stdout: String(stdout), output: `${stdout}\n${stderr}` })
     })
     child.stdin?.end()
   })
 }
 
 export async function installed(id: ToolId, env: Record<string, string>, home: string): Promise<ToolState> {
-  const { name, login, status } = DETAILS[id]
+  const { name, login, status, providers } = DETAILS[id]
   const path = findExecutable(id, env.PATH ?? '')
-  const state: ToolState = { id, name, path, version: null, latest: null, outdated: null, signedIn: null, canLogin: login !== null, update: { status: 'idle' } }
+  const state: ToolState = { id, name, path, version: null, latest: null, outdated: null, signedIn: null, providers: null, canLogin: login !== null, update: { status: 'idle' } }
   if (path === null) return state
-  const [version, signed] = await Promise.all([
+  const [version, signed, listed] = await Promise.all([
     run(path, ['--version'], env, home),
     status === null ? null : run(path, status.args, env, home),
+    providers === undefined ? null : run(path, providers.args, env, home),
   ])
   state.version = readVersion(version.output)
   if (status !== null && signed !== null) state.signedIn = status.read(signed.code, signed.output)
+  if (providers !== undefined && listed !== null) {
+    state.providers = providers.read(listed.stdout)
+    if (state.providers !== null && state.providers > 0) state.signedIn = true
+  }
   return state
 }
 

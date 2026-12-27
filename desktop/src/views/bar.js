@@ -39,7 +39,7 @@
     title.append(make('b', '', tool.name), make('span', 'version', tool.path === null ? 'not installed' : tool.version ?? 'version unknown'))
     if (tool.outdated === true) title.append(make('span', 'badge new', `${tool.latest} available`))
     else if (tool.outdated === false) title.append(make('span', 'badge ok', 'up to date'))
-    if (tool.signedIn === true) title.append(make('span', 'badge ok', 'signed in'))
+    if (tool.signedIn === true) title.append(make('span', 'badge ok', tool.providers === null ? 'signed in' : `signed in to ${tool.providers} provider${tool.providers === 1 ? '' : 's'}`))
     else if (tool.signedIn === false) title.append(make('span', 'badge new', 'not signed in'))
     about.append(title, make('div', 'quiet path', tool.path ?? 'Not found on this machine'))
     if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) about.append(make('div', 'quiet path', `This app is running another copy: ${state.vajraInUse}`))
@@ -91,7 +91,7 @@
         if (update.status === 'failed') act('Try again', 'install', true)
         else act('Install', 'install', true)
       } else {
-        if (tool.canLogin) act(tool.signedIn === true ? 'Sign in again' : 'Sign in', 'login', tool.signedIn === false)
+        if (tool.canLogin) act(tool.signedIn !== true ? 'Sign in' : tool.providers === null ? 'Sign in again' : 'Add provider', 'login', tool.signedIn === false)
         if (update.status === 'failed') act('Try again', 'update', true)
         else if (tool.outdated !== false) act('Update', 'update', tool.outdated === true)
       }
