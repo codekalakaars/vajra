@@ -12,7 +12,7 @@ import { ALERTS, Attention, fetchSessions, startDashboard, type Address, type Da
 import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
-import { checkProject, isAgent, launchArgs, sessionEnv, titleOf, type Agent, type Usable } from './vajra.js'
+import { checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
@@ -142,7 +142,7 @@ export async function startApp(host: AppHost) {
   Menu.setApplicationMenu(null)
   // The dashboard follows the system's colours; the rest of the app is dark.
   nativeTheme.themeSource = 'dark'
-  const window = new BaseWindow({ width: 1400, height: 900, minWidth: 800, minHeight: 500, title: titleOf(app.getVersion(), host.version, !app.isPackaged && process.env.VAJRA_DESKTOP_DEV === '1'), show: false, backgroundColor: '#101214' })
+  const window = new BaseWindow({ width: 1400, height: 900, minWidth: 800, minHeight: 500, title: `Vajra desktop ${app.getVersion()}`, show: false, backgroundColor: '#101214' })
   // Shows it too, at its full size from the start.
   if (host.show) window.maximize()
 
