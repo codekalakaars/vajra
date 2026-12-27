@@ -1,4 +1,4 @@
-import { readFileSync, statSync, statfsSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync, statfsSync } from 'node:fs'
 import { cpus, homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -37,6 +37,12 @@ export interface CpuInfo {
   cores: number
 }
 
+export interface CpuTemperature {
+  celsius: number
+  // The critical temperature the sensor itself reports, null when it gives none.
+  limitCelsius: number | null
+}
+
 export interface LoadInfo {
   one: number
   five: number
@@ -68,6 +74,8 @@ export interface SystemSnapshot {
   memory: MemoryInfo | null
   swap: SwapInfo | null
   cpu: CpuInfo | null
+  // Null when this machine has no processor sensor to read, as in most virtual machines.
+  cpuTemperature: CpuTemperature | null
   load: LoadInfo | null
   disks: DiskInfo[]
   uptimeSeconds: number | null
@@ -108,6 +116,7 @@ export interface SystemDeps {
   statDev?: (path: string) => number | null
   sleep?: (ms: number) => Promise<void>
   cpuSampleMs?: number
+  cpuTemperature?: () => CpuTemperature | null
   cores?: number
   now?: () => number
 }
@@ -308,6 +317,51 @@ function defaultStatDev(path: string): number | null {
   }
 }
 
+// The kernel drivers that measure the processor itself. Other sensors (board,
+// battery, wireless) are left out: their numbers say nothing about its limit.
+const CPU_SENSORS = new Set(['coretemp', 'k10temp', 'zenpower', 'cpu_thermal'])
+
+// The hottest processor sensor. Only one figure and its limit leave here, never
+// a sensor's name or path. AMD's Tctl can carry a fixed offset, so the true
+// Tdie beside it wins. The limit is "crit" and not "max", which some drivers
+// fill with a number unrelated to where the processor slows down.
+export function readCpuTemperature(root = '/sys/class/hwmon'): CpuTemperature | null {
+  const text = (path: string): string | null => {
+    try {
+      return readFileSync(path, 'utf-8').trim()
+    } catch {
+      return null
+    }
+  }
+  const degrees = (path: string): number | null => {
+    const raw = text(path)
+    if (raw === null || !/^-?\d+$/.test(raw)) return null
+    const celsius = Math.round(Number(raw) / 100) / 10
+    // Drivers use zero or absurd numbers for "not measured".
+    return celsius > 0 && celsius <= 150 ? celsius : null
+  }
+  const list = (path: string): string[] => {
+    try {
+      return readdirSync(path)
+    } catch {
+      return []
+    }
+  }
+  let hottest: CpuTemperature | null = null
+  for (const device of list(root)) {
+    const dir = join(root, device)
+    if (!CPU_SENSORS.has(text(join(dir, 'name')) ?? '')) continue
+    const sensors = list(dir).filter(file => /^temp\d+_input$/.test(file)).map(file => join(dir, file.slice(0, -'_input'.length)))
+    const die = sensors.filter(sensor => text(`${sensor}_label`) === 'Tdie')
+    for (const sensor of die.length > 0 ? die : sensors) {
+      const celsius = degrees(`${sensor}_input`)
+      if (celsius === null || (hottest !== null && celsius <= hottest.celsius)) continue
+      hottest = { celsius, limitCelsius: degrees(`${sensor}_crit`) }
+    }
+  }
+  return hottest
+}
+
 export async function buildSystemSnapshot(deps: SystemDeps): Promise<SystemSnapshot> {
   const readProc = deps.readProc ?? defaultReadProc
   const statfsOf = deps.statfs ?? defaultStatfs
@@ -365,6 +419,11 @@ export async function buildSystemSnapshot(deps: SystemDeps): Promise<SystemSnaps
     }
   }
 
+  let cpuTemperature: CpuTemperature | null = null
+  try {
+    cpuTemperature = (deps.cpuTemperature ?? readCpuTemperature)()
+  } catch {}
+
   const loadText = read('loadavg')
   const loadAvg = loadText === null ? null : parseLoadavg(loadText)
   const load: LoadInfo | null = loadAvg === null ? null : { ...loadAvg, cores }
@@ -377,6 +436,7 @@ export async function buildSystemSnapshot(deps: SystemDeps): Promise<SystemSnaps
     memory,
     swap,
     cpu,
+    cpuTemperature,
     load,
     disks: buildDisks(deps.candidates, statfsOf, devOf),
     uptimeSeconds,
@@ -449,7 +509,7 @@ export const systemCss = `
   .sys-verdict .sys-headline { font-size: 20px; font-weight: 600; line-height: 1.3; }
   .sys-verdict .sys-more { margin-top: 4px; font-weight: 600; }
   .sys-verdict .sys-when { margin-top: 4px; color: var(--muted); font-size: 12px; }
-  .sys-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .sys-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
   .sys-card { min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
   .sys-card.watch { border-color: var(--warn); }
   .sys-card.high { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
@@ -608,6 +668,17 @@ export const systemScript = `
     if (h > 0) return h + 'h ' + m + 'm';
     return m + 'm';
   }
+  function sysHasTemp(data) { return !!data.cpuTemperature && typeof data.cpuTemperature.celsius === 'number' && isFinite(data.cpuTemperature.celsius); }
+  function sysTemp(value) { return Math.floor(value) + '°C'; }
+  // Judged only against the limit the processor reports, and only when the last
+  // three readings agree: a short burst of work heats it for a moment every time.
+  function sysTempLevel(data) {
+    var limit = sysHasTemp(data) ? data.cpuTemperature.limitCelsius : null;
+    var last = systemTrend.slice(-3);
+    if (typeof limit !== 'number' || last.length < 3) return '';
+    function all(least) { return last.every(function (one) { return typeof one.temp === 'number' && one.temp >= least; }); }
+    return all(limit) ? 'high' : all(limit - 10) ? 'watch' : '';
+  }
   function systemSegments(data) {
     var segs = [];
     if (data.memory) {
@@ -617,6 +688,7 @@ export const systemScript = `
     if (data.cpu && typeof data.cpu.percent === 'number' && isFinite(data.cpu.percent)) {
       segs.push({ text: 'CPU ' + Math.round(data.cpu.percent) + '%', high: false });
     }
+    if (sysTempLevel(data) === 'high') segs.push({ text: 'CPU temperature ' + sysTemp(data.cpuTemperature.celsius) + ' — high', high: true });
     if (data.load && typeof data.load.one === 'number' && isFinite(data.load.one)) {
       var loadHigh = typeof data.load.cores === 'number' && data.load.one > data.load.cores;
       segs.push({ text: 'Load ' + sysLoad(data.load.one) + ' of ' + data.load.cores + ' cores' + (loadHigh ? ' — high' : ''), high: loadHigh });
@@ -661,6 +733,8 @@ export const systemScript = `
     }
     if (sysLoadHigh(data)) add('high', 'More work is waiting than the processor can do: load ' + sysLoad(data.load.one) + ' on ' + data.load.cores + ' cores');
     else if (data.cpu && sysCpuBusy()) add('watch', '', 'The processor is busy: ' + Math.floor(data.cpu.percent) + '% in use');
+    var heat = sysTempLevel(data);
+    if (heat) add(heat, 'The processor is at its heat limit: ' + sysTemp(data.cpuTemperature.celsius) + ', so it may be slowing down', 'The processor is running hot: ' + sysTemp(data.cpuTemperature.celsius) + ', and its limit is ' + sysTemp(data.cpuTemperature.limitCelsius));
     if (data.swap && data.swap.totalBytes > 0) add(sysLevel(data.swap.usedPercent), 'Swap is almost full: ' + sysFmtBytes(data.swap.freeBytes) + ' left', 'Swap is filling up: ' + sysFmtBytes(data.swap.freeBytes) + ' left');
     return found.filter(function (one) { return one.level === 'high'; }).concat(found.filter(function (one) { return one.level === 'watch'; }));
   }
@@ -682,21 +756,24 @@ export const systemScript = `
     return box;
   }
   // A card's number is rounded down, so 89.9% never reads as the 90% that would be marked high. The exact one is in the figures below.
-  function sysCard(title, percent, level, word, lines, trend) {
+  // A temperature passes its own text to show, and its percent is the share of its limit, null without one.
+  function sysCard(title, percent, level, word, lines, trend, shown) {
     var known = typeof percent === 'number' && isFinite(percent);
     var card = sysEl('section', 'sys-card' + (level ? ' ' + level : ''));
     var head = sysEl('div', 'sys-card-head');
     head.appendChild(sysEl('h3', '', title));
     if (level) head.appendChild(sysEl('span', 'sys-state ' + level, word));
     card.appendChild(head);
-    card.appendChild(sysEl('div', 'sys-big' + (known ? '' : ' sys-none'), known ? Math.floor(percent) + '%' : 'unavailable'));
-    if (!known) return card;
-    var meter = sysEl('div', 'sys-meter');
-    meter.setAttribute('aria-hidden', 'true');
-    var fill = sysEl('div', '');
-    fill.style.width = Math.max(0, Math.min(100, percent)) + '%';
-    meter.appendChild(fill);
-    card.appendChild(meter);
+    card.appendChild(sysEl('div', 'sys-big' + (known || shown ? '' : ' sys-none'), shown || (known ? Math.floor(percent) + '%' : 'unavailable')));
+    if (!known && !shown) return card;
+    if (known) {
+      var meter = sysEl('div', 'sys-meter');
+      meter.setAttribute('aria-hidden', 'true');
+      var fill = sysEl('div', '');
+      fill.style.width = Math.max(0, Math.min(100, percent)) + '%';
+      meter.appendChild(fill);
+      card.appendChild(meter);
+    }
     lines.forEach(function (line) { if (line) card.appendChild(sysEl('p', '', line)); });
     if (trend) sysTrend(card, trend);
     return card;
@@ -706,7 +783,8 @@ export const systemScript = `
     if (seen.length < 3) return;
     var chart = sysEl('div', 'sys-trend');
     chart.setAttribute('aria-hidden', 'true');
-    var low = 100;
+    var unit = key === 'temp' ? '°C' : '%';
+    var low = Infinity;
     var high = 0;
     seen.forEach(function (one) {
       low = Math.min(low, one[key]);
@@ -717,7 +795,7 @@ export const systemScript = `
     });
     card.appendChild(chart);
     var seconds = Math.round((seen[seen.length - 1].at - seen[0].at) / 1000);
-    var range = Math.floor(low) === Math.floor(high) ? 'steady at ' + Math.floor(low) + '%' : 'between ' + Math.floor(low) + '% and ' + Math.floor(high) + '%';
+    var range = Math.floor(low) === Math.floor(high) ? 'steady at ' + Math.floor(low) + unit : 'between ' + Math.floor(low) + unit + ' and ' + Math.floor(high) + unit;
     card.appendChild(sysEl('div', 'sys-trend-text', 'Last ' + (seconds < 90 ? seconds + ' seconds' : '2 minutes') + ': ' + range));
   }
   function renderSystemNow(data) {
@@ -736,6 +814,15 @@ export const systemScript = `
     var loadHigh = sysLoadHigh(data);
     cards.push(sysCard('CPU', data.cpu ? data.cpu.percent : null, loadHigh ? 'high' : data.cpu && sysCpuBusy() ? 'watch' : '', loadHigh ? 'Overloaded' : 'Busy',
       data.cpu ? [sysCount(data.cpu.cores) + ' cores', data.load ? 'Load ' + sysLoad(data.load.one) + (loadHigh ? ', above' : ' of') + ' the ' + sysCount(data.load.cores) + ' it can carry' : 'Load unavailable'] : [], 'cpu'));
+    // A machine without the sensor gets no card: nothing is wrong with it.
+    if (sysHasTemp(data)) {
+      var heat = data.cpuTemperature;
+      var limited = typeof heat.limitCelsius === 'number';
+      var heatLevel = sysTempLevel(data);
+      var room = limited ? Math.floor(heat.limitCelsius) - Math.floor(heat.celsius) : 0;
+      cards.push(sysCard('CPU temperature', limited ? heat.celsius / heat.limitCelsius * 100 : null, heatLevel, heatLevel === 'high' ? 'At its limit' : 'Hot',
+        [!limited ? 'Its limit is not reported' : room > 0 ? room + '° below its ' + sysTemp(heat.limitCelsius) + ' limit' : 'At its ' + sysTemp(heat.limitCelsius) + ' limit'], 'temp', sysTemp(heat.celsius)));
+    }
     (data.disks || []).forEach(function (disk) {
       // One that cannot be read is named under the headline and in the figures, and takes no card.
       if (!sysReadable(disk)) return;
@@ -782,6 +869,14 @@ export const systemScript = `
       sysRow(cpuList, 'Cores', sysCount(data.cpu.cores));
       systemFigures.appendChild(cpu);
     } else systemFigures.appendChild(sysNoteSection('CPU', 'unavailable'));
+    if (sysHasTemp(data)) {
+      var temp = sysSection('CPU temperature');
+      var tempList = sysList(temp);
+      var tempHigh = sysTempLevel(data) === 'high';
+      sysRow(tempList, 'Now', data.cpuTemperature.celsius + '°C' + (tempHigh ? ' — high' : ''), tempHigh);
+      sysRow(tempList, 'Limit', typeof data.cpuTemperature.limitCelsius === 'number' ? data.cpuTemperature.limitCelsius + '°C' : 'not reported');
+      systemFigures.appendChild(temp);
+    } else systemFigures.appendChild(sysNoteSection('CPU temperature', 'no sensor to read'));
     if (data.load) {
       var load = sysSection('Load');
       var loadList = sysList(load);
@@ -901,7 +996,7 @@ export const systemScript = `
       systemLast = data;
       systemLastAt = Date.now();
       systemStale = false;
-      systemTrend.push({ at: systemLastAt, cpu: data.cpu ? data.cpu.percent : null, memory: data.memory ? data.memory.usedPercent : null });
+      systemTrend.push({ at: systemLastAt, cpu: data.cpu ? data.cpu.percent : null, memory: data.memory ? data.memory.usedPercent : null, temp: sysHasTemp(data) ? data.cpuTemperature.celsius : null });
       systemTrend = systemTrend.filter(function (one) { return systemLastAt - one.at <= SYS_TREND_MS; }).slice(-SYS_TREND_MAX);
       renderSystemStrip();
     }, function () { markSystemStale(); });

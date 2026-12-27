@@ -11,6 +11,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The dashboard's machine popup says what matters first.** One sentence names
   what needs attention, with a card and a meter for memory, CPU and each disk, and
   the last two minutes of CPU and memory. The exact figures are folded below.
+- **The machine popup shows the CPU temperature**, and says when it stays close to
+  the limit the processor reports.
 
 ## [0.0.3] - 2026-12-26
 

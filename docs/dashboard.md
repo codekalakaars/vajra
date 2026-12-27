@@ -147,9 +147,16 @@ header speaks up only at the high mark. CPU and memory also show their last two
 minutes, which only the open page remembers. Percentages on the cards are rounded
 down.
 
+**CPU temperature** has a card when the machine has a processor sensor (most
+virtual machines have none). It is judged only against the limit the processor
+itself reports, and only after three readings in a row: **Hot** within 10°C of it,
+**At its limit** on reaching it, which the header chip also reports. Without a
+reported limit the temperature is shown but not judged.
+
 **All figures**, folded below, has the exact values in sections: memory used,
 available and total; swap
 (or that none is configured); CPU use over its cores, from a short sample;
+the CPU temperature and its limit;
 the 1, 5 and 15 minute load averages against the core count; each disk's
 used, free, size and percent, the space the system reserves (used + free
 need not make the size without it), and in words what that disk holds (for
@@ -576,7 +583,7 @@ login route set, and the derived secret it returned, sent as
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
 | `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
-| `GET /api/system` | Aggregated machine figures for the header chip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
+| `GET /api/system` | Aggregated machine figures for the header chip and its Details popup: memory, swap, CPU, CPU temperature, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
 | `GET /api/viewers` | Whether a tab has polled recently. |
 | `POST /api/dashboard/stop` | Stops this dashboard server: answers `{"ok": true}`, then closes the server and removes its record as `vajra ui --stop` does. Running sessions keep running. |
 

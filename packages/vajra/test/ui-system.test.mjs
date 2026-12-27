@@ -24,6 +24,7 @@ const {
   parseUptime,
   buildSystemSnapshot,
   collectSystemSnapshot,
+  readCpuTemperature,
 } = await import(pathToFileURL(join(dist, 'ui', 'system.js')).href)
 const { renderUiPage } = await import(pathToFileURL(join(dist, 'ui', 'page.js')).href)
 
@@ -86,6 +87,7 @@ function fakeDeps(overrides = {}) {
   const deps = {
     candidates: overrides.candidates ?? [{ role: 'state', path: '/state' }],
     cores: 8,
+    cpuTemperature: overrides.cpuTemperature ?? (() => null),
     now: () => 42,
     readProc: name => (name === 'stat' ? (statTexts.shift() ?? null) : (texts[name] ?? null)),
     sleep: async ms => { sleeps.push(ms) },
@@ -376,7 +378,7 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
   assert.ok(!rawBody.includes(home) && !rawBody.includes(project2) && !rawBody.includes(project),
     'the route returned a filesystem path')
   const body = JSON.parse(rawBody)
-  assert.deepEqual(Object.keys(body).sort(), ['cpu', 'disks', 'load', 'memory', 'sampledAt', 'swap', 'uptimeSeconds'])
+  assert.deepEqual(Object.keys(body).sort(), ['cpu', 'cpuTemperature', 'disks', 'load', 'memory', 'sampledAt', 'swap', 'uptimeSeconds'])
   assert.equal(typeof body.sampledAt, 'number')
 
   assert.deepEqual(Object.keys(body.memory).sort(), ['availableBytes', 'totalBytes', 'usedBytes', 'usedPercent'])
@@ -385,6 +387,7 @@ test('GET /api/system over a spawned dashboard: same auth as the other routes, a
 
   assert.deepEqual(Object.keys(body.cpu).sort(), ['cores', 'percent'])
   assert.ok(body.cpu.percent >= 0 && body.cpu.percent <= 100 && Number.isInteger(body.cpu.cores) && body.cpu.cores >= 1)
+  if (body.cpuTemperature !== null) assert.deepEqual(Object.keys(body.cpuTemperature).sort(), ['celsius', 'limitCelsius'], 'no sensor name or path')
   assert.deepEqual(Object.keys(body.load).sort(), ['cores', 'fifteen', 'five', 'one'])
   assert.equal(body.load.cores, body.cpu.cores)
   assert.ok(body.load.one >= 0 && body.load.five >= 0 && body.load.fifteen >= 0)
@@ -817,4 +820,75 @@ test('dashboard popup: the trend appears once there are readings to compare', as
   assert.match(cards(h)[1].text, /between 23% and 61%/)
   assert.match(cards(h)[0].text, /steady at 50%/)
   assert.deepEqual(cards(h)[1].card.querySelector('.sys-trend').children.map(bar => bar.style.height), ['23%', '61%', '40%'])
+})
+
+test('readCpuTemperature: the hottest processor sensor with its own limit, and nothing from other devices', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'vajra-ui-hwmon-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const read = (name, devices) => {
+    const dir = join(root, name)
+    devices.forEach((files, index) => {
+      mkdirSync(join(dir, `hwmon${index}`), { recursive: true })
+      for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, `hwmon${index}`, file), `${text}\n`)
+    })
+    return readCpuTemperature(dir)
+  }
+  assert.deepEqual(read('intel', [
+    { name: 'nvme', temp1_input: 99000, temp1_crit: 81850 },
+    { name: 'coretemp', temp1_input: 68000, temp1_max: 80000, temp1_crit: 100000, temp2_input: 71250, temp2_crit: 100000 },
+  ]), { celsius: 71.3, limitCelsius: 100 })
+  assert.deepEqual(read('amd', [{ name: 'k10temp', temp1_label: 'Tctl', temp1_input: 87000, temp1_max: 70000, temp2_label: 'Tdie', temp2_input: 60000 }]),
+    { celsius: 60, limitCelsius: null }, 'the offset figure and the unrelated max are not used')
+  assert.deepEqual(read('odd', [{ name: 'coretemp', temp1_input: 0, temp2_input: 'x', temp3_input: 65261850, temp4_input: 50000, temp4_crit: 65261850 }]), { celsius: 50, limitCelsius: null })
+  assert.equal(read('other', [{ name: 'acpitz', temp1_input: 25000 }]), null)
+  assert.equal(readCpuTemperature(join(root, 'missing')), null)
+
+  const heat = { celsius: 50, limitCelsius: 100 }
+  assert.deepEqual((await buildSystemSnapshot(fakeDeps({ cpuTemperature: () => heat }).deps)).cpuTemperature, heat)
+  const failing = await buildSystemSnapshot(fakeDeps({ cpuTemperature: () => { throw new Error('gone') } }).deps)
+  assert.equal(failing.cpuTemperature, null)
+  assert.ok(failing.memory !== null, 'a failing sensor does not break the rest')
+})
+
+test('dashboard popup: the CPU temperature has a card, and is called hot only after three readings near its limit', async () => {
+  const at = (celsius, limitCelsius = 100) => systemFixture({ cpuTemperature: { celsius, limitCelsius } })
+  const heatCard = h => cards(h).find(one => one.title === 'CPU temperature')
+  const { harness: h, setSystem } = bootSystem({ system: at(71.6) })
+  await h.flush()
+  assert.deepEqual([heatCard(h).big, heatCard(h).state], ['71°C', ''])
+  assert.match(heatCard(h).text, /29° below its 100°C limit/)
+  assert.equal(heatCard(h).card.querySelector('.sys-meter').children[0].style.width, '71.6%')
+  assert.equal(popupRow(h, 'CPU temperature', 'Now').value, '71.6°C')
+
+  setSystem(at(93))
+  await h.runIntervals()
+  await h.runIntervals()
+  assert.equal(headline(h), 'Nothing needs attention', 'a short burst is ordinary')
+  assert.match(heatCard(h).text, /between 71°C and 93°C/)
+  await h.runIntervals()
+  assert.equal(headline(h), 'The processor is running hot: 93°C, and its limit is 100°C')
+  assert.equal(heatCard(h).state, 'Hot')
+  assert.equal(h.textOf('system-summary'), 'Machine OK')
+
+  setSystem(at(100))
+  for (let i = 0; i < 3; i += 1) await h.runIntervals()
+  assert.equal(headline(h), 'The processor is at its heat limit: 100°C, so it may be slowing down')
+  assert.equal(h.textOf('system-summary'), 'Machine high: CPU temperature 100°C')
+  assert.equal(popupRow(h, 'CPU temperature', 'Now').value, '100°C — high')
+})
+
+test('dashboard popup: a temperature without a known limit is shown but not judged, and no sensor is not a problem', async () => {
+  const { harness: h } = bootSystem({ system: systemFixture({ cpuTemperature: { celsius: 95, limitCelsius: null } }) })
+  await h.flush()
+  await h.runIntervals()
+  await h.runIntervals()
+  assert.equal(headline(h), 'Nothing needs attention')
+  const card = cards(h).find(one => one.title === 'CPU temperature')
+  assert.match(card.text, /95°C.*Its limit is not reported/)
+  assert.equal(card.card.querySelector('.sys-meter'), null)
+  const none = bootSystem({ system: systemFixture({ cpuTemperature: null }) }).harness
+  await none.flush()
+  assert.equal(headline(none), 'Nothing needs attention')
+  assert.equal(cards(none).length, 3)
+  assert.match(popupSections(none).find(one => one.title === 'CPU temperature').text, /no sensor to read/)
 })
