@@ -171,9 +171,11 @@ function field(root, text) {
   return allIn(label, element => element.tagName === 'INPUT' || element.tagName === 'TEXTAREA')[0]
 }
 
+const NAMES = { claude: 'Claude Code', opencode: 'OpenCode', codex: 'Codex' }
+
 function agentBox(root, agent) {
   const found = allIn(root, element =>
-    element.className.split(/\s+/).includes('helper-agent') && element.children[0].textContent === agent)
+    element.className.split(/\s+/).includes('helper-agent') && element.children[0].textContent === (NAMES[agent] ?? agent))
   assert.equal(found.length, 1, `one agent box ${agent}`)
   return found[0]
 }
@@ -233,10 +235,10 @@ test('opening loads choices, today use, and each main agent own options', async 
   await openHelpers(h)
   let body = h.byId('helpers-body')
   assert.ok(h.fetchCalls.some(call => call.method === 'GET' && call.url === '/api/helpers'))
-  assert.ok(buttonsIn(body, 'vajra claude').length === 1)
-  assert.ok(buttonsIn(body, 'vajra opencode').length === 1)
-  assert.deepEqual(allIn(body, element => element.className === 'helper-agent').map(box => box.children[0].textContent), ['opencode', 'codex'])
-  assert.equal(field(body, 'Let claude hand tasks to the helpers below').checked, true)
+  assert.ok(buttonsIn(body, 'Claude Code').length === 1)
+  assert.ok(buttonsIn(body, 'OpenCode').length === 1)
+  assert.deepEqual(allIn(body, element => element.className === 'helper-agent').map(box => box.children[0].textContent), ['OpenCode', 'Codex'])
+  assert.equal(field(body, 'Let Claude Code hand tasks to the helpers below').checked, true)
   assert.equal(field(body, 'The whole project, except files that look like secrets').checked, true)
   assert.equal(field(body, 'It may propose changes, which you apply yourself').checked, true)
   assert.equal(field(body, 'Never show (one a line)').value, 'secrets/')
@@ -247,14 +249,16 @@ test('opening loads choices, today use, and each main agent own options', async 
   assert.equal(field(body, 'minutes at most a day (empty: no limit)').value, '90')
   assert.equal(field(agentBox(body, 'opencode'), 'm1').checked, true)
   assert.equal(field(agentBox(body, 'codex'), 'm2').checked, true)
+  assert.doesNotMatch(h.visibleText(), /Today: 3/, 'the limits are folded')
+  h.click(byAria(body, 'More about Limits'))
   assert.match(h.visibleText(), /Today: 3 tasks, 45 minutes, in all your sessions\./)
-  assert.match(h.visibleText(), /opencode, m1: 2/)
+  assert.match(h.visibleText(), /OpenCode, m1: 2/)
 
-  h.click(buttonIn(body, 'vajra opencode'))
+  h.click(buttonIn(body, 'OpenCode'))
   await h.flush()
   body = h.byId('helpers-body')
-  assert.deepEqual(allIn(body, element => element.className === 'helper-agent').map(box => box.children[0].textContent), ['codex'])
-  assert.equal(field(body, 'Let opencode hand tasks to the helpers below').checked, true)
+  assert.deepEqual(allIn(body, element => element.className === 'helper-agent').map(box => box.children[0].textContent), ['Codex'])
+  assert.equal(field(body, 'Let OpenCode hand tasks to the helpers below').checked, true)
   assert.equal(field(agentBox(body, 'codex'), 'c1').checked, true)
 })
 
@@ -300,7 +304,7 @@ test('saving sends trimmed listed lines and leaves out empty daily limits', asyn
   })
   await h.flush()
   await openHelpers(h)
-  h.click(buttonIn(h.byId('helpers-body'), 'vajra opencode'))
+  h.click(buttonIn(h.byId('helpers-body'), 'OpenCode'))
   await h.flush()
   tick(h, field(h.byId('helpers-body'), 'Only what I list'))
   let body = h.byId('helpers-body')
@@ -474,6 +478,7 @@ test('a failed model list is shown and typing a model still works', async () => 
   })
   await h.flush()
   await openHelpers(h)
+  h.click(byAria(h.byId('helpers-body'), 'More about OpenCode'))
   h.click(buttonIn(agentBox(h.byId('helpers-body'), 'opencode'), 'Show all models'))
   await h.flush()
   assert.ok(h.visibleText().includes('opencode gave no list of models'))
@@ -569,7 +574,7 @@ test('switched off with nothing chosen sends only enabled false', async () => {
   const h = boot({ helpers: helperView() })
   await h.flush()
   await openHelpers(h)
-  assert.equal(field(h.byId('helpers-body'), 'Let claude hand tasks to the helpers below').checked, false)
+  assert.equal(field(h.byId('helpers-body'), 'Let Claude Code hand tasks to the helpers below').checked, false)
   await clickSave(h)
   const posts = helperPosts(h)
   assert.equal(posts.length, 1)
@@ -704,4 +709,48 @@ test('Turn off helpers now stays hidden when the session does not report helpers
 
 test('the confirmation is shown with every space it has, so two names that differ only there look different', () => {
   assert.match(renderUiPage('nonce'), /\.helper-confirm \{[^}]*white-space: pre-wrap/)
+})
+
+test('each row says how it stands, and what needs the person is marked', async () => {
+  const h = boot({ helpers: helperView({ claude: helperPolicy({ maxRunsPerDay: 5 }), today: { runs: 2, minutes: 9, models: [] } }) })
+  await h.flush()
+  await openHelpers(h)
+  const body = h.byId('helpers-body')
+  const state = () => allIn(body, element => /^helper-state/.test(element.className)).map(one => [one.textContent, one.className])
+  const line = title => {
+    const box = allIn(body, element => /^helper-(agent|part)$/.test(element.className)).find(one => one.children[0].textContent === title)
+    return [box.children[1].textContent, box.children[1].className]
+  }
+  assert.deepEqual(state(), [['On: OpenCode can help', 'helper-state ok'], ['No unsaved changes', 'helper-state']])
+  assert.deepEqual(line('OpenCode'), ['1 model chosen', 'helper-line ok'])
+  assert.deepEqual(line('Codex'), ['No models chosen, so it cannot help', 'helper-line'])
+  assert.deepEqual(line('Limits'), ['20 minutes a task, 10 tasks a session, 5 a day (2 today)', 'helper-line'])
+
+  tick(h, field(agentBox(body, 'opencode'), 'm1'), false)
+  assert.deepEqual(state(), [['On, but nobody can help yet: choose a model for an agent below', 'helper-state warn'], ['Unsaved changes', 'helper-state warn']])
+  h.input(field(body, 'tasks at most a day (empty: no limit)'), '2')
+  assert.deepEqual(line('Limits'), ['Used up for today: more tasks wait for your answer', 'helper-line warn'])
+  h.input(field(body, 'minutes at most for each task'), '')
+  assert.equal(line('Limits')[1], 'helper-line warn')
+  h.input(field(body, 'Hosts besides its own model service (one a line, like registry.npmjs.org:443)'), 'a.example:443\nb.example:443')
+  assert.equal(line('Network')[0], 'Its own model service and 2 hosts you list')
+  tick(h, field(body, 'Let Claude Code hand tasks to the helpers below'), false)
+  assert.deepEqual(state()[0], ['Off', 'helper-state'])
+})
+
+test('a row unfolds and stays that way while the form is drawn again, until the window is opened anew', async () => {
+  const h = boot({ helpers: helperView({ claude: helperPolicy() }) })
+  await h.flush()
+  await openHelpers(h)
+  const arrow = () => byAria(h.byId('helpers-body'), 'More about Files')
+  assert.equal(arrow().getAttribute('aria-expanded'), 'false')
+  assert.ok(!h.visibleText().includes('Only what I list'))
+  h.click(arrow())
+  assert.ok(h.visibleText().includes('Only what I list'))
+  tick(h, field(h.byId('helpers-body'), 'Only what I list'))
+  assert.equal(arrow().getAttribute('aria-expanded'), 'true')
+  assert.ok(h.visibleText().includes('Nothing listed yet, so it sees no files'))
+  h.click(h.byId('helpers-close'))
+  await openHelpers(h)
+  assert.equal(arrow().getAttribute('aria-expanded'), 'false')
 })

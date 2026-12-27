@@ -257,6 +257,7 @@ test('the defaults shown are the ones for every project, and only known values a
     { name: 'git', layers: { builtIn: 'read-only' } },
   ] }))
   assert.deepEqual(rows.map(row => [row.name, row.value]), [['network', 'open'], ['clipboardImages', 'off']])
+  assert.deepEqual(rows.map(row => row.risk), [riskOf('network', 'open'), null], 'a loosened default says what it gives up')
   assert.equal(readDefaults('not json'), null)
   assert.ok(isDefault('network', 'open'))
   assert.ok(!isDefault('git', 'commit') && !isDefault('network', '--project') && !isDefault('toString', 'open'))

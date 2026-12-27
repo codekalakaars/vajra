@@ -390,10 +390,13 @@ An ended session has no Settings to change; what it had is in
 ## Helpers
 
 The **Helpers** button in the header opens a window for `vajra claude` and
-`vajra opencode`. The **Main agent** switch chooses which one you are setting.
+`vajra opencode`. The switch at the top chooses which one you are setting.
 The window sets whether the agent may hand tasks to helpers, which helper agents
 and exact models, which files, extra hosts, and limits: minutes for each task,
-tasks in a session, tasks a day and minutes a day.
+tasks in a session, tasks a day and minutes a day. Each part is one row saying how
+it stands, and its arrow unfolds the choices. Green means an agent can help, and
+yellow means something needs you, such as helpers being on with no model chosen,
+today's limit being used up, or changes not saved yet.
 
 - **Where it applies:** **Every project** saves the choice in `config.json` under
   `agents.claude.helpers` or `agents.opencode.helpers`; **Only <project>** saves

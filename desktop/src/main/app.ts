@@ -16,7 +16,7 @@ import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
 import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, riskOf, setDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
-import { AGENTS, checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
+import { AGENTS, checkProject, checkSavedProject, isAgent, launchArgs, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
@@ -36,6 +36,23 @@ const FILES: Record<string, [string, string]> = {
   '/vendor/addon-fit.js': ['views/vendor/addon-fit.js', 'text/javascript'],
   '/vendor/xterm.css': ['views/vendor/xterm.css', 'text/css'],
 }
+
+/** The dashboard's helpers dialog as a page of the settings: the same column, sizes and buttons as `views/style.css`. The page's own rules win a tie, so these name the dialog too. */
+const HELPERS_PAGE = `
+html:has(#helpers-dialog[open]) { overflow: hidden; }
+#helpers-dialog[open] { --accent: #2b6cb0; --accent-text: #e6e8eb; --line: #23262b; --panel: #16181b; box-sizing: border-box; inset: 0; width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; padding: 0 max(24px, calc(50% - 380px)); border: 0; border-radius: 0; background: #101214; color: #e6e8eb; }
+#helpers-dialog .sys-dialog-head { position: static; padding: 28px 0 0; border: 0; background: none; }
+#helpers-dialog .sys-dialog-head h2 { font-size: 22px; }
+#helpers-dialog #helpers-body { padding: 8px 0 0; }
+#helpers-dialog #helpers-body fieldset { margin-top: 32px; }
+#helpers-dialog #helpers-body legend { font-size: 16px; }
+#helpers-dialog #helpers-body .helper-foot { background: #101214; }
+#helpers-dialog button { font-size: 14px; padding: 3px 9px; }
+#helpers-dialog button.secondary { color: inherit; background: #1b1d20; border-color: #444a52; }
+#helpers-dialog button.secondary[aria-pressed="true"] { background: #2b6cb0; border-color: #2b6cb0; }
+#helpers-dialog button.helper-unfold { padding: 0; background: none; border-color: transparent; }
+#helpers-dialog :focus-visible:not(h2) { outline-color: #63b3ed; }
+#helpers-dialog input { accent-color: #2b6cb0; }`
 
 /** Must run before Electron is ready. */
 export function prepare(): void {
@@ -237,7 +254,7 @@ export async function startApp(host: AppHost) {
   dashboard.webContents.on('did-finish-load', () => {
     // Stopping the dashboard from inside the app would only blank this panel.
     // Its session list goes too: the projects beside the bar have it. And its header: the bar has the same buttons. The dialogs they open are inside it, so it is emptied, not removed.
-    void dashboard.webContents.insertCSS('#dashboard-stop-box,body>header>h1,#helpers-toggle,#system-strip,#list-pane{display:none!important}body>header{padding:0!important;border:0!important}#status{position:fixed;top:8px;right:20px;z-index:5;background:Canvas}#helpers-dialog::backdrop{background:Canvas!important}')
+    void dashboard.webContents.insertCSS('#dashboard-stop-box,body>header>h1,#helpers-toggle,#system-strip,#list-pane{display:none!important}body>header{padding:0!important;border:0!important}#status{position:fixed;top:8px;right:20px;z-index:5;background:Canvas}#status.running{display:none}#helpers-dialog::backdrop{background:#101214!important}' + HELPERS_PAGE)
   })
   dashboard.setVisible(false)
   window.contentView.addChildView(dashboard)
@@ -479,8 +496,7 @@ export async function startApp(host: AppHost) {
     }
     starting = true
     try {
-      // Checked at every start: the folder may have changed since it was opened.
-      const project = current === null ? await pickProject(programs) : checkProject(current, programs, host.appRoot)
+      const project = current === null ? await pickProject(programs) : checkSavedProject(current, programs, host.appRoot)
       if (project === null) return null
       if (!projects.paths.includes(project)) saved(projects.open(project))
       const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs), project, sessionEnv(host.env, programs, project, host.appRoot), made => addTerminal(made, agentTitle(agent), project))
@@ -572,6 +588,8 @@ export async function startApp(host: AppHost) {
     // Answers when the dialog is closed, however that is done, or when its page goes away.
     await askDashboard(`new Promise(done => {
       const dialog = document.getElementById('${HELPERS_DIALOG}')
+      const back = document.getElementById('helpers-close')
+      if (back !== null) back.textContent = 'Back to Settings'
       document.getElementById('${PANELS.helpers}')?.click()
       if (dialog === null || !dialog.open) done()
       else dialog.addEventListener('close', () => done(), { once: true })

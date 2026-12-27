@@ -377,6 +377,8 @@ async function main() {
     const settings = await until(settingsText, text => /1\.1\.0 available/.test(text) && /up to date/.test(text) && /Clipboard images/.test(text), 30_000)
     check('the settings show each tool, what is newer, and the defaults', /Claude Code\s*1\.0\.0 · 1\.1\.0 available · signed in/.test(settings) && /Codex\s*3\.0\.0 · up to date/.test(settings) && /Clipboard images/.test(settings), settings.slice(0, 400))
     check('OpenCode names its connected provider, as plain text', /OpenCode\n[^\n]* · Fake <b>Cloud<\/b>/.test(settings) && !/private/.test(settings), settings.slice(0, 600))
+    const signs = await run(bar.webContents, '[...document.querySelectorAll("#tools .item")].map(one => one.querySelector(".name").textContent + "=" + one.querySelector(".sign").className.slice(5)).join()')
+    check('each tool has a sign for whether it needs the person', /Claude Code=new/.test(signs) && /Codex=ok/.test(signs), signs)
     check('what is not needed at a glance is folded away', !/Installed at|Show in the top bar|Sign in again/.test(settings), settings.slice(0, 600))
     await click('#more-opencode')
     const unfolded = await until(settingsText, text => /Installed at/.test(text), 5000)
@@ -395,7 +397,11 @@ async function main() {
       const covers = () => dashboard.getVisible() && dashboard.getBounds().x === 0
       await click('#helpers')
       const height = await until(() => dialogHeight('helpers-dialog'), found => found > 0, 8000)
+      // Its rows arrive after it opens.
+      await until(() => run(dashboard.webContents, 'document.querySelector("#helpers-body legend") !== null'), found => found === true, 8000)
       if (process.env.VAJRA_SMOKE_SHOTS) { await sleep(700); writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, 'helpers.png'), (await dashboard.webContents.capturePage()).toPNG()) }
+      const page = await run(dashboard.webContents, '(() => { const one = document.getElementById("helpers-dialog"); const box = one.getBoundingClientRect(); return { fills: box.x === 0 && box.y === 0 && Math.abs(box.width - innerWidth) < 20 && box.height === innerHeight, back: document.getElementById("helpers-close").textContent, colour: getComputedStyle(one).backgroundColor, aligned: document.getElementById("helpers-title").getBoundingClientRect().x === document.querySelector("#helpers-body legend").getBoundingClientRect().x } })()')
+      check('they fill the page like the settings do', page.fills && page.aligned && page.back === 'Back to Settings' && page.colour === 'rgb(16, 18, 20)', JSON.stringify(page))
       check('helpers open inside the settings', height > 0 && covers() && running.state().settings)
       await run(dashboard.webContents, 'document.getElementById("helpers-close").click()')
       await until(async () => covers(), shown => shown === false, 5000)

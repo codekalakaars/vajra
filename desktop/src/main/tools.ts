@@ -429,7 +429,7 @@ export const DEFAULTS = {
 } as const satisfies Record<string, { label: string; about: string; values: readonly string[]; risky: Readonly<Record<string, string>> }>
 export type DefaultName = keyof typeof DEFAULTS
 
-export interface DefaultRow { name: DefaultName; label: string; about: string; values: readonly string[]; value: string }
+export interface DefaultRow { name: DefaultName; label: string; about: string; values: readonly string[]; value: string; /** What the value in force gives up, or null when it gives up nothing. */ risk: string | null }
 
 export function isDefault(name: unknown, value: unknown): name is DefaultName {
   return typeof name === 'string' && Object.hasOwn(DEFAULTS, name) && (DEFAULTS[name as DefaultName].values as readonly unknown[]).includes(value)
@@ -450,7 +450,7 @@ export function readDefaults(output: string): DefaultRow[] | null {
     const value = raw === true ? 'on' : raw === false ? 'off' : raw
     if (!isDefault(name, value)) return []
     const { label, about, values } = DEFAULTS[name]
-    return [{ name, label, about, values, value: value as string }]
+    return [{ name, label, about, values, value: value as string, risk: riskOf(name, value as string) }]
   })
 }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkProject, findExecutable, findPrograms, findUsable, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
+import { checkProject, checkSavedProject, findExecutable, findPrograms, findUsable, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
 
 const root = mkdtempSync(join(tmpdir(), 'vajra-desktop-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -64,6 +64,21 @@ test('a project may not overlap the code vajra runs, wherever the command itself
   const installed = program(join(folder('lib', 'node_modules', '@codekalakaars', 'vajra', 'dist'), 'index.js'), '#!/usr/bin/env node\n')
   writeFileSync(join(root, 'lib', 'node_modules', '@codekalakaars', 'vajra', 'package.json'), '{}')
   assert.throws(() => checkProject(folder('lib', 'node_modules', 'commander'), { vajra: installed, node }), /Vajra/)
+})
+
+test('a project saved earlier is refused once it leads somewhere else', () => {
+  const outer = folder('mono')
+  const saved = checkProject(folder('mono', 'site'), { vajra, node })
+  assert.equal(checkSavedProject(saved, { vajra, node }), saved)
+  // What an agent working in the outer folder could do.
+  const secret = folder('keys')
+  rmSync(saved, { recursive: true })
+  symlinkSync(secret, saved)
+  assert.throws(() => checkSavedProject(saved, { vajra, node }), /is now a link to .*keys/)
+  rmSync(outer, { recursive: true })
+  symlinkSync(root, outer)
+  folder('site')
+  assert.throws(() => checkSavedProject(saved, { vajra, node }), /is now a link to/)
 })
 
 test('a session gets no dashboard tab, no app variables and no in-project PATH', () => {

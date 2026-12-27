@@ -50,12 +50,27 @@ set, that Vajra is used and not followed.
 
 ## Use it
 
-Pick **Shell**, **Claude Code**, **OpenCode** or **Codex**, then the folder the
-agent may work in. The terminal runs `vajra --stop-with-parent <agent>` there,
-and the dashboard on the right is served by the app's own `vajra ui --new`,
-which saves its sign-in token nowhere. Closing a tab or the app ends its
-sessions. If the app is killed, that dashboard closes itself after ten idle
-minutes.
+**Open project** and pick a folder. It stays in the sidebar, and the app opens on the
+last one next time. Then start **Shell**, **Claude Code**, **OpenCode** or **Codex**
+in it: the terminal runs `vajra --stop-with-parent <agent>` there. The tabs are the
+current project's terminals.
+
+Under the project are its sessions, those still running first, including the ones
+started from a terminal. Click the project again for its page with the whole history,
+or a past session to see in the dashboard what it did. The history is Vajra's own
+record: the app sees the 100 newest sessions of all projects together, and Vajra
+deletes old records (`vajra activity prune`). **×** takes a project off the list and
+deletes nothing. Folders where Vajra only ran from a terminal are folded at the end
+of the list.
+
+The dashboard on the right shows the selected session. It is served by the app's own
+`vajra ui --new`, which saves its sign-in token nowhere. The app hides its list of
+sessions, and with it the search and **Remove all**; those are in `vajra ui`. Closing
+a tab or the app ends its sessions. If the app is killed, that dashboard closes itself
+after ten idle minutes.
+
+A project whose folder has since become a link to another place is not started,
+because an agent in a folder above it could have done that.
 
 A folder that overlaps the app, or the Vajra it runs, is refused, because an agent
 there could change what runs outside the sandbox.
@@ -87,12 +102,14 @@ dashboard like any other.
   an administrator can write show the command instead. **Update all** asks once for
   every command, and leaves Vajra out while a session is running. For OpenCode
   it names the connected providers. The arrow on a row shows the rest: where the tool is
-  installed, signing in again, and whether the agent is on the bar. The Settings button shows how many tools are outdated.
+  installed, signing in again, and whether the agent is on the bar. Each row has a sign: green is
+  fine, yellow needs you, red failed, and grey is not installed or cannot be told.
+  The Settings button shows how many tools are outdated.
 - **Helpers**: which agents may help Claude Code and OpenCode, with what, and how much
   a day. It is the dashboard's own Helpers page, shown here. Needs `vajra` 0.0.3.
 - **Defaults for new sessions**: the same as `vajra settings set … --global`, for
   every project and the command line too. A value that loosens sessions is asked
-  about first.
+  about first, and stays marked yellow with what it gives up.
 
 The app checks for newer versions once shortly after it starts, and opening the
 settings asks `registry.npmjs.org`, at most once an hour, by package name only.
