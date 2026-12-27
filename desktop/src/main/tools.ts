@@ -3,8 +3,9 @@
 // change the programs themselves, so they are fixed here and shown to the person before they start.
 
 import { execFile } from 'node:child_process'
-import { accessSync, constants, realpathSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { accessSync, constants, existsSync, realpathSync } from 'node:fs'
+import { basename, delimiter, dirname, join } from 'node:path'
+import { failureReason } from './updates.js'
 import { findExecutable } from './vajra.js'
 
 export const TOOLS = ['vajra', 'claude', 'codex', 'opencode'] as const
@@ -12,9 +13,19 @@ export type ToolId = (typeof TOOLS)[number]
 export const ACTIONS = ['install', 'update', 'login'] as const
 export type ToolAction = (typeof ACTIONS)[number]
 
+export type UpdateState =
+  | { status: 'idle' }
+  | { status: 'queued' }
+  | { status: 'running'; line: string | null }
+  | { status: 'succeeded'; from: string | null; to: string | null; output: string }
+  | { status: 'unchanged'; message: string; output: string }
+  | { status: 'failed'; reason: string; output: string }
+
 interface Tool {
   name: string
   npm: string
+  /** The package older OpenCode releases came in. */
+  legacyNpm?: string
   /** Its own updater, for a copy npm did not install. */
   update: readonly string[] | null
   login: readonly string[] | null
@@ -37,8 +48,8 @@ const DETAILS: Record<ToolId, Tool> = {
     login: ['login'],
     status: { args: ['login', 'status'], read: (code, output) => /not logged in/i.test(output) ? false : code === 0 && /logged in/i.test(output) ? true : null },
   },
-  // It signs in to many providers, so there is no single yes or no.
-  opencode: { name: 'OpenCode', npm: 'opencode-ai', update: ['upgrade'], login: ['auth', 'login'], status: null },
+  // It signs in to many providers, so there is no single yes or no. 2.x and later are @opencode/cli.
+  opencode: { name: 'OpenCode', npm: '@opencode/cli', legacyNpm: 'opencode-ai', update: ['upgrade'], login: ['auth', 'login'], status: null },
 }
 
 export function isTool(value: unknown): value is ToolId {
@@ -64,6 +75,7 @@ export interface ToolState {
   outdated: boolean | null
   signedIn: boolean | null
   canLogin: boolean
+  update: UpdateState
 }
 
 /** Only the number: the rest of what a program prints is not shown. */
@@ -85,25 +97,131 @@ export function isOlder(version: string, latest: string): boolean | null {
   return version.includes('-') && !latest.includes('-') ? true : null
 }
 
+function pathOf(path: string): string {
+  try { return realpathSync(path) } catch { return path }
+}
+
+function hasPackage(path: string, pkg: string): boolean {
+  const marker = `/node_modules/${pkg}/`
+  return path.includes(marker) || pathOf(path).includes(marker)
+}
+
+function packagesOf(id: ToolId): string[] {
+  const { npm, legacyNpm } = DETAILS[id]
+  return legacyNpm === undefined ? [npm] : [npm, legacyNpm]
+}
+
+/** OpenCode 2.x and later come from @opencode/cli; 1.x came from opencode-ai. */
+function openCodePackage(installed?: { version?: string | null; path?: string | null } | null, hint?: string): string {
+  const { npm, legacyNpm } = DETAILS.opencode
+  if (installed == null) return npm
+  if (installed.path == null && installed.version == null) return npm
+  const major = /^(\d+)/.exec(installed.version ?? '')?.[1]
+  if (major !== undefined && Number(major) >= 2) return npm
+  if (installed.path != null && hasPackage(installed.path, npm)) return npm
+  if (hint !== undefined && hasPackage(hint, npm)) return npm
+  return legacyNpm ?? npm
+}
+
+function npmPackage(id: ToolId, installed?: { version?: string | null; path?: string | null } | null): string {
+  return id === 'opencode' ? openCodePackage(installed) : DETAILS[id].npm
+}
+
 /** The npm prefix that holds this copy, or null when npm did not install it. */
 export function npmPrefix(id: ToolId, path: string): string | null {
   let real: string
   try { real = realpathSync(path) } catch { return null }
-  const at = real.indexOf(`/lib/node_modules/${DETAILS[id].npm}/`)
-  return at <= 0 ? null : real.slice(0, at)
+  for (const pkg of packagesOf(id)) {
+    const at = real.indexOf(`/lib/node_modules/${pkg}/`)
+    if (at > 0) return real.slice(0, at)
+  }
+  return null
 }
 
-export type Command = { file: string; args: string[]; text: string } | { manual: string }
+export type Command = { file: string; args: string[]; text: string; lock: string } | { manual: string }
 
 function writable(folder: string): boolean {
   try { accessSync(folder, constants.W_OK); return true } catch { return false }
 }
 
-function npmCommand(id: ToolId, prefix: string, npm: string | null): Command {
-  const text = `npm install -g ${DETAILS[id].npm}@latest`
+function executable(path: string): boolean {
+  try { accessSync(path, constants.X_OK); return true } catch { return false }
+}
+
+function adminOnly(text: string, place: string): Command {
+  return { manual: `${text} changes files in ${place}, which only an administrator can change. In a terminal, run it as an administrator: ${text}` }
+}
+
+function missingManager(manager: string, text: string): Command {
+  return { manual: `${manager} was not found on this machine. In a terminal, run: ${text}` }
+}
+
+function npmCommand(id: ToolId, prefix: string, npm: string | null, pkg: string): Command {
+  const text = `npm install -g ${pkg}@latest`
   if (npm === null) return { manual: `npm was not found on this machine. Install Node.js with npm, then run: ${text}` }
   if (!writable(join(prefix, 'lib', 'node_modules'))) return { manual: `npm installs programs in ${prefix}, which only an administrator can change. In a terminal, run: sudo ${text}` }
-  return { file: npm, args: ['install', '-g', '--prefix', prefix, `${DETAILS[id].npm}@latest`], text }
+  return { file: npm, args: ['install', '-g', '--prefix', prefix, `${pkg}@latest`], text: `npm install -g --prefix ${prefix} ${pkg}@latest`, lock: 'npm' }
+}
+
+function packagePlace(real: string): string {
+  const at = real.indexOf('/node_modules/')
+  return at > 0 ? join(real.slice(0, at), 'node_modules') : dirname(real)
+}
+
+function isPnpmPath(path: string): boolean {
+  const normalized = path.toLowerCase()
+  return normalized.includes('/.local/share/pnpm/') || normalized.includes('/library/pnpm/') || normalized.includes('/local/share/pnpm/') || normalized.includes('/appdata/local/pnpm/') || normalized.includes('/pnpm/global/')
+}
+
+function isBunPath(path: string, real: string): boolean {
+  const all = `${path}\n${real}`
+  return /\/\.bun\/bin\/[^/]+$/.test(path) || /\/\.bun\/(?:bin|install)\//.test(all)
+}
+
+function isYarnPath(path: string, real: string): boolean {
+  const all = `${path}\n${real}`.toLowerCase()
+  return /\/yarn\/(?:data\/)?global\/node_modules\//.test(all)
+}
+
+function voltaHome(path: string, id: ToolId): string | null {
+  const home = dirname(dirname(path))
+  for (const pkg of packagesOf(id)) {
+    if (existsSync(join(home, 'tools', 'image', 'packages', ...pkg.split('/')))) return home
+  }
+  return null
+}
+
+function isMisePath(path: string, env: Record<string, string>): boolean {
+  const normalized = path.replaceAll('\\', '/')
+  if (normalized.includes('/mise/installs/')) return !normalized.includes('/mise/installs/node/')
+  if (normalized.includes('/mise/shims/') || normalized.includes('/mise/command-wrappers/')) return true
+  for (const [name, suffix] of [['MISE_DATA_DIR', 'installs'], ['MISE_SYSTEM_DATA_DIR', 'installs'], ['MISE_DATA_DIR', 'shims'], ['MISE_SYSTEM_DATA_DIR', 'shims']] as const) {
+    const root = env[name]
+    if (root === undefined) continue
+    const base = `${root.replaceAll('\\', '/').replace(/\/+$/, '')}/${suffix}/`
+    if (normalized.startsWith(base) && !normalized.startsWith(`${base}node/`)) return true
+  }
+  for (const name of ['MISE_INSTALLS_DIR', 'MISE_INSTALL_STORE_DIR', 'MISE_SYSTEM_INSTALLS_DIR'] as const) {
+    const root = env[name]
+    if (root !== undefined && normalized.startsWith(`${root.replaceAll('\\', '/').replace(/\/+$/, '')}/`) && !normalized.includes('/installs/node/')) return true
+  }
+  return false
+}
+
+function homebrewOwnership(real: string): { kind: 'formula' | 'cask'; name: string; prefix: string } | null {
+  const match = /^(.*)\/(cellar|caskroom)\/([^/]+)\/[^/]+\//i.exec(real.replaceAll('\\', '/'))
+  if (match === null) return null
+  return { kind: match[2]!.toLowerCase() === 'cellar' ? 'formula' : 'cask', name: match[3]!, prefix: match[1]! }
+}
+
+async function findBrew(prefix: string, search: string, env: Record<string, string>): Promise<string | null> {
+  const beside = join(prefix, 'bin', 'brew')
+  const candidates = [findExecutable('brew', search), executable(beside) ? beside : null].filter((one): one is string => one !== null)
+  for (const brew of candidates) {
+    const found = (await run(brew, ['--prefix'], env)).output.trim()
+    if (found !== '' && pathOf(found) === pathOf(prefix)) return brew
+  }
+  return null
 }
 
 /** What `action` runs, or what to tell the person when the app cannot run it. */
@@ -115,21 +233,87 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
     if (path !== null) return { manual: `${name} is already installed.` }
     const npm = findExecutable('npm', search)
     const prefix = npm === null ? '' : (await run(npm, ['prefix', '-g'], env)).output.trim()
-    return npmCommand(id, prefix, npm)
+    return npmCommand(id, prefix, npm, npmPackage(id))
   }
   if (path === null) return { manual: `${name} is not installed.` }
   if (action === 'login') {
     if (login === null) return { manual: `${name} has no sign-in.` }
-    return { file: path, args: [...login], text: [id, ...login].join(' ') }
+    return { file: path, args: [...login], text: [id, ...login].join(' '), lock: id }
+  }
+  const real = pathOf(path)
+  let pkg = npmPackage(id)
+  if (id === 'opencode') {
+    if (hasPackage(path, DETAILS.opencode.npm)) pkg = DETAILS.opencode.npm
+    else pkg = openCodePackage({ version: readVersion((await run(path, ['--version'], env)).output), path }, path)
+  }
+  if (isMisePath(path, env) || isMisePath(real, env)) {
+    const mise = findExecutable('mise', search) ?? (basename(real) === 'mise' && executable(real) ? real : null)
+    const text = `mise upgrade ${id}`
+    if (mise === null) return missingManager('mise', text)
+    const installed = [path, real].find(one => one.includes('/mise/installs/'))
+    // mise names a tool after where it came from, and only the plain names are known here.
+    if (installed !== undefined && !installed.includes(`/mise/installs/${id}/`)) return { manual: `mise installed this copy of ${name} (${path}) under another name. Update it with "mise upgrade" in a terminal.` }
+    const place = installed === undefined ? dirname(real) : installed.slice(0, installed.indexOf('/mise/installs/') + '/mise/installs'.length)
+    if (!writable(place)) return adminOnly(text, place)
+    return { file: mise, args: ['upgrade', id], text, lock: 'mise' }
+  }
+  if (path.startsWith('/nix/store/') || real.startsWith('/nix/store/')) {
+    return { manual: `This copy of ${name} is in the Nix store, which is read-only. Update it with your Nix configuration.` }
+  }
+  if (isBunPath(path, real)) {
+    const beside = join(dirname(path), 'bun')
+    const bun = findExecutable('bun', search) ?? (executable(beside) ? beside : null)
+    const text = `bun i -g ${pkg}@latest`
+    if (bun === null) return missingManager('bun', text)
+    const place = packagePlace(real)
+    if (!writable(place)) return adminOnly(text, place)
+    return { file: bun, args: ['i', '-g', `${pkg}@latest`], text, lock: 'bun' }
+  }
+  if (isPnpmPath(path) || isPnpmPath(real)) {
+    const pnpm = findExecutable('pnpm', search)
+    const text = `pnpm add -g ${pkg}@latest`
+    if (pnpm === null) return missingManager('pnpm', text)
+    const place = packagePlace(real)
+    if (!writable(place)) return adminOnly(text, place)
+    return { file: pnpm, args: ['add', '-g', `${pkg}@latest`], text, lock: 'pnpm' }
+  }
+  if (isYarnPath(path, real)) {
+    const yarn = findExecutable('yarn', search)
+    const text = `yarn global add ${pkg}@latest`
+    if (yarn === null) return missingManager('yarn', text)
+    const place = packagePlace(real)
+    if (!writable(place)) return adminOnly(text, place)
+    return { file: yarn, args: ['global', 'add', `${pkg}@latest`], text, lock: 'yarn' }
+  }
+  const home = voltaHome(path, id)
+  if (home !== null) {
+    const beside = join(home, 'bin', 'volta')
+    const volta = findExecutable('volta', search) ?? (executable(beside) ? beside : null)
+    const text = `volta install ${pkg}@latest`
+    if (volta === null) return missingManager('volta', text)
+    const place = join(home, 'tools', 'image')
+    if (!writable(place)) return adminOnly(text, place)
+    return { file: volta, args: ['install', `${pkg}@latest`], text, lock: 'volta' }
   }
   const prefix = npmPrefix(id, path)
   if (prefix !== null) {
     // The npm of the same Node, so the copy that is updated is the one in use.
     const beside = findExecutable('npm', join(prefix, 'bin'))
-    return npmCommand(id, prefix, beside ?? findExecutable('npm', search))
+    return npmCommand(id, prefix, beside ?? findExecutable('npm', search), pkg)
+  }
+  const brew = homebrewOwnership(real)
+  if (brew !== null) {
+    const brewPath = await findBrew(brew.prefix, search, env)
+    const args = brew.kind === 'cask' ? ['upgrade', '--cask', brew.name] : ['upgrade', brew.name]
+    const text = `brew ${args.join(' ')}`
+    if (brewPath === null) return missingManager('Homebrew', text)
+    const cellar = join(brew.prefix, brew.kind === 'formula' ? 'Cellar' : 'Caskroom')
+    const place = existsSync(cellar) ? cellar : brew.prefix
+    if (!writable(place)) return adminOnly(text, place)
+    return { file: brewPath, args, text, lock: 'brew' }
   }
   if (update === null) return { manual: `This copy of ${name} (${path}) was not installed with npm. Update it the way it was installed.` }
-  return { file: path, args: [...update], text: [id, ...update].join(' ') }
+  return { file: path, args: [...update], text: [id, ...update].join(' '), lock: id }
 }
 
 function run(file: string, args: readonly string[], env: Record<string, string>, cwd?: string): Promise<{ code: number; output: string }> {
@@ -144,7 +328,7 @@ function run(file: string, args: readonly string[], env: Record<string, string>,
 export async function installed(id: ToolId, env: Record<string, string>, home: string): Promise<ToolState> {
   const { name, login, status } = DETAILS[id]
   const path = findExecutable(id, env.PATH ?? '')
-  const state: ToolState = { id, name, path, version: null, latest: null, outdated: null, signedIn: null, canLogin: login !== null }
+  const state: ToolState = { id, name, path, version: null, latest: null, outdated: null, signedIn: null, canLogin: login !== null, update: { status: 'idle' } }
   if (path === null) return state
   const [version, signed] = await Promise.all([
     run(path, ['--version'], env, home),
@@ -156,9 +340,10 @@ export async function installed(id: ToolId, env: Record<string, string>, home: s
 }
 
 /** The newest release npm lists. It is asked for by package name and told nothing else. */
-export async function latestVersion(id: ToolId, get: typeof fetch = fetch): Promise<string | null> {
+export async function latestVersion(id: ToolId, get: typeof fetch = fetch, installed?: { version?: string | null; path?: string | null } | null): Promise<string | null> {
   try {
-    const answer = await get(`https://registry.npmjs.org/-/package/${DETAILS[id].npm}/dist-tags`, { redirect: 'error', signal: AbortSignal.timeout(10_000) })
+    const pkg = npmPackage(id, installed)
+    const answer = await get(`https://registry.npmjs.org/-/package/${pkg}/dist-tags`, { redirect: 'error', signal: AbortSignal.timeout(10_000) })
     if (!answer.ok) return null
     const { latest } = await answer.json() as { latest?: unknown }
     return typeof latest === 'string' ? readVersion(latest) : null
@@ -169,6 +354,41 @@ export async function latestVersion(id: ToolId, get: typeof fetch = fetch): Prom
 
 export function withLatest(state: ToolState, latest: string | null): ToolState {
   return { ...state, latest, outdated: state.version === null || latest === null ? null : isOlder(state.version, latest) }
+}
+
+export interface UpdateCheck {
+  id: ToolId
+  before: { version: string | null }
+  after: ToolState
+  latest: string | null
+  code: number | null
+  timedOut: boolean
+  output: string
+}
+
+/** Decides what an update did from the version found afterwards, not from the exit code alone. */
+export function decideUpdate(check: UpdateCheck): UpdateState {
+  const { id, after, latest, code, timedOut, output } = check
+  const name = toolName(id)
+  if (timedOut) return { status: 'failed', reason: 'The command took longer than 10 minutes and was stopped.', output }
+  if (after.path === null) {
+    const reason = code === 0 ? `${name} was not found after the command finished.` : failureReason(code, output)
+    return { status: 'failed', reason, output }
+  }
+  if (after.version === null) {
+    const reason = code === 0 ? `Could not read the version of ${name} after the command finished.` : failureReason(code, output)
+    return { status: 'failed', reason, output }
+  }
+  const older = latest !== null && isOlder(after.version, latest) === true
+  const changed = after.version !== check.before.version
+  if (changed && !older) return { status: 'succeeded', from: check.before.version, to: after.version, output }
+  if (code === 0) {
+    const message = older
+      ? changed ? `Updated to ${after.version}, but ${latest} is still newer.` : `Still ${after.version}; ${latest} is available.`
+      : `Still ${after.version}.`
+    return { status: 'unchanged', message, output }
+  }
+  return { status: 'failed', reason: failureReason(code, output), output }
 }
 
 /** The person's defaults for every new session, as `vajra settings` keeps them. */

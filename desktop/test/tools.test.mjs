@@ -49,7 +49,7 @@ test('a copy npm installed is updated with the npm beside it, in the same place'
   assert.equal(npmPrefix('codex', join(root, 'bin/codex')), root)
   assert.equal(npmPrefix('claude', join(root, 'bin/codex')), null)
   assert.deepEqual(await commandFor('codex', 'update', { PATH: join(root, 'bin') }), {
-    file: npm, args: ['install', '-g', '--prefix', root, '@openai/codex@latest'], text: 'npm install -g @openai/codex@latest',
+    file: npm, args: ['install', '-g', '--prefix', root, '@openai/codex@latest'], text: `npm install -g --prefix ${root} @openai/codex@latest`, lock: 'npm',
   })
 })
 
@@ -58,7 +58,7 @@ test('any other copy is updated by its own updater, and Vajra has none', async t
   const claude = program(join(root, 'claude'), '')
   program(join(root, 'vajra'), '')
   const env = { PATH: root }
-  assert.deepEqual(await commandFor('claude', 'update', env), { file: claude, args: ['update'], text: 'claude update' })
+  assert.deepEqual(await commandFor('claude', 'update', env), { file: claude, args: ['update'], text: 'claude update', lock: 'claude' })
   assert.deepEqual((await commandFor('claude', 'login', env)).args, ['auth', 'login'])
   assert.match((await commandFor('vajra', 'update', env)).manual, /not installed with npm/)
   assert.match((await commandFor('vajra', 'login', env)).manual, /no sign-in/)
@@ -74,7 +74,7 @@ test('a missing tool is installed where npm puts programs, and never with sudo',
   mkdirSync(modules, { recursive: true })
   const npm = program(join(root, 'npm'), `printf '%s\\n' '${prefix}'`)
   assert.deepEqual(await commandFor('vajra', 'install', { PATH: root }), {
-    file: npm, args: ['install', '-g', '--prefix', prefix, '@codekalakaars/vajra@latest'], text: 'npm install -g @codekalakaars/vajra@latest',
+    file: npm, args: ['install', '-g', '--prefix', prefix, '@codekalakaars/vajra@latest'], text: `npm install -g --prefix ${prefix} @codekalakaars/vajra@latest`, lock: 'npm',
   })
   chmodSync(modules, 0o555)
   const refused = await commandFor('vajra', 'install', { PATH: root })
@@ -105,6 +105,127 @@ test('the latest version comes from npm, and a failure is no version', async () 
   assert.equal(await latestVersion('claude', answer({ latest: '<b>x</b>' })), null)
   assert.equal(await latestVersion('claude', async () => ({ ok: false })), null)
   assert.equal(await latestVersion('claude', async () => { throw new Error('offline') }), null)
+})
+
+test('a copy from pnpm, bun, yarn, Volta, mise or Homebrew is updated with that manager', async t => {
+  const { root, program } = setUp(t)
+  const pkg = '@anthropic-ai/claude-code@latest'
+
+  const pnpm = program(join(root, 'pnpm-bin/pnpm'), '')
+  const pnpmTool = program(join(root, 'pnpm-home/.local/share/pnpm/claude'), '')
+  assert.deepEqual(await commandFor('claude', 'update', { PATH: `${dirname(pnpmTool)}:${dirname(pnpm)}` }), {
+    file: pnpm, args: ['add', '-g', pkg], text: `pnpm add -g ${pkg}`, lock: 'pnpm',
+  })
+
+  const bun = program(join(root, 'bun-bin/bun'), '')
+  const bunTool = program(join(root, 'bun-home/.bun/bin/claude'), '')
+  assert.deepEqual(await commandFor('claude', 'update', { PATH: `${dirname(bunTool)}:${dirname(bun)}` }), {
+    file: bun, args: ['i', '-g', pkg], text: `bun i -g ${pkg}`, lock: 'bun',
+  })
+
+  const yarn = program(join(root, 'yarn-bin/yarn'), '')
+  const yarnReal = program(join(root, 'yarn-home/yarn/global/node_modules/@anthropic-ai/claude-code/cli.js'), '')
+  symlinkSync(yarnReal, join(root, 'yarn-bin/claude'))
+  assert.deepEqual(await commandFor('claude', 'update', { PATH: join(root, 'yarn-bin') }), {
+    file: yarn, args: ['global', 'add', pkg], text: `yarn global add ${pkg}`, lock: 'yarn',
+  })
+
+  const voltaHome = join(root, 'volta-home')
+  const volta = program(join(voltaHome, 'bin/volta'), '')
+  program(join(voltaHome, 'bin/claude'), '')
+  mkdirSync(join(voltaHome, 'tools/image/packages/@anthropic-ai/claude-code'), { recursive: true })
+  assert.deepEqual(await commandFor('claude', 'update', { PATH: join(voltaHome, 'bin') }), {
+    file: volta, args: ['install', pkg], text: `volta install ${pkg}`, lock: 'volta',
+  })
+
+  const brewPrefix = join(root, 'brew')
+  const brew = program(join(brewPrefix, 'bin/brew'), `printf '%s\\n' '${brewPrefix}'`)
+  const brewReal = program(join(brewPrefix, 'Cellar/claude/1.2.3/bin/claude'), '')
+  mkdirSync(join(root, 'brew-bin'), { recursive: true })
+  symlinkSync(brewReal, join(root, 'brew-bin/claude'))
+  assert.deepEqual(await commandFor('claude', 'update', { PATH: join(root, 'brew-bin') }), {
+    file: brew, args: ['upgrade', 'claude'], text: 'brew upgrade claude', lock: 'brew',
+  })
+
+  const caskPrefix = join(root, 'brew-cask')
+  const caskBrew = program(join(caskPrefix, 'bin/brew'), `printf '%s\\n' '${caskPrefix}'`)
+  const caskReal = program(join(caskPrefix, 'Caskroom/claude-code/1.0.0/bin/claude'), '')
+  mkdirSync(join(root, 'cask-bin'), { recursive: true })
+  symlinkSync(caskReal, join(root, 'cask-bin/claude'))
+  assert.deepEqual(await commandFor('claude', 'update', { PATH: join(root, 'cask-bin') }), {
+    file: caskBrew, args: ['upgrade', '--cask', 'claude-code'], text: 'brew upgrade --cask claude-code', lock: 'brew',
+  })
+
+  const miseBin = join(root, 'mise-bin')
+  const mise = program(join(miseBin, 'mise'), '')
+  const miseTool = program(join(root, 'mise-home/mise/installs/claude/1.0.0/claude'), '')
+  assert.deepEqual(await commandFor('claude', 'update', { PATH: `${dirname(miseTool)}:${miseBin}` }), {
+    file: mise, args: ['upgrade', 'claude'], text: 'mise upgrade claude', lock: 'mise',
+  })
+  const renamed = program(join(root, 'mise-home/mise/installs/npm-anthropic-ai-claude-code/1.0.0/claude'), '')
+  assert.match((await commandFor('claude', 'update', { PATH: `${dirname(renamed)}:${miseBin}` })).manual, /under another name/)
+})
+
+test('a package manager path that needs an administrator, or a missing manager, shows the command', { skip: process.getuid() === 0 }, async t => {
+  const { root, program } = setUp(t)
+  const pnpm = program(join(root, 'pnpm-bin/pnpm'), '')
+  const place = join(root, 'admin/.local/share/pnpm')
+  const tool = program(join(place, 'claude'), '')
+  chmodSync(place, 0o555)
+  try {
+    const refused = await commandFor('claude', 'update', { PATH: `${dirname(tool)}:${dirname(pnpm)}` })
+    assert.match(refused.manual, /only an administrator can change/)
+    assert.match(refused.manual, /pnpm add -g @anthropic-ai\/claude-code@latest/)
+  } finally {
+    chmodSync(place, 0o755)
+  }
+  const missing = await commandFor('claude', 'update', { PATH: dirname(tool) })
+  assert.match(missing.manual, /pnpm was not found/)
+  assert.match(missing.manual, /pnpm add -g @anthropic-ai\/claude-code@latest/)
+})
+
+test('OpenCode 2.x comes from @opencode/cli and 1.x from opencode-ai', async t => {
+  const { root, program } = setUp(t)
+  const asked = []
+  const answer = async url => { asked.push(url); return { ok: true, json: async () => ({ latest: '3.0.0' }) } }
+  await latestVersion('opencode', answer)
+  await latestVersion('opencode', answer, { version: '1.19.6' })
+  await latestVersion('opencode', answer, { version: '2.0.0' })
+  await latestVersion('opencode', answer, { version: '1.19.6', path: '/opt/lib/node_modules/@opencode/cli/bin/opencode' })
+  assert.deepEqual(asked.map(url => url.split('/-/package/')[1]), [
+    '@opencode/cli/dist-tags',
+    'opencode-ai/dist-tags',
+    '@opencode/cli/dist-tags',
+    '@opencode/cli/dist-tags',
+  ])
+
+  const prefix = join(root, 'prefix')
+  mkdirSync(join(prefix, 'lib', 'node_modules'), { recursive: true })
+  const npm = program(join(root, 'npm'), `printf '%s\\n' '${prefix}'`)
+  assert.deepEqual(await commandFor('opencode', 'install', { PATH: root }), {
+    file: npm, args: ['install', '-g', '--prefix', prefix, '@opencode/cli@latest'], text: `npm install -g --prefix ${prefix} @opencode/cli@latest`, lock: 'npm',
+  })
+
+  const oldPrefix = join(root, 'old')
+  const oldReal = program(join(oldPrefix, 'lib/node_modules/opencode-ai/bin/opencode.js'), "printf 'opencode v1.19.6\\n'")
+  const oldNpm = program(join(oldPrefix, 'bin/npm'), '')
+  symlinkSync(oldReal, join(oldPrefix, 'bin/opencode'))
+  assert.deepEqual(await commandFor('opencode', 'update', { PATH: join(oldPrefix, 'bin') }), {
+    file: oldNpm, args: ['install', '-g', '--prefix', oldPrefix, 'opencode-ai@latest'], text: `npm install -g --prefix ${oldPrefix} opencode-ai@latest`, lock: 'npm',
+  })
+
+  const newPrefix = join(root, 'new')
+  const newReal = program(join(newPrefix, 'lib/node_modules/@opencode/cli/bin/opencode.js'), "printf 'opencode v1.19.6\\n'")
+  const newNpm = program(join(newPrefix, 'bin/npm'), '')
+  symlinkSync(newReal, join(newPrefix, 'bin/opencode'))
+  assert.deepEqual(await commandFor('opencode', 'update', { PATH: join(newPrefix, 'bin') }), {
+    file: newNpm, args: ['install', '-g', '--prefix', newPrefix, '@opencode/cli@latest'], text: `npm install -g --prefix ${newPrefix} @opencode/cli@latest`, lock: 'npm',
+  })
+
+  const own = program(join(root, 'own/opencode'), "printf 'opencode v1.19.6\\n'")
+  assert.deepEqual(await commandFor('opencode', 'update', { PATH: dirname(own) }), {
+    file: own, args: ['upgrade'], text: 'opencode upgrade', lock: 'opencode',
+  })
 })
 
 test('the defaults shown are the ones for every project, and only known values are taken', () => {

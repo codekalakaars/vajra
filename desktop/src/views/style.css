@@ -44,3 +44,7 @@ input { vertical-align: -2px; accent-color: #2b6cb0; }
 select { font: inherit; color: inherit; background: #1b1d20; border: 1px solid #444a52; border-radius: 6px; padding: 4px 8px; }
 select:focus-visible, input:focus-visible { outline: 2px solid #63b3ed; outline-offset: 1px; }
 code { font-family: ui-monospace, monospace; }
+.update { margin-top: 4px; }
+.update.ok { color: #68d391; }
+.update.failed { color: #fc8181; }
+pre.output { margin: 6px 0 0; padding: 8px; max-height: 180px; overflow: auto; background: #0c0d0f; border: 1px solid #2e3238; border-radius: 6px; font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

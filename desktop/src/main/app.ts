@@ -13,7 +13,8 @@ import { ALERTS, Attention, fetchSessions, startDashboard, type Address, type Da
 import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
-import { commandFor, defaults, installed, isAction, isDefault, isTool, latestVersion, riskOf, setDefault, toolName, TOOLS, withLatest, type DefaultRow, type ToolAction, type ToolId, type ToolState } from './tools.js'
+import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, riskOf, setDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
+import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
 import { AGENTS, checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
@@ -52,7 +53,7 @@ export interface AppHost extends Usable {
   /** Looks for vajra again, after it was installed or updated. */
   find(): Promise<Usable>
   /** The newest release of a tool; asked of npm unless given. */
-  latest?(id: ToolId): Promise<string | null>
+  latest?(id: ToolId, installed?: { version?: string | null; path?: string | null } | null): Promise<string | null>
   chooseFolder(window: BaseWindow): Promise<string | null>
   confirm(window: BaseWindow, message: string, action: string): Promise<boolean>
   tell(window: BaseWindow, message: string): void
@@ -71,6 +72,16 @@ interface Terminal {
 
 const PANELS = { helpers: 'helpers-toggle', machine: 'system-toggle' } as const
 const LATEST_FOR_MS = 60 * 60 * 1000
+
+type RunnableCommand = Extract<Command, { file: string }>
+
+interface UpdateJob {
+  id: ToolId
+  action: 'install' | 'update'
+  command: RunnableCommand
+  env: Record<string, string>
+  before: string | null
+}
 
 export interface BarState {
   problem: string | null
@@ -133,6 +144,9 @@ export async function startApp(host: AppHost) {
   let checking = false
   let offline = false
   const latest = new Map<ToolId, { version: string; at: number }>()
+  const updates = new Map<ToolId, UpdateState>()
+  const runningUpdates = new Map<ToolId, StartedUpdate>()
+  const updateQueue = new UpdateQueue()
   const prefsFile = join(host.dataDir, 'bar.json')
   const emptyFolder = join(host.dataDir, 'empty')
   mkdirSync(emptyFolder, { recursive: true })
@@ -147,6 +161,7 @@ export async function startApp(host: AppHost) {
   let counts = { waiting: 0, overloaded: 0 }
   let starting = false
   let closed = false
+  let startupCheck: NodeJS.Timeout | null = null
 
   protocol.handle(SCHEME, async request => {
     const url = new URL(request.url)
@@ -228,7 +243,7 @@ export async function startApp(host: AppHost) {
       panels,
       settings: settingsOpen,
       hidden,
-      tools,
+      tools: tools.map(tool => ({ ...tool, update: updates.get(tool.id) ?? { status: 'idle' } as const })),
       defaults: defaultRows,
       vajraInUse: usable.programs?.vajra ?? null,
       checking,
@@ -360,7 +375,7 @@ export async function startApp(host: AppHost) {
     const { programs } = usable
     if (programs === null || closed || changingVajra()) return
     const started = await startDashboard(programs, sessionEnv(host.env, programs, null, host.appRoot), homedir())
-    if (closed) {
+    if (closed || changingVajra()) {
       started.stop()
       return started.exited
     }
@@ -371,10 +386,21 @@ export async function startApp(host: AppHost) {
     void started.exited.then(() => { if (own === started && !closed) loseDashboard() })
     // The one place this view may connect to; see NOWHERE.
     await dashboardSession.setProxy({ mode: 'fixed_servers', proxyRules: NOWHERE, proxyBypassRules: `<-loopback>;${new URL(address.origin).host}` })
+    if (closed || own !== started || changingVajra()) {
+      if (own === started) loseDashboard()
+      else started.stop()
+      return started.exited
+    }
     // A change of fragment alone would not load the page again, and the page signs in only as it loads.
     await dashboard.webContents.loadURL('about:blank')
+    if (closed || own !== started || changingVajra()) {
+      if (own === started) loseDashboard()
+      else started.stop()
+      return started.exited
+    }
     // The reason is not passed on: it would repeat the address, token and all.
     await dashboard.webContents.loadURL(started.address.url).catch(() => { throw new Error('the dashboard page did not load') })
+    if (own !== started || changingVajra()) started.stop()
     layout()
   }
 
@@ -419,6 +445,8 @@ export async function startApp(host: AppHost) {
   }
 
   const toolEnv = (): Record<string, string> => sessionEnv(host.env, usable.programs, null, host.appRoot)
+  const newestOf = (id: ToolId, state: { version?: string | null; path?: string | null } | null): Promise<string | null> =>
+    host.latest === undefined ? latestVersion(id, fetch, state) : host.latest(id, state)
 
   let checks: Promise<void> = Promise.resolve()
   /** Looks at what is installed, then asks npm for the latest versions, at most once an hour unless `again`. */
@@ -439,7 +467,7 @@ export async function startApp(host: AppHost) {
         defaultRows = rows
         publish()
         const old = TOOLS.filter(id => again || Date.now() - (latest.get(id)?.at ?? 0) > LATEST_FOR_MS)
-        const answers = await Promise.all(old.map(async id => ({ id, version: await (host.latest ?? latestVersion)(id) })))
+        const answers = await Promise.all(old.map(async id => ({ id, version: await newestOf(id, found.find(one => one.id === id) ?? null) })))
         for (const { id, version } of answers) if (version !== null) latest.set(id, { version, at: Date.now() })
         if (answers.length > 0) offline = answers.every(answer => answer.version === null)
         tools = found.map(known)
@@ -460,12 +488,18 @@ export async function startApp(host: AppHost) {
     } else if (selected !== null) terminals.get(selected)?.view.webContents.focus()
   }
 
+  function sessionsRunning(): number {
+    return Math.max(watched.filter(one => one.state === 'running').length, [...terminals.values()].filter(terminal => terminal.tool === null && terminal.exited === null).length)
+  }
+
   function changingVajra(): boolean {
+    const status = updates.get('vajra')?.status
+    if (status === 'queued' || status === 'running') return true
     return [...terminals.values()].some(terminal => terminal.tool === 'vajra' && terminal.exited === null)
   }
 
   async function runTool(id: ToolId, action: ToolAction): Promise<number | null> {
-    if (starting || closed) return null
+    if (starting || closed || action !== 'login') return null
     starting = true
     try {
       const name = toolName(id)
@@ -480,21 +514,153 @@ export async function startApp(host: AppHost) {
         host.tell(window, `${name} is already being changed in another tab. Let that finish first.`)
         return null
       }
-      // Its files are in use by every session on the machine, not only the app's.
-      const using = Math.max(watched.filter(one => one.state === 'running').length, [...terminals.values()].filter(terminal => terminal.tool === null && terminal.exited === null).length)
-      if (id === 'vajra' && using > 0) {
-        host.tell(window, `Stop the running session${using === 1 ? '' : 's'} first (${using}). Updating Vajra replaces files they are using.`)
-        return null
-      }
       if (!await host.confirm(window, `Run "${command.text}"?\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return null
-      const label = `${action === 'login' ? 'Sign in to' : action === 'install' ? 'Install' : 'Update'} ${name} · not sandboxed`
-      if (id === 'vajra') loseDashboard()
-      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, label, id))
+      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, `Sign in to ${name} · not sandboxed`, id))
       select(key)
       return key
     } catch (error) {
       host.tell(window, error instanceof Error ? error.message : String(error))
       return null
+    } finally {
+      starting = false
+    }
+  }
+
+  function enqueueUpdates(jobs: UpdateJob[]): void {
+    const runnable = jobs.filter(job => !updateQueue.isActive(job.id))
+    if (runnable.length === 0) return
+    for (const job of runnable) updates.set(job.id, { status: 'queued' })
+    if (runnable.some(job => job.id === 'vajra')) loseDashboard()
+    publish()
+    for (const job of runnable) {
+      void updateQueue.run(job.id, job.command.lock, () => {
+        updates.set(job.id, { status: 'queued' })
+        publish()
+      }, () => performUpdate(job)).catch(() => {})
+    }
+  }
+
+  async function performUpdate(job: UpdateJob): Promise<void> {
+    if (closed) return
+    const { id, command, env, before } = job
+    updates.set(id, { status: 'running', line: null })
+    publish()
+    const started = startUpdate(command.file, command.args, {
+      cwd: homedir(),
+      env,
+      onProgress: line => {
+        if (closed) return
+        updates.set(id, { status: 'running', line })
+        publish()
+      },
+    })
+    runningUpdates.set(id, started)
+    try {
+      const result = await started.result
+      if (closed) return
+      const after = await installed(id, env, homedir())
+      if (closed) return
+      const newest = await newestOf(id, after)
+      if (closed) return
+      if (newest !== null) latest.set(id, { version: newest, at: Date.now() })
+      const next = decideUpdate({ id, before: { version: before }, after, latest: newest, code: result.code, timedOut: result.timedOut, output: result.output })
+      if (id === 'vajra') {
+        // While the files are being replaced no session may start and the dashboard stays stopped.
+        usable = await host.find()
+        if (closed) return
+        updates.set(id, next)
+        publish()
+        void poll()
+      } else {
+        updates.set(id, next)
+        publish()
+      }
+    } catch (error) {
+      if (!closed) {
+        updates.set(id, { status: 'failed', reason: error instanceof Error ? error.message : String(error), output: '' })
+        publish()
+      }
+    } finally {
+      runningUpdates.delete(id)
+    }
+    if (!closed) await checkTools(false)
+  }
+
+  async function updateOne(id: ToolId, action: 'install' | 'update'): Promise<void> {
+    if (closed) return
+    if (updateQueue.isActive(id)) {
+      host.tell(window, `${toolName(id)} is already being updated. Let that finish first.`)
+      return
+    }
+    if (starting) return
+    starting = true
+    try {
+      const name = toolName(id)
+      const env = toolEnv()
+      const command = await commandFor(id, action, env)
+      if (closed) return
+      if ('manual' in command) {
+        host.tell(window, command.manual)
+        return
+      }
+      // Its files are in use by every session on the machine, not only the app's.
+      if (id === 'vajra') {
+        const using = sessionsRunning()
+        if (using > 0) {
+          host.tell(window, `Stop the running session${using === 1 ? '' : 's'} first (${using}). Updating Vajra replaces files they are using.`)
+          return
+        }
+      }
+      if (!await host.confirm(window, `Run "${command.text}"?\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return
+      if (updateQueue.isActive(id)) return
+      const before = action === 'install' ? null : tools.find(tool => tool.id === id)?.version ?? null
+      enqueueUpdates([{ id, action, command, env, before }])
+    } catch (error) {
+      host.tell(window, error instanceof Error ? error.message : String(error))
+    } finally {
+      starting = false
+    }
+  }
+
+  async function updateAll(): Promise<void> {
+    if (closed || starting) return
+    starting = true
+    try {
+      const env = toolEnv()
+      const outdated = tools.filter(tool => tool.outdated === true)
+      const jobs: UpdateJob[] = []
+      const notes: string[] = []
+      let vajraBlocked = false
+      for (const tool of outdated) {
+        if (updateQueue.isActive(tool.id)) {
+          notes.push(`${tool.name} is already being updated.`)
+          continue
+        }
+        if (tool.id === 'vajra' && sessionsRunning() > 0) {
+          vajraBlocked = true
+          continue
+        }
+        const command = await commandFor(tool.id, 'update', env)
+        if (closed) return
+        if ('manual' in command) {
+          notes.push(command.manual)
+          continue
+        }
+        jobs.push({ id: tool.id, action: 'update', command, env, before: tool.version })
+      }
+      if (jobs.length === 0) {
+        const lines = [...(vajraBlocked ? ['Vajra is not updated while a session is running.'] : []), ...notes]
+        host.tell(window, lines.length === 0 ? 'There is nothing to update.' : `Nothing was updated. ${lines.join(' ')}`)
+        return
+      }
+      const lines = jobs.map(job => `- ${job.command.text}`)
+      if (vajraBlocked) lines.push('Vajra is not updated while a session is running.')
+      for (const note of notes) lines.push(note)
+      const message = `Run these commands?\n\n${lines.join('\n')}\n\nThey work on the programs themselves, so they run outside the sandbox.`
+      if (!await host.confirm(window, message, 'Run all') || closed) return
+      enqueueUpdates(jobs)
+    } catch (error) {
+      host.tell(window, error instanceof Error ? error.message : String(error))
     } finally {
       starting = false
     }
@@ -568,7 +734,12 @@ export async function startApp(host: AppHost) {
   handle('bar:panel', name => { if (name === 'helpers' || name === 'machine') void openPanel(name) })
   handle('bar:settings', () => toggleSettings())
   handle('bar:check', () => { void checkTools(true) })
-  handle('bar:tool', (id, action) => { if (isTool(id) && isAction(action)) void runTool(id, action) })
+  handle('bar:update-all', () => { void updateAll() })
+  handle('bar:tool', (id, action) => {
+    if (!isTool(id) || !isAction(action)) return
+    if (action === 'login') void runTool(id, action)
+    else void updateOne(id, action)
+  })
   handle('bar:show-agent', (agent, shown) => { if (isAgent(agent) && typeof shown === 'boolean') showAgent(agent, shown) })
   handle('bar:default', (name, value) => { void changeDefault(name, value) })
 
@@ -576,7 +747,13 @@ export async function startApp(host: AppHost) {
     if (closed) return
     closed = true
     clearInterval(timer)
-    await sessions.closeAll()
+    if (startupCheck !== null) clearTimeout(startupCheck)
+    const stopped = [...runningUpdates.values()]
+    for (const one of stopped) one.stop()
+    await Promise.all([
+      sessions.closeAll(),
+      Promise.all(stopped.map(one => one.result)),
+    ])
     // One still starting stops itself once it sees the app is closed.
     await connecting.catch(() => {})
     own?.stop()
@@ -609,7 +786,12 @@ export async function startApp(host: AppHost) {
     if (asking) return
     asking = true
     const count = sessions.running().length
-    void (count === 0 ? Promise.resolve(true) : host.confirm(window, `Quit and stop ${count} running session${count === 1 ? '' : 's'}?`, 'Quit'))
+    const activeUpdates = [...updates.values()].filter(one => one.status === 'queued' || one.status === 'running').length
+    const parts: string[] = []
+    if (count > 0) parts.push(`${count} running session${count === 1 ? '' : 's'}`)
+    if (activeUpdates > 0) parts.push(`${activeUpdates} running update${activeUpdates === 1 ? '' : 's'}`)
+    const message = parts.length === 0 ? null : `Quit and stop ${parts.join(' and ')}?`
+    void (message === null ? Promise.resolve(true) : host.confirm(window, message, 'Quit'))
       .then(async yes => { if (yes) { await shutdown(); app.quit() } })
       .finally(() => { asking = false })
   })
@@ -619,6 +801,7 @@ export async function startApp(host: AppHost) {
   await bar.webContents.loadURL(barUrl)
   publish()
   const timer = setInterval(() => void poll(), host.pollMs)
+  startupCheck = setTimeout(() => { if (!closed) void checkTools(false) }, 1000)
   void poll()
 
   return { window, bar, dashboard, terminals, sessions, newSession, closeSession, select, poll, state, shutdown, reloadPages, restartDashboard, paste, address: () => address }

@@ -79,17 +79,20 @@ dashboard like any other.
 
 - **Vajra and agents**: the version of `vajra`, Claude Code, Codex and OpenCode on this
   machine, whether npm lists a newer one, and buttons to install, update and sign in.
-  Each button shows its command first and runs it in a tab. These commands run
-  outside the sandbox, because they change the programs themselves. A copy npm
-  installed is updated with npm, any other by its own updater; where only an
-  administrator can write, the app shows the command instead of running it. Vajra
-  is not updated while a session is running. An agent can be taken off the bar.
+  Each button shows its command first. Installing and updating run outside the
+  sandbox, with their progress and result beside the tool. **Show details** shows
+  what the command printed, and **Try again** retries a failure. Signing in runs in a
+  tab of its own. A copy npm, pnpm, bun, yarn, Volta, Homebrew or mise installed is
+  updated with that manager; other copies use their own updater; Nix and places only
+  an administrator can write show the command instead. **Update all** asks once for
+  every command, and leaves Vajra out while a session is running. An agent can be
+  taken off the bar. The Settings button shows how many tools are outdated.
 - **Defaults for new sessions**: the same as `vajra settings set … --global`, for
   every project and the command line too. A value that loosens sessions is asked
   about first.
 
-Opening the settings asks `registry.npmjs.org` for the latest versions, at most once
-an hour, by package name only.
+The app checks for newer versions once shortly after it starts, and opening the
+settings asks `registry.npmjs.org`, at most once an hour, by package name only.
 
 ## What separates the parts
 

@@ -5,11 +5,11 @@
 import { app, clipboard } from 'electron'
 import { createSocket } from 'node:dgram'
 import { createServer } from 'node:net'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from '../../dist/main/app.js'
-import { findUsable } from '../../dist/main/vajra.js'
+import { findExecutable, findUsable } from '../../dist/main/vajra.js'
 
 // The folder is made and removed by run.mjs: the window engine writes into it while it exits.
 const root = process.env.VAJRA_SMOKE_ROOT
@@ -24,15 +24,43 @@ writeFileSync(join(fakes, 'claude.version'), '1.0.0')
 for (const name of ['claude', 'codex', 'opencode']) {
   writeFileSync(join(fakes, name), `#!/bin/sh
 at='${fakes}/${name}.version'
+next='${fakes}/${name}.next'
+fail='${fakes}/${name}.fail'
 case "$1" in
   --version) cat "$at" 2>/dev/null || printf '3.0.0\\n' ;;
-  update) printf 'inside=%s\\n' "\${VAJRA_GUARD:-no}"; printf '1.1.0' > "$at"; printf 'fake update done\\n' ;;
+  update|upgrade)
+    printf 'inside=%s\\n' "\${VAJRA_GUARD:-no}"
+    i=1
+    while [ "$i" -le 3 ]; do
+      printf 'step %s\\n' "$i"
+      sleep 1
+      i=$((i+1))
+    done
+    if [ -f "$fail" ]; then
+      printf 'fake failure reason\\n' >&2
+      exit 1
+    fi
+    printf 'fake update done\\n'
+    if [ -f "$next" ]; then cat "$next" > "$at"; else printf '1.1.0' > "$at"; fi
+    ;;
   auth) printf '{"loggedIn": true}\\n' ;;
 esac
 `)
   chmodSync(join(fakes, name), 0o755)
 }
-const env = { ...process.env, PATH: `${fakes}:${process.env.PATH}`, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
+// And an installed vajra with its own npm, which stand in front of the real ones. The app itself runs the real vajra.
+const realVajra = process.env.VAJRA_DESKTOP_VAJRA ?? findExecutable('vajra', process.env.PATH)
+const prefix = join(root, 'prefix')
+const installedVajra = join(prefix, 'lib/node_modules/@codekalakaars/vajra')
+mkdirSync(installedVajra, { recursive: true })
+mkdirSync(join(prefix, 'bin'))
+writeFileSync(join(prefix, 'version'), '0.0.1')
+writeFileSync(join(installedVajra, 'cli.js'), `#!/bin/sh\ncat '${prefix}/version'\n`)
+writeFileSync(join(prefix, 'bin/npm'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${prefix}/asked'\nsleep 3\nprintf '3.0.0' > '${prefix}/version'\n`)
+for (const file of [join(installedVajra, 'cli.js'), join(prefix, 'bin/npm')]) chmodSync(file, 0o755)
+symlinkSync(join(installedVajra, 'cli.js'), join(prefix, 'bin/vajra'))
+symlinkSync(findExecutable('node', process.env.PATH), join(prefix, 'bin/node'))
+const env = { ...process.env, VAJRA_DESKTOP_VAJRA: realVajra, PATH: `${prefix}/bin:${fakes}:${process.env.PATH}`, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
 
 // With a display to reach, this run would open windows on it and write over the person's clipboard.
 if (process.env.DISPLAY !== undefined || process.env.WAYLAND_DISPLAY !== undefined) {
@@ -129,6 +157,11 @@ async function main() {
     check('the dashboard signed in and left no token in its address', await until(() => run(dashboard.webContents, 'location.hash + "|" + document.body.innerText'), text => text.startsWith('|') && !/sign-in|fresh sign/i.test(text)) !== undefined)
     check('the bar view is sandboxed', sandboxed(bar.webContents))
     check('the dashboard view is sandboxed', sandboxed(dashboard.webContents))
+
+    const startup = await until(async () => { await running.poll(); return running.state() }, state => state.tools.length === 4 && !state.checking, 30_000)
+    const outdatedCount = startup.tools.filter(tool => tool.outdated === true).length
+    const countLabel = await until(() => run(bar.webContents, 'document.getElementById("settings").textContent'), text => text === `Settings · ${outdatedCount}`, 10_000)
+    check('the settings button shows how many tools are outdated', outdatedCount > 0 && countLabel === `Settings · ${outdatedCount}`, `${outdatedCount} ${countLabel}`)
 
     const key = await run(bar.webContents, 'window.vajraBar.start("shell")').then(() => until(async () => [...running.terminals.keys()][0], found => found !== undefined))
     check('the bar starts a shell', key !== undefined)
@@ -323,12 +356,17 @@ async function main() {
 
     const settingsText = () => run(bar.webContents, 'document.getElementById("settings-page").innerText')
     const click = (selector) => run(bar.webContents, `document.querySelector(${JSON.stringify(selector)}).click()`)
+    const checkNow = async () => {
+      await until(() => run(bar.webContents, 'document.getElementById("check").disabled'), disabled => disabled === false, 10_000)
+      await click('#check')
+    }
     await click('#settings')
     const settings = await until(settingsText, text => /1\.1\.0 available/.test(text) && /up to date/.test(text) && /Clipboard images/.test(text), 30_000)
     check('the settings show each tool, what is newer, and the defaults', /Claude Code\s*1\.0\.0\s*1\.1\.0 available\s*signed in/.test(settings) && /Codex\s*3\.0\.0\s*up to date/.test(settings) && /Clipboard images/.test(settings), settings.slice(0, 400))
     check('the settings cover the terminal and the dashboard', [dashboard, running.terminals.get(key).view].every(view => !view.getVisible()))
 
-    if (process.env.VAJRA_SMOKE_SHOTS) writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, 'settings.png'), (await bar.webContents.capturePage()).toPNG())
+    const shot = async name => { if (process.env.VAJRA_SMOKE_SHOTS) writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, `${name}.png`), (await bar.webContents.capturePage()).toPNG()) }
+    await shot('settings')
     await sleep(3000)
     check('the machine stays on the bar while the settings are open', /Machine/.test(await barText()), JSON.stringify([running.state().panels, await run(dashboard.webContents, '(() => { const one = document.getElementById("system-toggle"); return [one.hidden, one.textContent, document.visibilityState, document.getElementById("status").textContent] })()')]))
     const said = asked.length
@@ -338,17 +376,53 @@ async function main() {
     await sleep(500)
     check('an update shows its command first, and refusing runs nothing', /Run "claude update"/.test(asked.at(-1)) && readFileSync(join(fakes, 'claude.version'), 'utf-8') === '1.0.0' && running.terminals.size === 1, String(asked.at(-1)))
     const told = messages.length
-    await click('[aria-label="Update Vajra"], [aria-label="Install Vajra"]')
+    await click('[aria-label="Update Vajra"]')
     const refusal = await until(async () => messages.slice(told).join(), text => text !== '', 10_000)
-    check('Vajra is not updated under a running session', /Stop the running session|not installed with npm|administrator/.test(refusal), refusal)
+    check('Vajra is not updated under a running session', /Stop the running session/.test(refusal), refusal)
     answer = true
+    const rowText = () => run(bar.webContents, 'document.getElementById("tools").innerText')
     await click('[aria-label="Update Claude Code"]')
-    const toolKey = await until(async () => [...running.terminals.keys()].find(one => one !== key), found => found !== undefined, 10_000)
-    const updating = await until(() => run(running.terminals.get(toolKey).view.webContents, 'window.vajraScreen()'), text => /session ended|ended with/.test(text), 15_000)
-    check('an update runs in a tab of its own, outside the sandbox', /inside=no/.test(updating) && /fake update done/.test(updating), updating.trim().slice(0, 200))
-    await running.closeSession(toolKey, false)
-    await click('#settings')
-    check('after an update the new version is shown', await until(settingsText, text => /Claude Code\s*1\.1\.0\s*up to date/.test(text), 20_000).then(text => /Claude Code\s*1\.1\.0\s*up to date/.test(text)))
+    const progress = await until(rowText, text => /Claude Code/.test(text) && /Updating…/.test(text) && /step [123]/.test(text), 15_000)
+    check('an update shows its progress in its row', /Updating…/.test(progress) && /step [123]/.test(progress), progress.slice(0, 300))
+    const updated = await until(settingsText, text => /Claude Code\s*1\.1\.0\s*up to date/.test(text) && /Updated 1\.0\.0 → 1\.1\.0/.test(text), 20_000)
+    check('after an update the new version is shown', /Claude Code\s*1\.1\.0\s*up to date/.test(updated) && /Updated 1\.0\.0 → 1\.1\.0/.test(updated), updated.slice(0, 300))
+    await click('#details-claude')
+    const details = await until(settingsText, text => /inside=no/.test(text) && /fake update done/.test(text), 5000)
+    check('an update runs in its row, outside the sandbox', /inside=no/.test(details) && /fake update done/.test(details) && running.terminals.size === 1, details.slice(0, 400))
+
+    writeFileSync(join(fakes, 'codex.version'), '2.0.0')
+    writeFileSync(join(fakes, 'codex.fail'), '')
+    await checkNow()
+    const codexOutdated = await until(settingsText, text => /Codex\s*2\.0\.0\s*3\.0\.0 available/.test(text), 20_000)
+    check('a newly outdated tool is shown after checking', /Codex\s*2\.0\.0\s*3\.0\.0 available/.test(codexOutdated), codexOutdated.slice(0, 400))
+    const beforeFail = asked.length
+    await click('[aria-label="Update Codex"]')
+    await until(async () => asked.length, count => count > beforeFail, 10_000)
+    const failed = await until(settingsText, text => /Update failed: Exited with code 1: fake failure reason/.test(text) && /Try again/.test(text), 20_000)
+    check('a failed update shows its reason and Try again', /Update failed: Exited with code 1: fake failure reason/.test(failed) && /Try again/.test(failed), failed.slice(0, 400))
+    await click('#details-codex')
+    const failureDetails = await until(settingsText, text => /inside=no/.test(text) && /fake failure reason/.test(text), 5000)
+    check('a failed update shows what the command printed', /inside=no/.test(failureDetails) && /fake failure reason/.test(failureDetails) && /step 3/.test(failureDetails), failureDetails.slice(0, 400))
+
+    await sleep(300)
+    await shot('updates')
+    rmSync(join(fakes, 'codex.fail'), { force: true })
+    writeFileSync(join(fakes, 'codex.next'), '3.0.0')
+    writeFileSync(join(fakes, 'opencode.version'), '2.0.0')
+    writeFileSync(join(fakes, 'opencode.next'), '3.0.0')
+    await checkNow()
+    const bothOutdated = await until(settingsText, text => /Codex\s*2\.0\.0\s*3\.0\.0 available/.test(text) && /OpenCode\s*2\.0\.0\s*3\.0\.0 available/.test(text), 20_000)
+    check('Update all is shown when tools are outdated', /OpenCode\s*2\.0\.0\s*3\.0\.0 available/.test(bothOutdated) && await run(bar.webContents, '!document.getElementById("update-all").hidden') === true, bothOutdated.slice(0, 400))
+    const beforeAll = asked.length
+    await click('#update-all')
+    await until(async () => asked.length, count => count > beforeAll, 10_000)
+    await sleep(500)
+    const allAsk = asked.at(-1)
+    check('Update all asks once with every command', asked.length === beforeAll + 1 && /codex update/.test(allAsk) && /opencode upgrade/.test(allAsk) && /Vajra is not updated while a session is running/.test(allAsk), allAsk)
+    const allProgress = await until(settingsText, text => /Codex/.test(text) && /OpenCode/.test(text) && /Updating…/.test(text), 15_000)
+    check('Update all shows progress in each row', /Updating…/.test(allProgress), allProgress.slice(0, 300))
+    const doneAll = await until(settingsText, text => /Codex\s*3\.0\.0\s*up to date/.test(text) && /OpenCode\s*3\.0\.0\s*up to date/.test(text) && (text.match(/Updated 2\.0\.0 → 3\.0\.0/g) ?? []).length >= 2, 30_000)
+    check('Update all updates each tool in its row', /Codex\s*3\.0\.0\s*up to date/.test(doneAll) && /OpenCode\s*3\.0\.0\s*up to date/.test(doneAll) && (doneAll.match(/Updated 2\.0\.0 → 3\.0\.0/g) ?? []).length >= 2, doneAll.slice(0, 500))
 
     const pick = (name, value) => run(bar.webContents, `(() => { const list = document.getElementById("default-${name}"); list.value = "${value}"; list.dispatchEvent(new Event("change")) })()`)
     const shownDefault = name => run(bar.webContents, `document.getElementById("default-${name}").value`)
@@ -392,6 +466,20 @@ async function main() {
 
     await running.closeSession(key, false)
     check('closing a terminal ends its session', await until(async () => !alive(pid) && leftovers().length === 0, done => done === true, 15_000) === true, leftovers().join(' ; '))
+
+    await until(async () => { await running.poll(); return run(dashboard.webContents, 'document.body.innerText') }, () => true)
+    await click('#settings')
+    const beforeVajra = asked.length
+    // The dashboard may count the closed session as running for a moment longer.
+    await until(async () => { if (asked.length === beforeVajra) await click('[aria-label="Update Vajra"]'); await sleep(1000); return asked.length }, count => count > beforeVajra, 20_000)
+    check('updating Vajra shows the whole command', asked.at(-1).includes(`npm install -g --prefix ${prefix} @codekalakaars/vajra@latest`), asked.at(-1))
+    const during = await until(async () => running.state().tools.find(tool => tool.id === 'vajra').update.status, status => status === 'running', 5000)
+    const toldBefore = messages.length
+    const none = await running.newSession('shell')
+    check('no session starts and the dashboard is stopped while Vajra is updated', during === 'running' && none === null && /being updated/.test(messages.slice(toldBefore).join()) && running.address() === null, JSON.stringify([during, none, running.address() === null]))
+    const vajraDone = await until(settingsText, text => /Updated 0\.0\.1 → 3\.0\.0/.test(text), 20_000)
+    const back = await until(async () => running.address(), one => one !== null, 20_000)
+    check('after Vajra is updated the dashboard comes back', /Updated 0\.0\.1 → 3\.0\.0/.test(vajraDone) && back !== null && readFileSync(join(prefix, 'asked'), 'utf-8').trim() === `install -g --prefix ${prefix} @codekalakaars/vajra@latest`)
 
     await running.newSession('shell')
     const second = [...running.terminals.keys()][0]

@@ -20,6 +20,7 @@ export const CHANNELS = {
   'bar:panel': 'bar',
   'bar:settings': 'bar',
   'bar:check': 'bar',
+  'bar:update-all': 'bar',
   'bar:tool': 'bar',
   'bar:show-agent': 'bar',
   'bar:default': 'bar',

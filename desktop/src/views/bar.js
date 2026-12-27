@@ -2,6 +2,9 @@
 (() => {
   const bridge = window.vajraBar
   const at = id => document.getElementById(id)
+  const openDetails = new Set()
+  let drawn = ''
+  let lastState = null
 
   function make(tag, className, text) {
     const element = document.createElement(tag)
@@ -18,6 +21,17 @@
     return element
   }
 
+  function updateText(tool, update) {
+    switch (update.status) {
+      case 'queued': return 'Waiting for another update…'
+      case 'running': return `${tool.path === null ? 'Installing…' : 'Updating…'} ${update.line ?? ''}`.trim()
+      case 'succeeded': return update.from === null ? `Installed ${update.to ?? 'the latest version'}` : `Updated ${update.from} → ${update.to}`
+      case 'unchanged': return update.message
+      case 'failed': return `${tool.path === null ? 'Install' : 'Update'} failed: ${update.reason}`
+      default: return null
+    }
+  }
+
   function toolRow(tool, state) {
     const row = make('div', 'row')
     const about = make('div', 'about')
@@ -29,6 +43,29 @@
     else if (tool.signedIn === false) title.append(make('span', 'badge new', 'not signed in'))
     about.append(title, make('div', 'quiet path', tool.path ?? 'Not found on this machine'))
     if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) about.append(make('div', 'quiet path', `This app is running another copy: ${state.vajraInUse}`))
+
+    const update = tool.update ?? { status: 'idle' }
+    const text = updateText(tool, update)
+    if (text !== null) {
+      const className = update.status === 'failed' ? 'update failed' : update.status === 'succeeded' ? 'update ok' : 'update'
+      about.append(make('div', className, text))
+    }
+    if (update.status === 'succeeded' || update.status === 'unchanged' || update.status === 'failed') {
+      const shown = openDetails.has(tool.id)
+      const details = button(shown ? 'Hide details' : 'Show details', `${shown ? 'Hide' : 'Show'} details for ${tool.name}`, () => {
+        if (openDetails.has(tool.id)) openDetails.delete(tool.id)
+        else openDetails.add(tool.id)
+        drawn = ''
+        if (lastState !== null) renderSettings(lastState)
+      })
+      details.id = `details-${tool.id}`
+      about.append(details)
+      if (shown) {
+        const output = make('pre', 'output')
+        output.textContent = update.output
+        about.append(output)
+      }
+    }
     row.append(about)
 
     if (tool.id !== 'vajra' && tool.path !== null) {
@@ -40,15 +77,24 @@
       label.append(box, ' Show in bar')
       row.append(label)
     }
-    const act = (text, action, main) => {
-      const element = button(text, `${text} ${tool.name}`, () => bridge.tool(tool.id, action))
-      if (main) element.classList.add('main')
-      row.append(element)
-    }
-    if (tool.path === null) act('Install', 'install', true)
-    else {
-      if (tool.canLogin) act(tool.signedIn === true ? 'Sign in again' : 'Sign in', 'login', tool.signedIn === false)
-      if (tool.outdated !== false) act('Update', 'update', tool.outdated === true)
+    const busy = update.status === 'queued' || update.status === 'running'
+    if (!busy) {
+      const act = (text, action, main) => {
+        const element = button(text, `${text} ${tool.name}`, () => {
+          if (action !== 'login') openDetails.delete(tool.id)
+          bridge.tool(tool.id, action)
+        })
+        if (main) element.classList.add('main')
+        row.append(element)
+      }
+      if (tool.path === null) {
+        if (update.status === 'failed') act('Try again', 'install', true)
+        else act('Install', 'install', true)
+      } else {
+        if (tool.canLogin) act(tool.signedIn === true ? 'Sign in again' : 'Sign in', 'login', tool.signedIn === false)
+        if (update.status === 'failed') act('Try again', 'update', true)
+        else if (tool.outdated !== false) act('Update', 'update', tool.outdated === true)
+      }
     }
     return row
   }
@@ -75,18 +121,18 @@
     return row
   }
 
-  let drawn = ''
   function renderSettings(state) {
     at('settings-page').hidden = !state.settings
     at('empty').hidden = state.settings
     at('settings').setAttribute('aria-pressed', String(state.settings))
     at('check').disabled = state.checking
+    at('update-all').hidden = !state.tools.some(tool => tool.outdated === true && !['queued', 'running'].includes(tool.update.status))
     at('checked').textContent = state.checking ? 'Checking…' : state.offline ? 'Could not reach npm for the latest versions' : ''
     // Drawn again only when something changed, so an update every two seconds takes no focus or open list away.
     const now = JSON.stringify([state.tools, state.defaults, state.hidden, state.vajraInUse, state.checking])
     if (now === drawn) return
     drawn = now
-    const focused = document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.id
+    const focused = document.activeElement?.id || document.activeElement?.getAttribute('aria-label')
     at('tools').replaceChildren(...state.tools.map(tool => toolRow(tool, state)))
     if (state.tools.length === 0) at('tools').append(make('p', 'quiet', 'Looking…'))
     at('defaults').replaceChildren(...(state.defaults ?? []).map(defaultRow))
@@ -95,6 +141,7 @@
   }
 
   function render(state) {
+    lastState = state
     const problem = at('problem')
     problem.textContent = state.problem ?? ''
     problem.hidden = state.problem === null
@@ -117,6 +164,8 @@
     at('machine').textContent = state.panels.machine?.text ?? ''
     at('machine').className = state.panels.machine?.warn ? 'warn' : 'ok'
     at('dashboard').setAttribute('aria-pressed', String(state.dashboard && !state.settings))
+    const outdated = state.tools.filter(tool => tool.outdated === true).length
+    at('settings').textContent = outdated > 0 ? `Settings · ${outdated}` : 'Settings'
     renderSettings(state)
   }
 
@@ -127,6 +176,7 @@
   at('settings').onclick = () => bridge.settings()
   at('settings-close').onclick = () => bridge.settings()
   at('check').onclick = () => bridge.check()
+  at('update-all').onclick = () => bridge.updateAll()
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && !at('settings-page').hidden) bridge.settings() })
   bridge.onState(render)
   bridge.state().then(render)

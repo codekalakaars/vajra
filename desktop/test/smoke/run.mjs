@@ -17,6 +17,8 @@ function start(extra, stdio) {
   const env = { ...process.env, VAJRA_SMOKE_ROOT: root, ...extra }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
+  // A terminal opened by an Electron app sets this, which would run Electron as Node instead.
+  delete env.ELECTRON_RUN_AS_NODE
   return spawn(electron, ['--ozone-platform=headless', main], { env, stdio })
 }
 
