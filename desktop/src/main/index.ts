@@ -1,8 +1,9 @@
 import { app, dialog, Notification } from 'electron'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from './app.js'
-import { findUsable } from './vajra.js'
+import { joinPaths } from './tools.js'
+import { findUsable, loginShellPath } from './vajra.js'
 
 try {
   prepare()
@@ -18,10 +19,14 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(async () => {
     // Installed, the app is the whole folder around its program, not only the archive its code is in.
     const appRoot = app.isPackaged ? dirname(process.execPath) : fileURLToPath(new URL('../..', import.meta.url))
+    // Started from the applications menu, the app has none of what a shell's own files add to PATH.
+    const env = { ...process.env, PATH: joinPaths(process.env.PATH ?? '', await loginShellPath(process.env)) }
     const running = await startApp({
-      ...await findUsable(process.env),
-      env: process.env,
+      ...await findUsable(env),
+      find: () => findUsable(env),
+      env,
       appRoot,
+      dataDir: join(app.getPath('userData'), 'vajra'),
       show: true,
       pollMs: 2000,
       async chooseFolder(window) {

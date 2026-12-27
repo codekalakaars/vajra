@@ -7,9 +7,8 @@
 </head>
 <body class="bar">
 <header>
-  <strong>Vajra</strong>
-  <span class="new">
-    <span>New:</span>
+  <span class="group" id="new">
+    <span class="wide">New:</span>
     <button type="button" data-agent="shell">Shell</button>
     <button type="button" data-agent="claude">Claude Code</button>
     <button type="button" data-agent="opencode">OpenCode</button>
@@ -17,11 +16,34 @@
   </span>
   <nav id="tabs" aria-label="Terminals"></nav>
   <span id="attention" role="status"></span>
-  <button type="button" id="dashboard">Dashboard</button>
+  <span class="group">
+    <button type="button" id="machine" hidden></button>
+    <button type="button" id="helpers" hidden>Helpers</button>
+    <button type="button" id="dashboard">Dashboard</button>
+    <button type="button" id="settings">Settings</button>
+  </span>
 </header>
-<main>
+<main id="empty">
   <p id="problem" role="alert" hidden></p>
   <p>Pick <b>Shell</b> or an agent above, then the folder it may work in.</p>
+</main>
+<main id="settings-page" hidden>
+  <div class="heading">
+    <h1>Settings</h1>
+    <span id="checked" class="quiet" role="status"></span>
+    <button type="button" id="check">Check for updates</button>
+    <button type="button" id="settings-close">Done</button>
+  </div>
+  <section aria-labelledby="tools-title">
+    <h2 id="tools-title">Vajra and agents</h2>
+    <p class="quiet">Installing, updating and signing in run outside the sandbox, in a tab you can watch. You see the command first.</p>
+    <div id="tools"></div>
+  </section>
+  <section aria-labelledby="defaults-title">
+    <h2 id="defaults-title">Defaults for new sessions</h2>
+    <p class="quiet">For every project, from the command line too. A project’s own setting still wins, and running sessions keep what they have.</p>
+    <div id="defaults"></div>
+  </section>
 </main>
 <script src="/bar.js"></script>
 </body>

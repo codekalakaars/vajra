@@ -5,7 +5,7 @@
 import { app, clipboard } from 'electron'
 import { createSocket } from 'node:dgram'
 import { createServer } from 'node:net'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from '../../dist/main/app.js'
@@ -17,7 +17,22 @@ if (root === undefined) throw new Error('use "npm run smoke"')
 for (const name of ['state', 'config', 'data', 'project']) mkdirSync(join(root, name), { recursive: true })
 const project = join(root, 'project')
 writeFileSync(join(project, 'hello.txt'), 'hello\n')
-const env = { ...process.env, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
+// Stand-ins for the agents, so no check can ever update or sign in to the real ones.
+const fakes = join(root, 'fakes')
+mkdirSync(fakes)
+writeFileSync(join(fakes, 'claude.version'), '1.0.0')
+for (const name of ['claude', 'codex', 'opencode']) {
+  writeFileSync(join(fakes, name), `#!/bin/sh
+at='${fakes}/${name}.version'
+case "$1" in
+  --version) cat "$at" 2>/dev/null || printf '3.0.0\\n' ;;
+  update) printf 'inside=%s\\n' "\${VAJRA_GUARD:-no}"; printf '1.1.0' > "$at"; printf 'fake update done\\n' ;;
+  auth) printf '{"loggedIn": true}\\n' ;;
+esac
+`)
+  chmodSync(join(fakes, name), 0o755)
+}
+const env = { ...process.env, PATH: `${fakes}:${process.env.PATH}`, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
 
 // With a display to reach, this run would open windows on it and write over the person's clipboard.
 if (process.env.DISPLAY !== undefined || process.env.WAYLAND_DISPLAY !== undefined) {
@@ -88,12 +103,14 @@ async function main() {
   const { programs, problem } = await findUsable(env)
   if (programs === null) throw new Error(`${problem} Or set VAJRA_DESKTOP_VAJRA.`)
   const asked = []
+  const messages = []
   let answer = true
   const running = await startApp({
     programs, problem, env, appRoot: fileURLToPath(new URL('../..', import.meta.url)), show: true, pollMs: 700,
+    dataDir: join(root, 'data', 'vajra'), find: () => findUsable(env), latest: async id => id === 'claude' ? '1.1.0' : '3.0.0',
     chooseFolder: async () => project,
     confirm: async (_window, message) => { asked.push(message); return answer },
-    tell: (_window, message) => process.stdout.write(`app said: ${message}\n`),
+    tell: (_window, message) => { messages.push(message); process.stdout.write(`app said: ${message}\n`) },
     notify: () => {},
   })
   const { bar, dashboard } = running
@@ -288,6 +305,71 @@ async function main() {
     const newAddress = await until(async () => running.address(), one => one !== null && one.origin !== oldAddress.origin, 20_000)
     const refused = await fetch(oldAddress.origin).then(() => false, () => true)
     check('the dashboard can be started again under a running session', newAddress !== null && newAddress.origin !== oldAddress.origin && refused && alive(pid))
+
+    // The bar has what the dashboard's header had, and the header is gone.
+    const barText = () => run(bar.webContents, '[...document.querySelectorAll("header button")].filter(one => one.offsetParent !== null).map(one => one.textContent).join("|")')
+    // 0.0.2 has no helpers page, so the bar must not offer one.
+    const hasHelpers = await run(dashboard.webContents, 'document.getElementById("helpers-toggle") !== null')
+    const barNow = await until(barText, text => /Helpers/.test(text) === hasHelpers && /Machine/.test(text), 15_000)
+    check('the bar shows the machine, and the helpers when there are any', /Machine/.test(barNow) && /Helpers/.test(barNow) === hasHelpers, barNow)
+    const header = await run(dashboard.webContents, 'document.querySelector("body>header").offsetHeight + " " + [...document.querySelectorAll("body>header *")].filter(one => one.id !== "status" && one.offsetHeight > 0).map(one => one.id || one.tagName).join()')
+    check('the dashboard has no second bar', /^0 /.test(header), header)
+    for (const [name, dialog] of [...(hasHelpers ? [['helpers', 'helpers-dialog']] : []), ['machine', 'system-dialog']]) {
+      await run(bar.webContents, `document.getElementById("${name}").click()`)
+      const size = await until(() => run(dashboard.webContents, `(() => { const box = document.getElementById("${dialog}"); return box.open ? box.offsetHeight : 0 })()`), height => height > 0, 8000)
+      check(`the bar opens the dashboard's ${name} dialog`, size > 0)
+      await run(dashboard.webContents, `document.getElementById("${dialog}").close()`)
+    }
+
+    const settingsText = () => run(bar.webContents, 'document.getElementById("settings-page").innerText')
+    const click = (selector) => run(bar.webContents, `document.querySelector(${JSON.stringify(selector)}).click()`)
+    await click('#settings')
+    const settings = await until(settingsText, text => /1\.1\.0 available/.test(text) && /up to date/.test(text) && /Clipboard images/.test(text), 30_000)
+    check('the settings show each tool, what is newer, and the defaults', /Claude Code\s*1\.0\.0\s*1\.1\.0 available\s*signed in/.test(settings) && /Codex\s*3\.0\.0\s*up to date/.test(settings) && /Clipboard images/.test(settings), settings.slice(0, 400))
+    check('the settings cover the terminal and the dashboard', [dashboard, running.terminals.get(key).view].every(view => !view.getVisible()))
+
+    if (process.env.VAJRA_SMOKE_SHOTS) writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, 'settings.png'), (await bar.webContents.capturePage()).toPNG())
+    await sleep(3000)
+    check('the machine stays on the bar while the settings are open', /Machine/.test(await barText()), JSON.stringify([running.state().panels, await run(dashboard.webContents, '(() => { const one = document.getElementById("system-toggle"); return [one.hidden, one.textContent, document.visibilityState, document.getElementById("status").textContent] })()')]))
+    const said = asked.length
+    answer = false
+    await click('[aria-label="Update Claude Code"]')
+    await until(async () => asked.length, count => count > said, 10_000)
+    await sleep(500)
+    check('an update shows its command first, and refusing runs nothing', /Run "claude update"/.test(asked.at(-1)) && readFileSync(join(fakes, 'claude.version'), 'utf-8') === '1.0.0' && running.terminals.size === 1, String(asked.at(-1)))
+    const told = messages.length
+    await click('[aria-label="Update Vajra"], [aria-label="Install Vajra"]')
+    const refusal = await until(async () => messages.slice(told).join(), text => text !== '', 10_000)
+    check('Vajra is not updated under a running session', /Stop the running session|not installed with npm|administrator/.test(refusal), refusal)
+    answer = true
+    await click('[aria-label="Update Claude Code"]')
+    const toolKey = await until(async () => [...running.terminals.keys()].find(one => one !== key), found => found !== undefined, 10_000)
+    const updating = await until(() => run(running.terminals.get(toolKey).view.webContents, 'window.vajraScreen()'), text => /session ended|ended with/.test(text), 15_000)
+    check('an update runs in a tab of its own, outside the sandbox', /inside=no/.test(updating) && /fake update done/.test(updating), updating.trim().slice(0, 200))
+    await running.closeSession(toolKey, false)
+    await click('#settings')
+    check('after an update the new version is shown', await until(settingsText, text => /Claude Code\s*1\.1\.0\s*up to date/.test(text), 20_000).then(text => /Claude Code\s*1\.1\.0\s*up to date/.test(text)))
+
+    const pick = (name, value) => run(bar.webContents, `(() => { const list = document.getElementById("default-${name}"); list.value = "${value}"; list.dispatchEvent(new Event("change")) })()`)
+    const shownDefault = name => run(bar.webContents, `document.getElementById("default-${name}").value`)
+    answer = false
+    const before2 = asked.length
+    await pick('network', 'open')
+    await until(async () => asked.length, count => count > before2, 8000)
+    await sleep(1000)
+    check('a default that loosens sessions is asked about, and refusing keeps it', asked.length === before2 + 1 && await shownDefault('network') === 'restricted')
+    answer = true
+    await pick('tracing', 'full')
+    check('a default is saved for new sessions', await until(() => shownDefault('tracing'), value => value === 'full', 10_000) === 'full')
+    await run(bar.webContents, 'window.vajraBar.setDefault("git", "commit"); window.vajraBar.tool("bash", "update"); window.vajraBar.tool("claude", "-c")')
+    await sleep(500)
+    check('the bar cannot ask for another setting, program or command', running.terminals.size === 1 && asked.length === before2 + 1)
+
+    await run(bar.webContents, 'window.vajraBar.showAgent("codex", false)')
+    const without = await until(barText, text => !/Codex/.test(text), 5000)
+    check('an agent can be taken off the bar', !/Codex/.test(without) && /OpenCode/.test(without) && /codex/.test(readFileSync(join(root, 'data', 'vajra', 'bar.json'), 'utf-8')), without)
+    await click('#settings-close')
+    check('closing the settings shows the terminal again', await until(async () => running.terminals.get(key).view.getVisible(), shown => shown === true, 5000) === true)
 
     // A program that asks the terminal thousands of questions and never reads the answers.
     const noisy = await running.newSession('shell')

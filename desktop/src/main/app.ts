@@ -3,6 +3,7 @@
 // buttons that change what agents may do.
 
 import { app, BaseWindow, clipboard, Menu, nativeTheme, protocol, session as electronSession, WebContentsView, type Session, type WebContents } from 'electron'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -12,7 +13,8 @@ import { ALERTS, Attention, fetchSessions, startDashboard, type Address, type Da
 import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
-import { checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
+import { commandFor, defaults, installed, isAction, isDefault, isTool, latestVersion, riskOf, setDefault, toolName, TOOLS, withLatest, type DefaultRow, type ToolAction, type ToolId, type ToolState } from './tools.js'
+import { AGENTS, checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
@@ -45,6 +47,12 @@ export function prepare(): void {
 export interface AppHost extends Usable {
   env: NodeJS.ProcessEnv
   appRoot: string
+  /** Where the app keeps its own few choices. */
+  dataDir: string
+  /** Looks for vajra again, after it was installed or updated. */
+  find(): Promise<Usable>
+  /** The newest release of a tool; asked of npm unless given. */
+  latest?(id: ToolId): Promise<string | null>
   chooseFolder(window: BaseWindow): Promise<string | null>
   confirm(window: BaseWindow, message: string, action: string): Promise<boolean>
   tell(window: BaseWindow, message: string): void
@@ -57,7 +65,12 @@ interface Terminal {
   view: WebContentsView
   label: string
   exited: number | null
+  /** Set for a tab that installs, updates or signs in, which is no Vajra session. */
+  tool: ToolId | null
 }
+
+const PANELS = { helpers: 'helpers-toggle', machine: 'system-toggle' } as const
+const LATEST_FOR_MS = 60 * 60 * 1000
 
 export interface BarState {
   problem: string | null
@@ -65,6 +78,16 @@ export interface BarState {
   dashboard: boolean
   waiting: number
   overloaded: number
+  /** What the dashboard's own header would show; the bar shows it instead. */
+  panels: { helpers: boolean; machine: { text: string; warn: boolean } | null }
+  settings: boolean
+  /** Agents the person took off the bar. */
+  hidden: Agent[]
+  tools: ToolState[]
+  defaults: DefaultRow[] | null
+  vajraInUse: string | null
+  checking: boolean
+  offline: boolean
 }
 
 function webPreferences(extra: Electron.WebPreferences): Electron.WebPreferences {
@@ -99,7 +122,21 @@ export async function startApp(host: AppHost) {
     const terminal = terminals.get(key)
     if (terminal !== undefined) terminal.exited = code
     publish()
+    if (terminal !== undefined && terminal.tool !== null && !closed) void afterTool(terminal.tool)
   })
+  // Replaced when vajra is installed or updated from the settings.
+  let usable: Usable = { programs: host.programs, problem: host.problem }
+  let settingsOpen = false
+  let panels: BarState['panels'] = { helpers: false, machine: null }
+  let tools: ToolState[] = []
+  let defaultRows: DefaultRow[] | null = null
+  let checking = false
+  let offline = false
+  const latest = new Map<ToolId, { version: string; at: number }>()
+  const prefsFile = join(host.dataDir, 'bar.json')
+  const emptyFolder = join(host.dataDir, 'empty')
+  mkdirSync(emptyFolder, { recursive: true })
+  let hidden = readHidden()
   let selected: number | null = null
   let dashboardShown = true
   let address: Address | null = null
@@ -156,7 +193,8 @@ export async function startApp(host: AppHost) {
   lockDown(dashboard.webContents, () => address === null ? null : `${address.origin}/`)
   dashboard.webContents.on('did-finish-load', () => {
     // Stopping the dashboard from inside the app would only blank this panel.
-    void dashboard.webContents.insertCSS('#dashboard-stop-box{display:none!important}')
+    // Its header goes too: the bar has the same buttons. The dialogs they open are inside it, so it is emptied, not removed.
+    void dashboard.webContents.insertCSS('#dashboard-stop-box,body>header>h1,#helpers-toggle,#system-strip{display:none!important}body>header{padding:0!important;border:0!important}#status{position:fixed;top:8px;right:20px;z-index:5;background:Canvas}')
   })
   dashboard.setVisible(false)
   window.contentView.addChildView(dashboard)
@@ -167,19 +205,19 @@ export async function startApp(host: AppHost) {
     const body = Math.max(0, height - BAR_HEIGHT)
     const showDashboard = address !== null && (dashboardShown || terminals.size === 0)
     // With nothing below it, the bar fills the window and says how to start.
-    bar.setBounds({ x: 0, y: 0, width, height: terminals.size === 0 && !showDashboard ? height : BAR_HEIGHT })
+    bar.setBounds({ x: 0, y: 0, width, height: settingsOpen || (terminals.size === 0 && !showDashboard) ? height : BAR_HEIGHT })
     const side = !showDashboard ? 0 : terminals.size === 0 ? width : Math.min(Math.max(420, Math.round(width * 0.45)), Math.max(0, width - 360))
-    dashboard.setVisible(showDashboard)
+    dashboard.setVisible(showDashboard && !settingsOpen)
     dashboard.setBounds({ x: width - side, y: BAR_HEIGHT, width: side, height: body })
     for (const [key, terminal] of terminals) {
-      terminal.view.setVisible(key === selected)
+      terminal.view.setVisible(key === selected && !settingsOpen)
       terminal.view.setBounds({ x: 0, y: BAR_HEIGHT, width: width - side, height: body })
     }
   }
 
   function state(): BarState {
     return {
-      problem: host.problem,
+      problem: usable.problem,
       sessions: [...terminals].map(([key, terminal]) => {
         // A restart keeps the process the app started, so its id names the same session throughout.
         const pid = sessions.pid(key)
@@ -187,6 +225,14 @@ export async function startApp(host: AppHost) {
       }),
       dashboard: dashboardShown,
       ...counts,
+      panels,
+      settings: settingsOpen,
+      hidden,
+      tools,
+      defaults: defaultRows,
+      vajraInUse: usable.programs?.vajra ?? null,
+      checking,
+      offline,
     }
   }
 
@@ -195,6 +241,7 @@ export async function startApp(host: AppHost) {
   }
 
   function select(key: number | null): void {
+    settingsOpen = false
     selected = key !== null && terminals.has(key) ? key : terminals.keys().next().value ?? null
     layout()
     publish()
@@ -209,13 +256,13 @@ export async function startApp(host: AppHost) {
     if (!contents.isDestroyed()) contents.send('term:paste', text)
   }
 
-  async function addTerminal(key: number, label: string): Promise<void> {
+  async function addTerminal(key: number, label: string, tool: ToolId | null = null): Promise<void> {
     const view = new WebContentsView({ webPreferences: webPreferences({ preload: join(DIST, 'preload', 'terminal.cjs') }) })
     const contents = view.webContents
     const url = `${SCHEME}://term-${key}/`
     lockDown(contents, () => null)
     registry.set(contents.id, { kind: 'terminal', url, session: key })
-    terminals.set(key, { view, label, exited: null })
+    terminals.set(key, { view, label, exited: null, tool })
     window.contentView.addChildView(view)
 
     // Every terminal request goes through the registry, and acts on the session recorded for this view.
@@ -263,10 +310,14 @@ export async function startApp(host: AppHost) {
   }
 
   async function newSession(agent: Agent): Promise<number | null> {
-    const programs = host.programs
+    const { programs, problem } = usable
     if (starting || closed || !isAgent(agent)) return null
     if (programs === null) {
-      host.tell(window, host.problem ?? 'Vajra cannot be used.')
+      host.tell(window, problem ?? 'Vajra cannot be used.')
+      return null
+    }
+    if (changingVajra()) {
+      host.tell(window, 'Vajra is being updated. Start the session when that has finished.')
       return null
     }
     starting = true
@@ -300,12 +351,15 @@ export async function startApp(host: AppHost) {
     own?.stop()
     own = null
     address = null
+    panels = { helpers: false, machine: null }
     layout()
+    publish()
   }
 
   async function connectDashboard(): Promise<void> {
-    if (host.programs === null || closed) return
-    const started = await startDashboard(host.programs, sessionEnv(host.env, host.programs, null, host.appRoot), homedir())
+    const { programs } = usable
+    if (programs === null || closed || changingVajra()) return
+    const started = await startDashboard(programs, sessionEnv(host.env, programs, null, host.appRoot), homedir())
     if (closed) {
       started.stop()
       return started.exited
@@ -324,14 +378,159 @@ export async function startApp(host: AppHost) {
     layout()
   }
 
+  /** The page is read from a world of its own, which the page's own code cannot reach. */
+  function askDashboard(code: string): Promise<unknown> {
+    return dashboard.webContents.executeJavaScriptInIsolatedWorld(999, [{ code }])
+  }
+
+  async function readPanels(): Promise<BarState['panels']> {
+    const found = await askDashboard(`(() => {
+      const machine = document.getElementById('${PANELS.machine}')
+      return { helpers: document.getElementById('${PANELS.helpers}') !== null, text: machine === null || machine.hidden ? '' : machine.textContent, warn: machine !== null && machine.classList.contains('sys-warn') }
+    })()`).catch(() => null) as { helpers?: unknown; text?: unknown; warn?: unknown } | null
+    const text = typeof found?.text === 'string' ? found.text.trim().slice(0, 80) : ''
+    return { helpers: found?.helpers === true, machine: text === '' ? null : { text, warn: found?.warn === true } }
+  }
+
+  async function openPanel(name: keyof typeof PANELS): Promise<void> {
+    if (address === null) return
+    dashboardShown = true
+    settingsOpen = false
+    layout()
+    publish()
+    dashboard.webContents.focus()
+    await askDashboard(`document.getElementById('${PANELS[name]}')?.click()`).catch(() => {})
+  }
+
+  function readHidden(): Agent[] {
+    try {
+      const saved = (JSON.parse(readFileSync(prefsFile, 'utf-8')) as { hidden?: unknown }).hidden
+      return AGENTS.filter(agent => agent !== 'shell' && Array.isArray(saved) && saved.includes(agent))
+    } catch {
+      return []
+    }
+  }
+
+  function showAgent(agent: Agent, shown: boolean): void {
+    if (agent === 'shell') return
+    hidden = AGENTS.filter(one => one === agent ? !shown : hidden.includes(one))
+    try { writeFileSync(prefsFile, `${JSON.stringify({ hidden })}\n`) } catch { host.tell(window, 'That choice could not be saved, so it lasts until the app closes.') }
+    publish()
+  }
+
+  const toolEnv = (): Record<string, string> => sessionEnv(host.env, usable.programs, null, host.appRoot)
+
+  let checks: Promise<void> = Promise.resolve()
+  /** Looks at what is installed, then asks npm for the latest versions, at most once an hour unless `again`. */
+  function checkTools(again: boolean): Promise<void> {
+    return checks = checks.then(async () => {
+      if (closed) return
+      checking = true
+      publish()
+      const env = toolEnv()
+      const known = (state: ToolState): ToolState => withLatest(state, latest.get(state.id)?.version ?? null)
+      try {
+        const { programs } = usable
+        const [found, rows] = await Promise.all([
+          Promise.all(TOOLS.map(id => installed(id, env, homedir()))),
+          programs === null ? null : defaults(programs.vajra, env, emptyFolder),
+        ])
+        tools = found.map(known)
+        defaultRows = rows
+        publish()
+        const old = TOOLS.filter(id => again || Date.now() - (latest.get(id)?.at ?? 0) > LATEST_FOR_MS)
+        const answers = await Promise.all(old.map(async id => ({ id, version: await (host.latest ?? latestVersion)(id) })))
+        for (const { id, version } of answers) if (version !== null) latest.set(id, { version, at: Date.now() })
+        if (answers.length > 0) offline = answers.every(answer => answer.version === null)
+        tools = found.map(known)
+      } finally {
+        checking = false
+        publish()
+      }
+    }).catch(() => {})
+  }
+
+  function toggleSettings(): void {
+    settingsOpen = !settingsOpen
+    layout()
+    publish()
+    if (settingsOpen) {
+      bar.webContents.focus()
+      void checkTools(false)
+    } else if (selected !== null) terminals.get(selected)?.view.webContents.focus()
+  }
+
+  function changingVajra(): boolean {
+    return [...terminals.values()].some(terminal => terminal.tool === 'vajra' && terminal.exited === null)
+  }
+
+  async function runTool(id: ToolId, action: ToolAction): Promise<number | null> {
+    if (starting || closed) return null
+    starting = true
+    try {
+      const name = toolName(id)
+      const env = toolEnv()
+      const command = await commandFor(id, action, env)
+      if (closed) return null
+      if ('manual' in command) {
+        host.tell(window, command.manual)
+        return null
+      }
+      if ([...terminals.values()].some(terminal => terminal.tool === id && terminal.exited === null)) {
+        host.tell(window, `${name} is already being changed in another tab. Let that finish first.`)
+        return null
+      }
+      // Its files are in use by every session on the machine, not only the app's.
+      const using = Math.max(watched.filter(one => one.state === 'running').length, [...terminals.values()].filter(terminal => terminal.tool === null && terminal.exited === null).length)
+      if (id === 'vajra' && using > 0) {
+        host.tell(window, `Stop the running session${using === 1 ? '' : 's'} first (${using}). Updating Vajra replaces files they are using.`)
+        return null
+      }
+      if (!await host.confirm(window, `Run "${command.text}"?\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return null
+      const label = `${action === 'login' ? 'Sign in to' : action === 'install' ? 'Install' : 'Update'} ${name} · not sandboxed`
+      if (id === 'vajra') loseDashboard()
+      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, label, id))
+      select(key)
+      return key
+    } catch (error) {
+      host.tell(window, error instanceof Error ? error.message : String(error))
+      return null
+    } finally {
+      starting = false
+    }
+  }
+
+  async function afterTool(id: ToolId): Promise<void> {
+    if (id === 'vajra') {
+      usable = await host.find()
+      if (closed) return
+      publish()
+      void poll()
+    }
+    await checkTools(false)
+  }
+
+  async function changeDefault(name: unknown, value: unknown): Promise<void> {
+    const { programs } = usable
+    if (programs === null || typeof value !== 'string' || !isDefault(name, value)) return
+    const risk = riskOf(name, value)
+    if (risk !== null && !await host.confirm(window, risk, 'Change it')) return
+    const env = toolEnv()
+    if (!await setDefault(programs.vajra, env, emptyFolder, name, value)) host.tell(window, 'Vajra did not accept that change, so nothing was changed.')
+    defaultRows = await defaults(programs.vajra, env, emptyFolder)
+    publish()
+  }
+
   let polling = false
   async function poll(): Promise<void> {
     if (polling || closed) return
     polling = true
     try {
+      if (changingVajra()) return
       if (own === null || !own.alive()) await (connecting = connectDashboard())
       if (address === null || own === null || !own.alive()) return
       watched = await fetchSessions(address)
+      panels = await readPanels()
       const seen = attention.update(watched)
       counts = { waiting: seen.waiting, overloaded: seen.overloaded }
       for (const alert of seen.fresh) {
@@ -364,7 +563,14 @@ export async function startApp(host: AppHost) {
   handle('bar:new', agent => { if (isAgent(agent)) void newSession(agent) })
   handle('bar:select', key => { if (typeof key === 'number') select(key) })
   handle('bar:close', key => { if (typeof key === 'number') void closeSession(key) })
-  handle('bar:dashboard', () => { dashboardShown = !dashboardShown; layout(); publish() })
+  // From the settings, the button goes to the dashboard rather than hiding it unseen.
+  handle('bar:dashboard', () => { dashboardShown = settingsOpen || !dashboardShown; settingsOpen = false; layout(); publish() })
+  handle('bar:panel', name => { if (name === 'helpers' || name === 'machine') void openPanel(name) })
+  handle('bar:settings', () => toggleSettings())
+  handle('bar:check', () => { void checkTools(true) })
+  handle('bar:tool', (id, action) => { if (isTool(id) && isAction(action)) void runTool(id, action) })
+  handle('bar:show-agent', (agent, shown) => { if (isAgent(agent) && typeof shown === 'boolean') showAgent(agent, shown) })
+  handle('bar:default', (name, value) => { void changeDefault(name, value) })
 
   async function shutdown(): Promise<void> {
     if (closed) return

@@ -73,6 +73,24 @@ The app has no start options yet: for flags such as `--allow-edit` or
 `--delegate`, start that session from a terminal. It appears in the app's
 dashboard like any other.
 
+## Settings
+
+**Settings** on the bar covers what the app works with:
+
+- **Vajra and agents**: the version of `vajra`, Claude Code, Codex and OpenCode on this
+  machine, whether npm lists a newer one, and buttons to install, update and sign in.
+  Each button shows its command first and runs it in a tab. These commands run
+  outside the sandbox, because they change the programs themselves. A copy npm
+  installed is updated with npm, any other by its own updater; where only an
+  administrator can write, the app shows the command instead of running it. Vajra
+  is not updated while a session is running. An agent can be taken off the bar.
+- **Defaults for new sessions**: the same as `vajra settings set … --global`, for
+  every project and the command line too. A value that loosens sessions is asked
+  about first.
+
+Opening the settings asks `registry.npmjs.org` for the latest versions, at most once
+an hour, by package name only.
+
 ## What separates the parts
 
 Each terminal is its own sandboxed web view that can only send keys, receive

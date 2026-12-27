@@ -68,7 +68,7 @@ export function safePath(path: string, keepOut: readonly string[]): string {
 }
 
 /** `project` is null for the dashboard, which works in no project: its PATH keeps the person's own tools. */
-export function sessionEnv(env: NodeJS.ProcessEnv, programs: Programs, project: string | null, appRoot: string): Record<string, string> {
+export function sessionEnv(env: NodeJS.ProcessEnv, programs: Pick<Programs, 'node'> | null, project: string | null, appRoot: string): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [name, value] of Object.entries(env)) {
     // What the app's own runtime and `npm start` added is no part of the person's session.
@@ -77,7 +77,7 @@ export function sessionEnv(env: NodeJS.ProcessEnv, programs: Programs, project: 
   }
   const path = safePath(env.PATH ?? '', project === null ? [appRoot] : [project, appRoot])
   // vajra starts with `#!/usr/bin/env node`, and a desktop launcher's PATH often lacks it.
-  out.PATH = [dirname(programs.node), path].filter(part => part !== '').join(delimiter)
+  out.PATH = [programs === null ? '' : dirname(programs.node), path].filter(part => part !== '').join(delimiter)
   out.TERM = 'xterm-256color'
   out.COLORTERM = 'truecolor'
   // The app shows the dashboard itself, so a session must not open a browser tab.
@@ -116,7 +116,7 @@ export function programsFrom(vajra: string, node: string | null): Programs | nul
   return { vajra, node: vajra }
 }
 
-function loginShellPath(env: NodeJS.ProcessEnv): Promise<string> {
+export function loginShellPath(env: NodeJS.ProcessEnv): Promise<string> {
   const shell = env.SHELL !== undefined && isAbsolute(env.SHELL) ? env.SHELL : '/bin/bash'
   return new Promise(done => {
     execFile(shell, ['-ilc', 'printf "\\nVAJRA_PATH=%s\\n" "$PATH"'], { env, timeout: 8000 }, (_error, stdout) => {
