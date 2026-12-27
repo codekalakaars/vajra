@@ -1052,6 +1052,10 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
   // otherwise only inferable from the writable and hidden lists on their own.
   const boundedSecretNames = (names: readonly string[], shown: number): string => names.length <= shown ? names.join(', ') : `${names.slice(0, shown).join(', ')} and ${names.length - shown} more`
   for (const blocked of resolution.blockedFolders) {
+    if (blocked.names !== undefined) {
+      messages.push(...proseLines(`vajra: warning: new files cannot be created at the project root because it holds ${blocked.names} names, more than Vajra can protect one by one. Give the session a folder for them with --allow-edit.`, outputWidth).map(line => `${line}\n`))
+      continue
+    }
     const secrets = boundedSecretNames(blocked.secrets, 3)
     const several = blocked.secrets.length > 1
     const moveHelp = `Move the hidden name${several ? 's' : ''} into a folder hidden as a whole (such as secrets/), or remove ${several ? 'them' : 'it'}`

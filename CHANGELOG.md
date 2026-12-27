@@ -35,6 +35,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A project with thousands of files at its top starts.** Over about 3,000 it failed
+  with an error of bubblewrap. New files then need a folder opened with `--allow-edit`.
 - **`--deny-read` works on a folder at the top of a project.** In a project without a
   hidden secret there, the session refused to start.
 - **A submodule kept in a folder no longer looks like a planted repository.** For one at

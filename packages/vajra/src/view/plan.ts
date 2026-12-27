@@ -68,6 +68,10 @@ const nodeFs: ViewFs = {
   }),
 }
 
+// bubblewrap takes 9000 arguments, and a mount is three. The rest is for everything beside the project's own files.
+export const MAX_PROTECTED_NAMES = 2400
+const MAX_PROJECT_ARGS = 8000
+
 const withoutSlash = (key: string): string => key.replace(/\/$/, '')
 
 function ancestors(rel: string): string[] {
@@ -146,15 +150,22 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   for (const { folder, create: creates } of steps) {
     const absolute = folder === '.' ? projectReal : join(projectReal, folder)
     if (fs.real(absolute) !== absolute) throw new ViewPolicyError(`"${folder}" is reached through a symbolic link; a rule must name a path inside the project`)
+    const names = fs.list(absolute)
+    if (args.length + names.length * 3 > MAX_PROJECT_ARGS) {
+      const where = folder === '.' ? 'the project root' : `"${folder}/"`
+      throw new ViewPolicyError(creates
+        ? `new files cannot be allowed in ${where}: it holds ${names.length} names, and each has to be protected by a mount of its own, of which there can be about ${MAX_PROTECTED_NAMES}. Take "create" away there, or give the folder write and delete`
+        : `${where} holds ${names.length} names beside ${[...hidden].filter(rel => dirname(rel) === folder).slice(0, 3).map(rel => `"${rel}"`).join(', ')}, which is hidden: every other name there needs a mount of its own, and there can be about ${MAX_PROTECTED_NAMES}. Move the hidden name into a folder of its own`)
+    }
     if (creates) {
       args.push('--bind', absolute, absolute)
-      for (const entry of fs.list(absolute)) {
+      for (const entry of names) {
         if (entry.symlinkTo === undefined) args.push('--ro-bind', join(absolute, entry.name), join(absolute, entry.name))
       }
       continue
     }
     args.push('--tmpfs', absolute)
-    for (const entry of fs.list(absolute)) {
+    for (const entry of names) {
       const rel = folder === '.' ? entry.name : `${folder}/${entry.name}`
       if (hidden.has(rel)) continue
       const path = join(absolute, entry.name)

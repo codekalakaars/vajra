@@ -1,3 +1,4 @@
+import { MAX_PROTECTED_NAMES } from '../view/plan.js'
 import { lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ECOSYSTEMS } from '../ecosystems/index.js'
@@ -15,7 +16,8 @@ export interface InitProposal {
   created: string[]
   wouldCreate?: string[]
   // The project root ('') loses its create right when a hidden secret sits directly in it.
-  blockedFolders: { folder: string; secrets: string[] }[]
+  // Or because it holds more names than can be protected one by one, with how many.
+  blockedFolders: { folder: string; secrets: string[]; names?: number }[]
   // Top-level folders (the default leaves all read-only) that `vajra init` may offer to make writable.
   readOnlyTopLevel: string[]
 }
@@ -117,6 +119,12 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
     const shown = rootSecretList.length <= 5 ? rootSecretList.join(', ') : `${rootSecretList.slice(0, 5).join(', ')} and ${rootSecretList.length - 5} more`
     risks[0] = `Every existing file and folder is read-only, and root create is disabled because a hidden secret is at the project root (${shown}). Make a folder writable in the dashboard (vajra ui) or at vajra init.`
   }
+  // Where new names can be made, each one already there is protected by a mount of its own.
+  const crowded = !rootSecret && rootEntries.length > MAX_PROTECTED_NAMES
+  if (crowded) {
+    blockedFolders.push({ folder: '', secrets: [], names: rootEntries.length })
+    risks[0] = `Every existing file and folder is read-only, and root create is disabled because the project root holds ${rootEntries.length} names, more than the ${MAX_PROTECTED_NAMES} that can be protected one by one. Make a folder writable in the dashboard (vajra ui) or at vajra init.`
+  }
   // Top-level folders `vajra init` may offer to make writable: not .git, and not hidden or holding a
   // hidden name, which a writable folder cannot do.
   const secretTopNames = new Set(uniqueSecrets.map(secret => withoutSlash(secret).split('/')[0]))
@@ -145,7 +153,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
   else if (missing.length > 1) risks.push(`${missing.join(', ')} do not exist, so they have no rule. Create the ones your build uses (or run vajra init --create-output-dirs), then add write and delete rights in the dashboard (vajra ui).`)
   const rows = Object.entries(paths).map(([path, rights]) => ({ path, rights: Object.keys(rights).map(k => `${k}: ${rights[k]}`).join(', '), why: reasons.get(path) ?? '' }))
   return {
-    policy: { version: 1, default: rootSecret ? {} : { create: true }, env: { mode: 'filtered' }, network, paths },
+    policy: { version: 1, default: rootSecret || crowded ? {} : { create: true }, env: { mode: 'filtered' }, network, paths },
     ecosystems,
     detectedEcosystems: detectedEcosystems.map(ecosystem => ({
       id: ecosystem.id,
