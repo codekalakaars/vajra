@@ -81,7 +81,16 @@ export interface Watched {
   state: string
   waiting: boolean
   overload: boolean
+  project: string | null
+  agent: string | null
+  name: string | null
+  command: string[]
+  startedAt: number | null
+  exitCode: number | null
 }
+
+/** The longest path Linux takes. */
+const MAX_TEXT = 4096
 
 export function readSessions(body: unknown): Watched[] {
   const list = (body as { sessions?: unknown } | null)?.sessions
@@ -90,12 +99,20 @@ export function readSessions(body: unknown): Watched[] {
     const session = entry as Record<string, unknown> | null
     if (typeof session?.id !== 'string') return []
     const running = session.state === 'running'
+    const text = (value: unknown): string | null => typeof value === 'string' && value !== '' ? value.slice(0, MAX_TEXT) : null
+    const started = typeof session.startedAt === 'string' ? Date.parse(session.startedAt) : NaN
     return [{
       id: session.id,
       pid: Number.isInteger(session.pid) ? session.pid as number : null,
       state: typeof session.state === 'string' ? session.state : '',
       waiting: running && session.helperWaiting === true,
       overload: running && typeof session.overload === 'object' && session.overload !== null,
+      project: text(session.project),
+      agent: text(session.agent),
+      name: text(session.name),
+      command: Array.isArray(session.command) ? session.command.filter((word): word is string => typeof word === 'string') : [],
+      startedAt: Number.isFinite(started) ? started : null,
+      exitCode: Number.isInteger(session.exitCode) ? session.exitCode as number : null,
     }]
   })
 }
@@ -110,6 +127,27 @@ export async function fetchSessions(address: Address): Promise<Watched[]> {
   return readSessions(await response.json())
 }
 
+/**
+ * Shows one session in the dashboard page, by the same clicks a person would make on its list, which
+ * the app hides because its own sidebar has it. Every release of the page ends a row's title in the id.
+ */
+export function showSessionScript(id: string): string {
+  return `(id => {
+    const find = () => [...document.querySelectorAll('#session-list .session')].find(row => row.title === id || row.title.endsWith(' \u00b7 ' + id))
+    const press = name => document.getElementById(name)?.click()
+    let row = find()
+    if (row === undefined) {
+      const back = document.getElementById('view-commands')?.getAttribute('aria-pressed') === 'true' ? 'view-commands' : 'view-sessions'
+      press(back === 'view-commands' ? 'view-sessions' : 'view-commands')
+      row = find()
+      if (row === undefined) press(back)
+    }
+    if (row === undefined) return false
+    if (!row.classList.contains('selected')) row.click()
+    return true
+  })(${JSON.stringify(id)})`
+}
+
 export type Alert = 'approval' | 'overload'
 
 /** Counts what needs a person, and says each new thing once. Its words never come from a session. */
@@ -117,7 +155,7 @@ export class Attention {
   private waiting = new Set<string>()
   private overloaded = new Set<string>()
 
-  update(sessions: readonly Watched[]): { waiting: number; overloaded: number; fresh: Alert[] } {
+  update(sessions: readonly Pick<Watched, 'id' | 'waiting' | 'overload'>[]): { waiting: number; overloaded: number; fresh: Alert[] } {
     const waiting = new Set(sessions.filter(session => session.waiting).map(session => session.id))
     const overloaded = new Set(sessions.filter(session => session.overload).map(session => session.id))
     const fresh: Alert[] = []

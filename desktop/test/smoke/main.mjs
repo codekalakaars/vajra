@@ -3,10 +3,11 @@
 //   VAJRA_DESKTOP_VAJRA=$(command -v vajra) npm run smoke
 // Started by run.mjs.
 import { app, clipboard } from 'electron'
+import { execFileSync } from 'node:child_process'
 import { createSocket } from 'node:dgram'
 import { createServer } from 'node:net'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from '../../dist/main/app.js'
 import { findExecutable, findUsable } from '../../dist/main/vajra.js'
@@ -14,7 +15,7 @@ import { findExecutable, findUsable } from '../../dist/main/vajra.js'
 // The folder is made and removed by run.mjs: the window engine writes into it while it exits.
 const root = process.env.VAJRA_SMOKE_ROOT
 if (root === undefined) throw new Error('use "npm run smoke"')
-for (const name of ['state', 'config', 'data', 'project']) mkdirSync(join(root, name), { recursive: true })
+for (const name of ['state', 'config', 'data', 'project', 'elsewhere']) mkdirSync(join(root, name), { recursive: true })
 const project = join(root, 'project')
 writeFileSync(join(project, 'hello.txt'), 'hello\n')
 // Stand-ins for the agents, so no check can ever update or sign in to the real ones.
@@ -135,10 +136,11 @@ async function main() {
   const asked = []
   const messages = []
   let answer = true
+  let chosen = 0
   const running = await startApp({
     programs, problem, env, appRoot: fileURLToPath(new URL('../..', import.meta.url)), show: true, pollMs: 700,
     dataDir: join(root, 'data', 'vajra'), find: () => findUsable(env), latest: async id => id === 'claude' ? '1.1.0' : '3.0.0',
-    chooseFolder: async () => project,
+    chooseFolder: async () => { chosen += 1; return project },
     confirm: async (_window, message) => { asked.push(message); return answer },
     tell: (_window, message) => { messages.push(message); process.stdout.write(`app said: ${message}\n`) },
     notify: () => {},
@@ -155,7 +157,7 @@ async function main() {
 
   try {
     const page = await until(() => run(dashboard.webContents, 'document.body.innerText'), text => /No sessions yet|Sessions/.test(text))
-    check('the dashboard loads in the app', /Sessions/.test(page ?? ''), String(page).slice(0, 80))
+    check('the dashboard loads in the app', /No sessions yet/.test(page ?? ''), String(page).slice(0, 80))
     check('the dashboard signed in and left no token in its address', await until(() => run(dashboard.webContents, 'location.hash + "|" + document.body.innerText'), text => text.startsWith('|') && !/sign-in|fresh sign/i.test(text)) !== undefined)
     check('the bar view is sandboxed', sandboxed(bar.webContents))
     check('the dashboard view is sandboxed', sandboxed(dashboard.webContents))
@@ -164,6 +166,11 @@ async function main() {
     const outdatedCount = startup.tools.filter(tool => tool.outdated === true).length
     const countLabel = await until(() => run(bar.webContents, 'document.getElementById("settings").textContent'), text => text === `Settings · ${outdatedCount}`, 10_000)
     check('the settings button shows how many tools are outdated', outdatedCount > 0 && countLabel === `Settings · ${outdatedCount}`, `${outdatedCount} ${countLabel}`)
+
+    const sideText = () => run(bar.webContents, 'document.getElementById("project-list").innerText')
+    const homeText = () => run(bar.webContents, 'document.getElementById("home").innerText')
+    const first = await homeText()
+    check('with no project open, the app asks for one and starts nothing', /Open a project/.test(first) && await run(bar.webContents, 'document.getElementById("new").hidden') === true && !dashboard.getVisible(), first.slice(0, 200))
 
     const key = await run(bar.webContents, 'window.vajraBar.start("shell")').then(() => until(async () => [...running.terminals.keys()][0], found => found !== undefined))
     check('the bar starts a shell', key !== undefined)
@@ -192,6 +199,11 @@ async function main() {
       return body.sessions.map(one => one.pid)
     }, pids => pids.includes(pid)).then(pids => pids?.includes(pid) === true), `terminal pid ${pid}`)
     check('nothing is counted as waiting', listed.waiting === 0)
+    const side = await until(sideText, text => /Shell/.test(text), 8000)
+    check('the project is in the sidebar with its running session', /^project\s+1 running\s+Shell\s+running$/.test(side.trim()) && running.state().current === project, side)
+    await run(bar.webContents, 'window.vajraBar.project("/etc"); window.vajraBar.session("nothing"); window.vajraBar.forgetProject("/etc"); window.vajraBar.project(3)')
+    await sleep(300)
+    check('the bar cannot name a folder the app does not list', running.state().current === project && running.state().projects.length === 1)
     const kept = holding(env.XDG_STATE_HOME, running.address().token)
     check('the dashboard token is written to no file', kept.length === 0, kept.join())
     check('the app runs one dashboard of its own', dashboards().length === 1, dashboards().join())
@@ -310,6 +322,7 @@ async function main() {
     running.window.setSize(1500, 800)
     await sleep(800)
     const wide = await size()
+    check('the terminal and the dashboard sit beside the projects', running.terminals.get(key).view.getBounds().x === 248 && dashboard.getVisible() && dashboard.getBounds().x > 248, JSON.stringify([running.window.getContentSize(), running.terminals.get(key).view.getBounds(), dashboard.getVisible(), dashboard.getBounds()]))
     running.window.setSize(900, 550)
     await sleep(800)
     const narrow = await size()
@@ -471,6 +484,7 @@ async function main() {
 
     // A program that asks the terminal thousands of questions and never reads the answers.
     const noisy = await running.newSession('shell')
+    check('another session in an open project asks for no folder', chosen === 1 && running.terminals.get(noisy).view.getVisible(), String(chosen))
     const noisyView = running.terminals.get(noisy).view.webContents
     await until(() => run(noisyView, 'window.vajraScreen()'), text => /[$#>] ?$/m.test(text))
     noisyView.focus()
@@ -492,6 +506,50 @@ async function main() {
     check('closing a terminal ends its session', await until(async () => !alive(pid) && leftovers().length === 0, done => done === true, 15_000) === true, leftovers().join(' ; '))
 
     await until(async () => { await running.poll(); return run(dashboard.webContents, 'document.body.innerText') }, () => true)
+
+    // The project's history outlives its terminals.
+    const history = await until(homeText, text => (text.match(/^Shell$/gm) ?? []).length >= 2 && !/running/.test(text), 15_000)
+    check('with its sessions closed, the project shows its history', /^project\n/.test(history) && /History/.test(history) && !dashboard.getVisible(), history)
+    await shot('history')
+    const shownId = () => run(dashboard.webContents, 'document.querySelector("#session-list .session.selected")?.title ?? ""')
+    const kept2 = running.state().projects[0].sessions
+    check('every session that ran is in it', kept2.length === 2 && kept2.every(one => one.state === 'ended' && one.key === null), JSON.stringify(kept2))
+    for (const past of kept2) {
+      await run(bar.webContents, `document.getElementById(${JSON.stringify(`side-${past.id}`)}).click()`)
+      const title = await until(shownId, text => text.endsWith(past.id), 8000)
+      check('a past session opens in the dashboard', title.endsWith(past.id) && dashboard.getVisible() && dashboard.getBounds().x === 248, title)
+    }
+    if (process.env.VAJRA_SMOKE_SHOTS) { await sleep(500); writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, 'past.png'), (await dashboard.webContents.capturePage()).toPNG()) }
+
+    // One command run from a terminal, in a folder never opened here.
+    const elsewhere = join(root, 'elsewhere')
+    execFileSync(programs.vajra, ['run', '--', 'true'], { cwd: elsewhere, env: { ...env, PATH: `${dirname(programs.node)}:${env.PATH}`, VAJRA_DASHBOARD: '0' }, stdio: 'ignore' })
+    const others = await until(async () => { await running.poll(); return running.state().others }, list => list.some(one => one.path === elsewhere), 15_000)
+    check('a folder used only from a terminal is set apart, not mixed in', others.length === 1 && others[0].path === elsewhere && running.state().projects.length === 1, JSON.stringify(others))
+    await click('#others')
+    await run(bar.webContents, `document.getElementById(${JSON.stringify(`project-${elsewhere}`)}).click()`)
+    const command = others[0].sessions[0]
+    await until(homeText, text => /^elsewhere\n/.test(text), 5000)
+    await shot('elsewhere')
+    await run(bar.webContents, `document.getElementById(${JSON.stringify(`side-${command.id}`)}).click()`)
+    const commandShown = await until(shownId, text => text.endsWith(command.id), 8000)
+    check('a command in the history opens in the dashboard too', command.title === 'true' && commandShown.endsWith(command.id), `${command.title} ${commandShown}`)
+    check('only what was opened is kept in the list', JSON.stringify(JSON.parse(readFileSync(join(root, 'data', 'vajra', 'projects.json'), 'utf-8')).projects) === JSON.stringify([project]))
+
+    // Far more folders than fit: only their list scrolls.
+    const scrolls = await run(bar.webContents, `(() => {
+      const list = document.getElementById('project-list')
+      const row = list.querySelector('.project')
+      for (let i = 0; i < 80; i += 1) list.append(row.cloneNode(true))
+      list.scrollTop = 400
+      return [list.scrollTop, document.documentElement.scrollHeight <= innerHeight, document.documentElement.scrollTop].join()
+    })()`)
+    check('a long list of projects scrolls on its own', scrolls === '400,true,0', scrolls)
+    await run(bar.webContents, `window.vajraBar.project(${JSON.stringify(project)}, true)`)
+    await until(homeText, text => /^project\n/.test(text), 5000)
+    await click('#sidebar')
+    check('the projects can be hidden', await until(() => run(bar.webContents, 'document.getElementById("projects").hidden'), hidden => hidden === true, 5000) === true)
+    await click('#sidebar')
     await click('#settings')
     const beforeVajra = asked.length
     // The dashboard may count the closed session as running for a moment longer.
@@ -504,6 +562,10 @@ async function main() {
     const vajraDone = await until(settingsText, text => /Updated 0\.0\.1 → 3\.0\.0/.test(text), 20_000)
     const back = await until(async () => running.address(), one => one !== null, 20_000)
     check('after Vajra is updated the dashboard comes back', /Updated 0\.0\.1 → 3\.0\.0/.test(vajraDone) && back !== null && readFileSync(join(prefix, 'asked'), 'utf-8').trim() === `install -g --prefix ${prefix} @codekalakaars/vajra@latest`)
+
+    await run(bar.webContents, `window.vajraBar.forgetProject(${JSON.stringify(project)})`)
+    const apart = await until(async () => { await running.poll(); return running.state() }, one => one.others.some(row => row.path === project), 10_000)
+    check('a project taken off the list keeps its history', apart.current === null && apart.projects.length === 0 && apart.others.find(row => row.path === project)?.sessions.length === 2)
 
     await running.newSession('shell')
     const second = [...running.terminals.keys()][0]
