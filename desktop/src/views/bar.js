@@ -44,7 +44,20 @@
     return names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ')
   }
 
-  // One quiet line: only a newer version or a missing sign-in is coloured.
+  // One sign a row: green is fine, yellow needs the person, red failed, grey is not there or cannot be told. The words beside it say the same.
+  function sign(state) {
+    const dot = make('span', `sign ${state}`)
+    dot.setAttribute('aria-hidden', 'true')
+    return dot
+  }
+
+  function toolSign(tool) {
+    if (tool.update?.status === 'failed') return 'bad'
+    if (tool.path === null) return ''
+    if (tool.outdated === true || tool.signedIn === false) return 'new'
+    return tool.outdated === false ? 'ok' : ''
+  }
+
   function toolLine(tool, state) {
     const parts = []
     const add = (text, className) => parts.push(make('span', className ?? '', text))
@@ -52,7 +65,8 @@
     else {
       add(tool.version ?? 'Version unknown')
       if (tool.outdated === true) add(`${tool.latest} available`, 'new')
-      else if (tool.outdated === false) add('up to date')
+      else if (tool.outdated === false) add('up to date', 'ok')
+      else add('newest version not known')
       if (tool.signedIn === false) add('not signed in', 'new')
       else if (tool.signedIn === true) add(tool.providers?.length > 0 ? providerNames(tool.providers) : 'signed in')
       if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) add('this app runs another copy')
@@ -67,7 +81,7 @@
     const row = make('div', 'row')
     const about = make('div', 'about')
     about.append(make('div', 'name', tool.name), toolLine(tool, state))
-    row.append(about)
+    row.append(sign(toolSign(tool)), about)
     item.append(row)
 
     const update = tool.update ?? { status: 'idle' }
@@ -146,7 +160,7 @@
     const row = make('div', 'row')
     const about = make('div', 'about')
     const label = make('label', '')
-    label.append(make('div', 'name', setting.label), make('div', 'sub', setting.about))
+    label.append(make('div', 'name', setting.label), make('div', setting.risk === null ? 'sub' : 'sub new', setting.risk ?? setting.about))
     const choice = document.createElement('select')
     choice.id = `default-${setting.name}`
     label.htmlFor = choice.id
@@ -159,7 +173,7 @@
     // The app may refuse, or the person change their mind: it shows what was saved, not what was picked.
     choice.onchange = () => { const wanted = choice.value; choice.value = setting.value; bridge.setDefault(setting.name, wanted) }
     about.append(label)
-    row.append(about, choice)
+    row.append(sign(setting.risk === null ? 'ok' : 'new'), about, choice)
     item.append(row)
     return item
   }

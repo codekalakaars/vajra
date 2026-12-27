@@ -18,11 +18,12 @@ button[aria-pressed="true"] { background: #2b6cb0; border-color: #2b6cb0; }
 #attention { color: #ecc94b; font-weight: 600; }
 [hidden] { display: none !important; }
 button:disabled { opacity: .5; cursor: default; }
+button.ok { color: #68d391; }
 button.warn { color: #ecc94b; border-color: #ecc94b; }
 button.main { background: #2b6cb0; border-color: #2b6cb0; }
 @media (max-width: 1100px) { .wide { display: none; } header { gap: 8px; } #machine { max-width: 110px; overflow: hidden; text-overflow: ellipsis; } }
 #empty { padding: 48px 24px; text-align: center; color: #a0a4ab; }
-/* The settings stay quiet: colour and filled buttons are only for what needs the person. */
+/* The settings stay quiet: one small sign a row says whether it needs the person, and filled buttons are only for what does. */
 #settings-page { height: calc(100% - 44px); overflow-y: auto; padding: 28px max(24px, calc(50% - 380px)) 64px; font-size: 14px; }
 #settings-page section { margin-top: 40px; }
 .heading { display: flex; align-items: center; gap: 12px; }
@@ -40,12 +41,17 @@ button.plain:hover { color: #e6e8eb; }
 .about { flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
 .name { font-weight: 500; }
 .sub { font-size: 13px; color: #a0a4ab; }
-.sub .new { color: #ecc94b; }
+.sub .new, .sub.new { color: #ecc94b; }
+.sub .ok { color: #68d391; }
+.sign { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #444a52; }
+.sign.ok { background: #68d391; }
+.sign.new { background: #ecc94b; }
+.sign.bad { background: #fc8181; }
 .unfold { flex: none; width: 28px; height: 28px; padding: 0; background: none; border-color: transparent; }
 .unfold:hover { background: #1b1d20; }
 .unfold::before { content: ""; display: block; width: 7px; height: 7px; margin: -3px auto 0; border: solid #a0a4ab; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .unfold[aria-expanded="true"]::before { margin-top: 3px; transform: rotate(225deg); }
-.more { margin: 0 0 16px; padding: 12px 14px; background: #16181b; border-radius: 8px; font-size: 13px; }
+.more { margin: 0 0 16px 20px; padding: 12px 14px; background: #16181b; border-radius: 8px; font-size: 13px; }
 .more dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; margin: 0; }
 .more dt { color: #a0a4ab; }
 .more dd { margin: 0; overflow-wrap: anywhere; }

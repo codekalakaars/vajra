@@ -87,12 +87,14 @@ dashboard like any other.
   an administrator can write show the command instead. **Update all** asks once for
   every command, and leaves Vajra out while a session is running. For OpenCode
   it names the connected providers. The arrow on a row shows the rest: where the tool is
-  installed, signing in again, and whether the agent is on the bar. The Settings button shows how many tools are outdated.
+  installed, signing in again, and whether the agent is on the bar. Each row has a sign: green is
+  fine, yellow needs you, red failed, and grey is not installed or cannot be told.
+  The Settings button shows how many tools are outdated.
 - **Helpers**: which agents may help Claude Code and OpenCode, with what, and how much
   a day. It is the dashboard's own Helpers page, shown here. Needs `vajra` 0.0.3.
 - **Defaults for new sessions**: the same as `vajra settings set … --global`, for
   every project and the command line too. A value that loosens sessions is asked
-  about first.
+  about first, and stays marked yellow with what it gives up.
 
 The app checks for newer versions once shortly after it starts, and opening the
 settings asks `registry.npmjs.org`, at most once an hour, by package name only.
