@@ -71,6 +71,7 @@ interface Terminal {
 }
 
 const PANELS = { helpers: 'helpers-toggle', machine: 'system-toggle' } as const
+const HELPERS_DIALOG = 'helpers-dialog'
 const LATEST_FOR_MS = 60 * 60 * 1000
 
 type RunnableCommand = Extract<Command, { file: string }>
@@ -138,6 +139,8 @@ export async function startApp(host: AppHost) {
   // Replaced when vajra is installed or updated from the settings.
   let usable: Usable = { programs: host.programs, problem: host.problem }
   let settingsOpen = false
+  /** The dashboard's helpers dialog, shown as a page of the settings. */
+  let helpersOpen = false
   let panels: BarState['panels'] = { helpers: false, machine: null }
   let tools: ToolState[] = []
   let defaultRows: DefaultRow[] | null = null
@@ -209,7 +212,7 @@ export async function startApp(host: AppHost) {
   dashboard.webContents.on('did-finish-load', () => {
     // Stopping the dashboard from inside the app would only blank this panel.
     // Its header goes too: the bar has the same buttons. The dialogs they open are inside it, so it is emptied, not removed.
-    void dashboard.webContents.insertCSS('#dashboard-stop-box,body>header>h1,#helpers-toggle,#system-strip{display:none!important}body>header{padding:0!important;border:0!important}#status{position:fixed;top:8px;right:20px;z-index:5;background:Canvas}')
+    void dashboard.webContents.insertCSS('#dashboard-stop-box,body>header>h1,#helpers-toggle,#system-strip{display:none!important}body>header{padding:0!important;border:0!important}#status{position:fixed;top:8px;right:20px;z-index:5;background:Canvas}#helpers-dialog::backdrop{background:Canvas!important}')
   })
   dashboard.setVisible(false)
   window.contentView.addChildView(dashboard)
@@ -220,10 +223,10 @@ export async function startApp(host: AppHost) {
     const body = Math.max(0, height - BAR_HEIGHT)
     const showDashboard = address !== null && (dashboardShown || terminals.size === 0)
     // With nothing below it, the bar fills the window and says how to start.
-    bar.setBounds({ x: 0, y: 0, width, height: settingsOpen || (terminals.size === 0 && !showDashboard) ? height : BAR_HEIGHT })
+    bar.setBounds({ x: 0, y: 0, width, height: (settingsOpen && !helpersOpen) || (terminals.size === 0 && !showDashboard) ? height : BAR_HEIGHT })
     const side = !showDashboard ? 0 : terminals.size === 0 ? width : Math.min(Math.max(420, Math.round(width * 0.45)), Math.max(0, width - 360))
-    dashboard.setVisible(showDashboard && !settingsOpen)
-    dashboard.setBounds({ x: width - side, y: BAR_HEIGHT, width: side, height: body })
+    dashboard.setVisible(helpersOpen || (showDashboard && !settingsOpen))
+    dashboard.setBounds(helpersOpen ? { x: 0, y: BAR_HEIGHT, width, height: body } : { x: width - side, y: BAR_HEIGHT, width: side, height: body })
     for (const [key, terminal] of terminals) {
       terminal.view.setVisible(key === selected && !settingsOpen)
       terminal.view.setBounds({ x: 0, y: BAR_HEIGHT, width: width - side, height: body })
@@ -257,6 +260,7 @@ export async function startApp(host: AppHost) {
 
   function select(key: number | null): void {
     settingsOpen = false
+    closeHelpers()
     selected = key !== null && terminals.has(key) ? key : terminals.keys().next().value ?? null
     layout()
     publish()
@@ -367,6 +371,7 @@ export async function startApp(host: AppHost) {
     own = null
     address = null
     panels = { helpers: false, machine: null }
+    helpersOpen = false
     layout()
     publish()
   }
@@ -418,14 +423,42 @@ export async function startApp(host: AppHost) {
     return { helpers: found?.helpers === true, machine: text === '' ? null : { text, warn: found?.warn === true } }
   }
 
-  async function openPanel(name: keyof typeof PANELS): Promise<void> {
+  async function openHelpers(): Promise<void> {
+    if (address === null || !panels.helpers || helpersOpen) return
+    helpersOpen = true
+    settingsOpen = true
+    layout()
+    publish()
+    dashboard.webContents.focus()
+    // Answers when the dialog is closed, however that is done, or when its page goes away.
+    await askDashboard(`new Promise(done => {
+      const dialog = document.getElementById('${HELPERS_DIALOG}')
+      document.getElementById('${PANELS.helpers}')?.click()
+      if (dialog === null || !dialog.open) done()
+      else dialog.addEventListener('close', () => done(), { once: true })
+    })`).catch(() => {})
+    if (closed || !helpersOpen) return
+    helpersOpen = false
+    layout()
+    publish()
+    if (settingsOpen) bar.webContents.focus()
+  }
+
+  function closeHelpers(): void {
+    if (!helpersOpen) return
+    helpersOpen = false
+    void askDashboard(`document.getElementById('${HELPERS_DIALOG}')?.close()`).catch(() => {})
+  }
+
+  async function openMachine(): Promise<void> {
     if (address === null) return
+    closeHelpers()
     dashboardShown = true
     settingsOpen = false
     layout()
     publish()
     dashboard.webContents.focus()
-    await askDashboard(`document.getElementById('${PANELS[name]}')?.click()`).catch(() => {})
+    await askDashboard(`document.getElementById('${PANELS.machine}')?.click()`).catch(() => {})
   }
 
   function readHidden(): Agent[] {
@@ -479,7 +512,9 @@ export async function startApp(host: AppHost) {
   }
 
   function toggleSettings(): void {
-    settingsOpen = !settingsOpen
+    // From the helpers it goes back to the settings.
+    settingsOpen = helpersOpen || !settingsOpen
+    closeHelpers()
     layout()
     publish()
     if (settingsOpen) {
@@ -730,8 +765,8 @@ export async function startApp(host: AppHost) {
   handle('bar:select', key => { if (typeof key === 'number') select(key) })
   handle('bar:close', key => { if (typeof key === 'number') void closeSession(key) })
   // From the settings, the button goes to the dashboard rather than hiding it unseen.
-  handle('bar:dashboard', () => { dashboardShown = settingsOpen || !dashboardShown; settingsOpen = false; layout(); publish() })
-  handle('bar:panel', name => { if (name === 'helpers' || name === 'machine') void openPanel(name) })
+  handle('bar:dashboard', () => { dashboardShown = settingsOpen || !dashboardShown; settingsOpen = false; closeHelpers(); layout(); publish() })
+  handle('bar:panel', name => { if (name === 'helpers') void openHelpers(); else if (name === 'machine') void openMachine() })
   handle('bar:settings', () => toggleSettings())
   handle('bar:check', () => { void checkTools(true) })
   handle('bar:update-all', () => { void updateAll() })

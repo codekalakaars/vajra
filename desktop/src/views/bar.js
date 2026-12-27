@@ -159,7 +159,7 @@
     if (state.overloaded > 0) parts.push(`${state.overloaded} overloaded`)
     at('attention').textContent = parts.join(' · ')
     for (const start of document.querySelectorAll('button[data-agent]')) start.hidden = state.hidden.includes(start.dataset.agent)
-    at('helpers').hidden = !state.panels.helpers
+    at('helpers-section').hidden = !state.panels.helpers
     at('machine').hidden = state.panels.machine === null
     at('machine').textContent = state.panels.machine?.text ?? ''
     at('machine').className = state.panels.machine?.warn ? 'warn' : 'ok'

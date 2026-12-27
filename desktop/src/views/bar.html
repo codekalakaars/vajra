@@ -18,7 +18,6 @@
   <span id="attention" role="status"></span>
   <span class="group">
     <button type="button" id="machine" hidden></button>
-    <button type="button" id="helpers" hidden>Helpers</button>
     <button type="button" id="dashboard">Dashboard</button>
     <button type="button" id="settings">Settings</button>
   </span>
@@ -39,6 +38,14 @@
     <h2 id="tools-title">Vajra and agents</h2>
     <p class="quiet">Installing and updating run outside the sandbox, with their progress and result here. Signing in runs in a tab of its own. You see the command first.</p>
     <div id="tools"></div>
+  </section>
+  <section id="helpers-section" aria-labelledby="helpers-title" hidden>
+    <h2 id="helpers-title">Helpers</h2>
+    <p class="quiet">Agents that Claude Code and OpenCode may hand tasks to, each in a sandbox of its own.</p>
+    <div class="row">
+      <div class="about"><b>Who may help, and with what</b><div class="quiet">Agents, models, files, hosts and daily limits, for every project or for one.</div></div>
+      <button type="button" id="helpers">Set up helpers</button>
+    </div>
   </section>
   <section aria-labelledby="defaults-title">
     <h2 id="defaults-title">Defaults for new sessions</h2>

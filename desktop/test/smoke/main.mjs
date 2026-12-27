@@ -343,16 +343,14 @@ async function main() {
     const barText = () => run(bar.webContents, '[...document.querySelectorAll("header button")].filter(one => one.offsetParent !== null).map(one => one.textContent).join("|")')
     // 0.0.2 has no helpers page, so the bar must not offer one.
     const hasHelpers = await run(dashboard.webContents, 'document.getElementById("helpers-toggle") !== null')
-    const barNow = await until(barText, text => /Helpers/.test(text) === hasHelpers && /Machine/.test(text), 15_000)
-    check('the bar shows the machine, and the helpers when there are any', /Machine/.test(barNow) && /Helpers/.test(barNow) === hasHelpers, barNow)
+    const barNow = await until(barText, text => /Machine/.test(text), 15_000)
+    check('the bar shows the machine, and leaves the helpers to the settings', /Machine/.test(barNow) && !/Helpers/.test(barNow), barNow)
     const header = await run(dashboard.webContents, 'document.querySelector("body>header").offsetHeight + " " + [...document.querySelectorAll("body>header *")].filter(one => one.id !== "status" && one.offsetHeight > 0).map(one => one.id || one.tagName).join()')
     check('the dashboard has no second bar', /^0 /.test(header), header)
-    for (const [name, dialog] of [...(hasHelpers ? [['helpers', 'helpers-dialog']] : []), ['machine', 'system-dialog']]) {
-      await run(bar.webContents, `document.getElementById("${name}").click()`)
-      const size = await until(() => run(dashboard.webContents, `(() => { const box = document.getElementById("${dialog}"); return box.open ? box.offsetHeight : 0 })()`), height => height > 0, 8000)
-      check(`the bar opens the dashboard's ${name} dialog`, size > 0)
-      await run(dashboard.webContents, `document.getElementById("${dialog}").close()`)
-    }
+    const dialogHeight = id => run(dashboard.webContents, `(() => { const box = document.getElementById("${id}"); return box !== null && box.open ? box.offsetHeight : 0 })()`)
+    await run(bar.webContents, 'document.getElementById("machine").click()')
+    check("the bar opens the dashboard's machine dialog", await until(() => dialogHeight('system-dialog'), height => height > 0, 8000) > 0)
+    await run(dashboard.webContents, 'document.getElementById("system-dialog").close()')
 
     const settingsText = () => run(bar.webContents, 'document.getElementById("settings-page").innerText')
     const click = (selector) => run(bar.webContents, `document.querySelector(${JSON.stringify(selector)}).click()`)
@@ -369,6 +367,23 @@ async function main() {
     await shot('settings')
     await sleep(3000)
     check('the machine stays on the bar while the settings are open', /Machine/.test(await barText()), JSON.stringify([running.state().panels, await run(dashboard.webContents, '(() => { const one = document.getElementById("system-toggle"); return [one.hidden, one.textContent, document.visibilityState, document.getElementById("status").textContent] })()')]))
+    const section = await run(bar.webContents, '!document.getElementById("helpers-section").hidden')
+    check('the settings offer helpers when there are any', section === hasHelpers, String(section))
+    if (hasHelpers) {
+      const covers = () => dashboard.getVisible() && dashboard.getBounds().x === 0
+      await click('#helpers')
+      const height = await until(() => dialogHeight('helpers-dialog'), found => found > 0, 8000)
+      if (process.env.VAJRA_SMOKE_SHOTS) { await sleep(700); writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, 'helpers.png'), (await dashboard.webContents.capturePage()).toPNG()) }
+      check('helpers open inside the settings', height > 0 && covers() && running.state().settings)
+      await run(dashboard.webContents, 'document.getElementById("helpers-close").click()')
+      await until(async () => covers(), shown => shown === false, 5000)
+      check('closing them goes back to the settings', !covers() && running.state().settings)
+      await click('#helpers')
+      await until(() => dialogHeight('helpers-dialog'), found => found > 0, 8000)
+      await click('#settings')
+      const left = await until(() => dialogHeight('helpers-dialog'), found => found === 0, 5000)
+      check('the Settings button leaves them too', left === 0 && !covers() && running.state().settings)
+    }
     const said = asked.length
     answer = false
     await click('[aria-label="Update Claude Code"]')
