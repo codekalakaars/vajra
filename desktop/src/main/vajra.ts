@@ -151,6 +151,13 @@ export interface Usable {
   programs: Programs | null
   /** Set exactly when `programs` is null. */
   problem: string | null
+  /** The version the installed vajra gave, whether or not it can be used. */
+  version?: string
+}
+
+/** The window's title: the app has a version of its own, and runs whichever vajra it found. */
+export function titleOf(appVersion: string, vajraVersion: string | undefined, dev: boolean): string {
+  return [`Vajra desktop ${appVersion}`, ...(vajraVersion === undefined ? [] : [`vajra ${vajraVersion}`]), ...(dev ? ['dev'] : [])].join(' · ')
 }
 
 export async function findUsable(env: NodeJS.ProcessEnv): Promise<Usable> {
@@ -161,10 +168,11 @@ export async function findUsable(env: NodeJS.ProcessEnv): Promise<Usable> {
     execFile(programs.vajra, ['--version'], { env: { ...env, PATH: path }, timeout: 15_000 }, (_error, stdout) => done(String(stdout)))
   })
   const problem = versionProblem(output)
-  if (problem !== null) return { programs: null, problem }
+  const version = /^\d+\.\d+\.\d+[\w.+-]{0,40}/.exec(output.trim())?.[0]
+  if (problem !== null) return { programs: null, problem, version }
   // 0.0.2 lets a session read an image the person copies unless told not to; later versions ask first.
   const flags = output.trim() === '0.0.2' ? ['--no-clipboard-images'] : []
-  return { programs: { ...programs, flags }, problem }
+  return { programs: { ...programs, flags }, problem, version }
 }
 
 /** The folders holding the code `vajra` runs unconfined: its package and what that depends on. */

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkProject, findExecutable, findPrograms, findUsable, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
+import { checkProject, findExecutable, findPrograms, findUsable, launchArgs, programsFrom, safePath, sessionEnv, versionProblem, titleOf } from '../dist/main/vajra.js'
 
 const root = mkdtempSync(join(tmpdir(), 'vajra-desktop-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -122,4 +122,10 @@ test('a folder is resolved, and one holding Vajra itself is refused', () => {
   assert.throws(() => checkProject(join(root, 'nothing'), { vajra, node }))
   assert.throws(() => checkProject(vajra, { vajra, node }))
   assert.throws(() => checkProject(root, { vajra, node }), /inside this project/)
+})
+
+test('the title names the app version and the vajra it runs', () => {
+  assert.equal(titleOf('0.0.1', '0.0.3', false), 'Vajra desktop 0.0.1 · vajra 0.0.3')
+  assert.equal(titleOf('0.0.1', '0.0.3', true), 'Vajra desktop 0.0.1 · vajra 0.0.3 · dev')
+  assert.equal(titleOf('0.0.1', undefined, false), 'Vajra desktop 0.0.1')
 })
