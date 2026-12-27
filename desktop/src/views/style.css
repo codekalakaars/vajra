@@ -18,34 +18,46 @@ button[aria-pressed="true"] { background: #2b6cb0; border-color: #2b6cb0; }
 #attention { color: #ecc94b; font-weight: 600; }
 [hidden] { display: none !important; }
 button:disabled { opacity: .5; cursor: default; }
-button.ok { color: #68d391; }
 button.warn { color: #ecc94b; border-color: #ecc94b; }
 button.main { background: #2b6cb0; border-color: #2b6cb0; }
 @media (max-width: 1100px) { .wide { display: none; } header { gap: 8px; } #machine { max-width: 110px; overflow: hidden; text-overflow: ellipsis; } }
 #empty { padding: 48px 24px; text-align: center; color: #a0a4ab; }
-#settings-page { height: calc(100% - 44px); overflow-y: auto; padding: 24px max(24px, calc(50% - 430px)) 48px; }
-.heading { display: flex; align-items: center; gap: 10px; }
-h1 { font-size: 20px; margin: 0 auto 0 0; }
-h2 { font-size: 14px; margin: 28px 0 2px; }
+/* The settings stay quiet: colour and filled buttons are only for what needs the person. */
+#settings-page { height: calc(100% - 44px); overflow-y: auto; padding: 28px max(24px, calc(50% - 380px)) 64px; font-size: 14px; }
+#settings-page section { margin-top: 40px; }
+.heading { display: flex; align-items: center; gap: 12px; }
+h1 { font-size: 22px; margin: 0 auto 0 0; }
+h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.heading h2 { margin-right: auto; }
 .quiet { color: #a0a4ab; }
-p.quiet { margin: 0 0 10px; }
-.row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid #2e3238; border-bottom: 0; }
-.row:first-child { border-radius: 8px 8px 0 0; }
-.row:last-child { border-bottom: 1px solid #2e3238; border-radius: 0 0 8px 8px; }
-p + .row { border-radius: 8px; }
-.about { flex: 1; min-width: 0; line-height: 1.6; }
-.path, .providers { font-size: 12px; overflow-wrap: anywhere; }
-.version { margin-left: 8px; }
-.badge { margin-left: 8px; font-size: 12px; }
-.badge.ok { color: #68d391; }
-.badge.new { color: #ecc94b; }
+p.quiet { margin: 4px 0 8px; font-size: 13px; }
+button.plain { background: none; border-color: transparent; color: #a0a4ab; }
+#check:has(+ [hidden]) { margin-right: -10px; }
+button.plain:hover { color: #e6e8eb; }
+.item { border-top: 1px solid #23262b; }
+.item:first-child { border-top: 0; }
+.row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 0; }
+.about { flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.name { font-weight: 500; }
+.sub { font-size: 13px; color: #a0a4ab; }
+.sub .new { color: #ecc94b; }
+.unfold { flex: none; width: 28px; height: 28px; padding: 0; background: none; border-color: transparent; }
+.unfold:hover { background: #1b1d20; }
+.unfold::before { content: ""; display: block; width: 7px; height: 7px; margin: -3px auto 0; border: solid #a0a4ab; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.unfold[aria-expanded="true"]::before { margin-top: 3px; transform: rotate(225deg); }
+.more { margin: 0 0 16px; padding: 12px 14px; background: #16181b; border-radius: 8px; font-size: 13px; }
+.more dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; margin: 0; }
+.more dt { color: #a0a4ab; }
+.more dd { margin: 0; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.actions label { margin-right: auto; }
 label { cursor: pointer; white-space: nowrap; }
 .about label { white-space: normal; }
 input { vertical-align: -2px; accent-color: #2b6cb0; }
-select { font: inherit; color: inherit; background: #1b1d20; border: 1px solid #444a52; border-radius: 6px; padding: 4px 8px; }
+select { width: 140px; flex: none; font: inherit; color: inherit; background: #1b1d20; border: 1px solid #444a52; border-radius: 6px; padding: 4px 8px; }
 select:focus-visible, input:focus-visible { outline: 2px solid #63b3ed; outline-offset: 1px; }
 code { font-family: ui-monospace, monospace; }
-.update { margin-top: 4px; }
-.update.ok { color: #68d391; }
+.update { font-size: 13px; color: #a0a4ab; }
 .update.failed { color: #fc8181; }
+.update button { margin-left: 4px; padding: 0 4px; text-decoration: underline; text-underline-offset: 3px; }
 pre.output { margin: 6px 0 0; padding: 8px; max-height: 180px; overflow: auto; background: #0c0d0f; border: 1px solid #2e3238; border-radius: 6px; font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

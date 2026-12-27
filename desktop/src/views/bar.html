@@ -29,27 +29,28 @@
 <main id="settings-page" hidden>
   <div class="heading">
     <h1>Settings</h1>
-    <span id="checked" class="quiet" role="status"></span>
-    <button type="button" id="check">Check for updates</button>
-    <button type="button" id="update-all" hidden>Update all</button>
     <button type="button" id="settings-close">Done</button>
   </div>
   <section aria-labelledby="tools-title">
-    <h2 id="tools-title">Vajra and agents</h2>
-    <p class="quiet">Installing and updating run outside the sandbox, with their progress and result here. Signing in runs in a tab of its own. You see the command first.</p>
+    <div class="heading">
+      <h2 id="tools-title">Vajra and agents</h2>
+      <span id="checked" class="quiet" role="status"></span>
+      <button type="button" id="check" class="plain">Check for updates</button>
+      <button type="button" id="update-all" class="main" hidden>Update all</button>
+    </div>
+    <p class="quiet">Installing and updating run outside the sandbox. You see each command first.</p>
     <div id="tools"></div>
   </section>
   <section id="helpers-section" aria-labelledby="helpers-title" hidden>
-    <h2 id="helpers-title">Helpers</h2>
-    <p class="quiet">Agents that Claude Code and OpenCode may hand tasks to, each in a sandbox of its own.</p>
-    <div class="row">
-      <div class="about"><b>Who may help, and with what</b><div class="quiet">Agents, models, files, hosts and daily limits, for every project or for one.</div></div>
+    <div class="heading">
+      <h2 id="helpers-title">Helpers</h2>
       <button type="button" id="helpers">Set up helpers</button>
     </div>
+    <p class="quiet">Which agents Claude Code and OpenCode may hand tasks to, with what, and how much a day.</p>
   </section>
   <section aria-labelledby="defaults-title">
     <h2 id="defaults-title">Defaults for new sessions</h2>
-    <p class="quiet">For every project, from the command line too. A project’s own setting still wins, and running sessions keep what they have.</p>
+    <p class="quiet">For every project and the command line. A project’s own setting wins, and running sessions keep theirs.</p>
     <div id="defaults"></div>
   </section>
 </main>

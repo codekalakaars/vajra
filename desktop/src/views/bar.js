@@ -3,6 +3,7 @@
   const bridge = window.vajraBar
   const at = id => document.getElementById(id)
   const openDetails = new Set()
+  const unfolded = new Set()
   let drawn = ''
   let lastState = null
 
@@ -32,85 +33,125 @@
     }
   }
 
-  function toolRow(tool, state) {
+  function flip(set, id) {
+    if (!set.delete(id)) set.add(id)
+    drawn = ''
+    if (lastState !== null) renderSettings(lastState)
+  }
+
+  function providerNames(providers) {
+    const names = providers.map(one => one.name)
+    return names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', ')
+  }
+
+  // One quiet line: only a newer version or a missing sign-in is coloured.
+  function toolLine(tool, state) {
+    const parts = []
+    const add = (text, className) => parts.push(make('span', className ?? '', text))
+    if (tool.path === null) add('Not installed')
+    else {
+      add(tool.version ?? 'Version unknown')
+      if (tool.outdated === true) add(`${tool.latest} available`, 'new')
+      else if (tool.outdated === false) add('up to date')
+      if (tool.signedIn === false) add('not signed in', 'new')
+      else if (tool.signedIn === true) add(tool.providers?.length > 0 ? providerNames(tool.providers) : 'signed in')
+      if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) add('this app runs another copy')
+    }
+    const line = make('div', 'sub')
+    parts.forEach((part, index) => line.append(...(index === 0 ? [part] : [' · ', part])))
+    return line
+  }
+
+  function toolRow(tool, state, several) {
+    const item = make('div', 'item')
     const row = make('div', 'row')
     const about = make('div', 'about')
-    const title = make('div', '')
-    title.append(make('b', '', tool.name), make('span', 'version', tool.path === null ? 'not installed' : tool.version ?? 'version unknown'))
-    if (tool.outdated === true) title.append(make('span', 'badge new', `${tool.latest} available`))
-    else if (tool.outdated === false) title.append(make('span', 'badge ok', 'up to date'))
-    if (tool.signedIn === true) title.append(make('span', 'badge ok', tool.providers === null ? 'signed in' : `signed in to ${tool.providers.length} provider${tool.providers.length === 1 ? '' : 's'}`))
-    else if (tool.signedIn === false) title.append(make('span', 'badge new', 'not signed in'))
-    about.append(title, make('div', 'quiet path', tool.path ?? 'Not found on this machine'))
-    if (tool.providers?.length > 0) about.append(make('div', 'quiet providers', `Providers: ${tool.providers.map(one => one.how === null ? one.name : `${one.name} (${one.how})`).join(' · ')}`))
-    if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) about.append(make('div', 'quiet path', `This app is running another copy: ${state.vajraInUse}`))
+    about.append(make('div', 'name', tool.name), toolLine(tool, state))
+    row.append(about)
+    item.append(row)
 
     const update = tool.update ?? { status: 'idle' }
     const text = updateText(tool, update)
     if (text !== null) {
-      const className = update.status === 'failed' ? 'update failed' : update.status === 'succeeded' ? 'update ok' : 'update'
-      about.append(make('div', className, text))
-    }
-    if (update.status === 'succeeded' || update.status === 'unchanged' || update.status === 'failed') {
-      const shown = openDetails.has(tool.id)
-      const details = button(shown ? 'Hide details' : 'Show details', `${shown ? 'Hide' : 'Show'} details for ${tool.name}`, () => {
-        if (openDetails.has(tool.id)) openDetails.delete(tool.id)
-        else openDetails.add(tool.id)
-        drawn = ''
-        if (lastState !== null) renderSettings(lastState)
-      })
-      details.id = `details-${tool.id}`
-      about.append(details)
-      if (shown) {
-        const output = make('pre', 'output')
-        output.textContent = update.output
-        about.append(output)
+      const result = make('div', update.status === 'failed' ? 'update failed' : 'update', text)
+      about.append(result)
+      if (update.status === 'succeeded' || update.status === 'unchanged' || update.status === 'failed') {
+        const shown = openDetails.has(tool.id)
+        const details = button(shown ? 'Hide details' : 'Show details', `Details of the last update of ${tool.name}`, () => flip(openDetails, tool.id))
+        details.id = `details-${tool.id}`
+        details.className = 'plain'
+        details.setAttribute('aria-expanded', String(shown))
+        result.append(' ', details)
+        if (shown) about.append(make('pre', 'output', update.output))
       }
     }
-    row.append(about)
 
-    if (tool.id !== 'vajra' && tool.path !== null) {
-      const label = make('label', 'quiet')
-      const box = document.createElement('input')
-      box.type = 'checkbox'
-      box.checked = !state.hidden.includes(tool.id)
-      box.onchange = () => bridge.showAgent(tool.id, box.checked)
-      label.append(box, ' Show in bar')
-      row.append(label)
-    }
     const busy = update.status === 'queued' || update.status === 'running'
+    const act = (label, action, main) => {
+      const element = button(label, `${label} ${tool.name}`, () => {
+        if (action !== 'login') openDetails.delete(tool.id)
+        bridge.tool(tool.id, action)
+      })
+      if (main) element.classList.add('main')
+      return element
+    }
+    // What needs doing sits on the row. With several updates, Update all is the one that stands out.
     if (!busy) {
-      const act = (text, action, main) => {
-        const element = button(text, `${text} ${tool.name}`, () => {
-          if (action !== 'login') openDetails.delete(tool.id)
-          bridge.tool(tool.id, action)
-        })
-        if (main) element.classList.add('main')
-        row.append(element)
-      }
-      if (tool.path === null) {
-        if (update.status === 'failed') act('Try again', 'install', true)
-        else act('Install', 'install', true)
-      } else {
-        if (tool.canLogin) act(tool.signedIn !== true ? 'Sign in' : tool.providers === null ? 'Sign in again' : 'Add provider', 'login', tool.signedIn === false)
-        if (update.status === 'failed') act('Try again', 'update', true)
-        else if (tool.outdated !== false) act('Update', 'update', tool.outdated === true)
+      if (tool.path === null) row.append(act(update.status === 'failed' ? 'Try again' : 'Install', 'install'))
+      else {
+        if (tool.canLogin && tool.signedIn === false) row.append(act('Sign in', 'login'))
+        if (update.status === 'failed') row.append(act('Try again', 'update', !several))
+        else if (tool.outdated === true) row.append(act('Update', 'update', !several))
       }
     }
-    return row
+    if (tool.path === null) return item
+
+    // The rest is there when asked for.
+    const open = unfolded.has(tool.id)
+    const more = button('', `More about ${tool.name}`, () => flip(unfolded, tool.id))
+    more.id = `more-${tool.id}`
+    more.className = 'unfold'
+    more.setAttribute('aria-expanded', String(open))
+    row.append(more)
+    if (!open) return item
+    const box = make('div', 'more')
+    const facts = make('dl', '')
+    const fact = (name, value) => facts.append(make('dt', '', name), make('dd', '', value))
+    if (tool.providers?.length > 0) fact('Providers', tool.providers.map(one => one.how === null ? one.name : `${one.name} (${one.how})`).join(' · '))
+    fact('Installed at', tool.path)
+    if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) fact('This app runs', state.vajraInUse)
+    box.append(facts)
+    const actions = make('div', 'actions')
+    if (tool.id !== 'vajra') {
+      const label = make('label', '')
+      const check = document.createElement('input')
+      check.type = 'checkbox'
+      check.id = `show-${tool.id}`
+      check.checked = !state.hidden.includes(tool.id)
+      check.onchange = () => bridge.showAgent(tool.id, check.checked)
+      label.append(check, ' Show in the top bar')
+      actions.append(label)
+    }
+    if (!busy) {
+      if (tool.canLogin && tool.signedIn !== false) actions.append(act(tool.signedIn !== true ? 'Sign in' : tool.providers === null ? 'Sign in again' : 'Add provider', 'login'))
+      if (tool.outdated === null && update.status !== 'failed') actions.append(act('Update', 'update'))
+    }
+    if (actions.childElementCount > 0) box.append(actions)
+    item.append(box)
+    return item
   }
 
   function defaultRow(setting) {
+    const item = make('div', 'item')
     const row = make('div', 'row')
     const about = make('div', 'about')
     const label = make('label', '')
-    const name = make('b', '', setting.label)
-    label.append(name, make('div', 'quiet', setting.about))
+    label.append(make('div', 'name', setting.label), make('div', 'sub', setting.about))
     const choice = document.createElement('select')
     choice.id = `default-${setting.name}`
     label.htmlFor = choice.id
     for (const value of setting.values) {
-      const option = make('option', '', value)
+      const option = make('option', '', value.charAt(0).toUpperCase() + value.slice(1))
       option.value = value
       choice.append(option)
     }
@@ -119,7 +160,8 @@
     choice.onchange = () => { const wanted = choice.value; choice.value = setting.value; bridge.setDefault(setting.name, wanted) }
     about.append(label)
     row.append(about, choice)
-    return row
+    item.append(row)
+    return item
   }
 
   function renderSettings(state) {
@@ -127,18 +169,20 @@
     at('empty').hidden = state.settings
     at('settings').setAttribute('aria-pressed', String(state.settings))
     at('check').disabled = state.checking
-    at('update-all').hidden = !state.tools.some(tool => tool.outdated === true && !['queued', 'running'].includes(tool.update.status))
+    // One update has its own button on its row.
+    const several = state.tools.filter(tool => tool.outdated === true && !['queued', 'running'].includes(tool.update.status)).length > 1
+    at('update-all').hidden = !several
     at('checked').textContent = state.checking ? 'Checking…' : state.offline ? 'Could not reach npm for the latest versions' : ''
     // Drawn again only when something changed, so an update every two seconds takes no focus or open list away.
     const now = JSON.stringify([state.tools, state.defaults, state.hidden, state.vajraInUse, state.checking])
     if (now === drawn) return
     drawn = now
     const focused = document.activeElement?.id || document.activeElement?.getAttribute('aria-label')
-    at('tools').replaceChildren(...state.tools.map(tool => toolRow(tool, state)))
+    at('tools').replaceChildren(...state.tools.map(tool => toolRow(tool, state, several)))
     if (state.tools.length === 0) at('tools').append(make('p', 'quiet', 'Looking…'))
     at('defaults').replaceChildren(...(state.defaults ?? []).map(defaultRow))
     if (state.defaults === null) at('defaults').append(make('p', 'quiet', state.checking ? 'Looking…' : 'The vajra in use did not list them.'))
-    if (focused) [...document.querySelectorAll('#settings-page button, #settings-page select')].find(one => one.getAttribute('aria-label') === focused || one.id === focused)?.focus()
+    if (focused) [...document.querySelectorAll('#settings-page button, #settings-page select, #settings-page input')].find(one => one.getAttribute('aria-label') === focused || one.id === focused)?.focus()
   }
 
   function render(state) {

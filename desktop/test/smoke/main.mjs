@@ -362,8 +362,14 @@ async function main() {
     }
     await click('#settings')
     const settings = await until(settingsText, text => /1\.1\.0 available/.test(text) && /up to date/.test(text) && /Clipboard images/.test(text), 30_000)
-    check('the settings show each tool, what is newer, and the defaults', /Claude Code\s*1\.0\.0\s*1\.1\.0 available\s*signed in/.test(settings) && /Codex\s*3\.0\.0\s*up to date/.test(settings) && /Clipboard images/.test(settings), settings.slice(0, 400))
-    check('OpenCode names its connected provider, as plain text', /signed in to 1 provider\b/.test(settings) && settings.includes('Providers: Fake <b>Cloud</b> (API key)') && !/private/.test(settings), settings.slice(0, 600))
+    check('the settings show each tool, what is newer, and the defaults', /Claude Code\s*1\.0\.0 · 1\.1\.0 available · signed in/.test(settings) && /Codex\s*3\.0\.0 · up to date/.test(settings) && /Clipboard images/.test(settings), settings.slice(0, 400))
+    check('OpenCode names its connected provider, as plain text', /OpenCode\n[^\n]* · Fake <b>Cloud<\/b>/.test(settings) && !/private/.test(settings), settings.slice(0, 600))
+    check('what is not needed at a glance is folded away', !/Installed at|Show in the top bar|Sign in again/.test(settings), settings.slice(0, 600))
+    await click('#more-opencode')
+    const unfolded = await until(settingsText, text => /Installed at/.test(text), 5000)
+    check('a row unfolds to where the tool is, its providers and the rest', unfolded.includes('Fake <b>Cloud</b> (API key)') && /Show in the top bar/.test(unfolded) && /Add provider/.test(unfolded) && !/private/.test(unfolded), unfolded.slice(0, 600))
+    const refolded = async () => { await click('#more-opencode'); return until(settingsText, text => !/Installed at/.test(text), 5000) }
+    check('and folds again', !/Installed at/.test(await refolded()))
     check('the settings cover the terminal and the dashboard', [dashboard, running.terminals.get(key).view].every(view => !view.getVisible()))
 
     const shot = async name => { if (process.env.VAJRA_SMOKE_SHOTS) writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, `${name}.png`), (await bar.webContents.capturePage()).toPNG()) }
@@ -402,8 +408,8 @@ async function main() {
     await click('[aria-label="Update Claude Code"]')
     const progress = await until(rowText, text => /Claude Code/.test(text) && /Updating…/.test(text) && /step [123]/.test(text), 15_000)
     check('an update shows its progress in its row', /Updating…/.test(progress) && /step [123]/.test(progress), progress.slice(0, 300))
-    const updated = await until(settingsText, text => /Claude Code\s*1\.1\.0\s*up to date/.test(text) && /Updated 1\.0\.0 → 1\.1\.0/.test(text), 20_000)
-    check('after an update the new version is shown', /Claude Code\s*1\.1\.0\s*up to date/.test(updated) && /Updated 1\.0\.0 → 1\.1\.0/.test(updated), updated.slice(0, 300))
+    const updated = await until(settingsText, text => /Claude Code\s*1\.1\.0 · up to date/.test(text) && /Updated 1\.0\.0 → 1\.1\.0/.test(text), 20_000)
+    check('after an update the new version is shown', /Claude Code\s*1\.1\.0 · up to date/.test(updated) && /Updated 1\.0\.0 → 1\.1\.0/.test(updated), updated.slice(0, 300))
     await click('#details-claude')
     const details = await until(settingsText, text => /inside=no/.test(text) && /fake update done/.test(text), 5000)
     check('an update runs in its row, outside the sandbox', /inside=no/.test(details) && /fake update done/.test(details) && running.terminals.size === 1, details.slice(0, 400))
@@ -411,8 +417,8 @@ async function main() {
     writeFileSync(join(fakes, 'codex.version'), '2.0.0')
     writeFileSync(join(fakes, 'codex.fail'), '')
     await checkNow()
-    const codexOutdated = await until(settingsText, text => /Codex\s*2\.0\.0\s*3\.0\.0 available/.test(text), 20_000)
-    check('a newly outdated tool is shown after checking', /Codex\s*2\.0\.0\s*3\.0\.0 available/.test(codexOutdated), codexOutdated.slice(0, 400))
+    const codexOutdated = await until(settingsText, text => /Codex\s*2\.0\.0 · 3\.0\.0 available/.test(text), 20_000)
+    check('a newly outdated tool is shown after checking', /Codex\s*2\.0\.0 · 3\.0\.0 available/.test(codexOutdated), codexOutdated.slice(0, 400))
     const beforeFail = asked.length
     await click('[aria-label="Update Codex"]')
     await until(async () => asked.length, count => count > beforeFail, 10_000)
@@ -429,8 +435,8 @@ async function main() {
     writeFileSync(join(fakes, 'opencode.version'), '2.0.0')
     writeFileSync(join(fakes, 'opencode.next'), '3.0.0')
     await checkNow()
-    const bothOutdated = await until(settingsText, text => /Codex\s*2\.0\.0\s*3\.0\.0 available/.test(text) && /OpenCode\s*2\.0\.0\s*3\.0\.0 available/.test(text), 20_000)
-    check('Update all is shown when tools are outdated', /OpenCode\s*2\.0\.0\s*3\.0\.0 available/.test(bothOutdated) && await run(bar.webContents, '!document.getElementById("update-all").hidden') === true, bothOutdated.slice(0, 400))
+    const bothOutdated = await until(settingsText, text => /Codex\s*2\.0\.0 · 3\.0\.0 available/.test(text) && /OpenCode\s*2\.0\.0 · 3\.0\.0 available/.test(text), 20_000)
+    check('Update all is shown when tools are outdated', /OpenCode\s*2\.0\.0 · 3\.0\.0 available/.test(bothOutdated) && await run(bar.webContents, '!document.getElementById("update-all").hidden') === true, bothOutdated.slice(0, 400))
     const beforeAll = asked.length
     await click('#update-all')
     await until(async () => asked.length, count => count > beforeAll, 10_000)
@@ -439,8 +445,8 @@ async function main() {
     check('Update all asks once with every command', asked.length === beforeAll + 1 && /codex update/.test(allAsk) && /opencode upgrade/.test(allAsk) && /Vajra is not updated while a session is running/.test(allAsk), allAsk)
     const allProgress = await until(settingsText, text => /Codex/.test(text) && /OpenCode/.test(text) && /Updating…/.test(text), 15_000)
     check('Update all shows progress in each row', /Updating…/.test(allProgress), allProgress.slice(0, 300))
-    const doneAll = await until(settingsText, text => /Codex\s*3\.0\.0\s*up to date/.test(text) && /OpenCode\s*3\.0\.0\s*up to date/.test(text) && (text.match(/Updated 2\.0\.0 → 3\.0\.0/g) ?? []).length >= 2, 30_000)
-    check('Update all updates each tool in its row', /Codex\s*3\.0\.0\s*up to date/.test(doneAll) && /OpenCode\s*3\.0\.0\s*up to date/.test(doneAll) && (doneAll.match(/Updated 2\.0\.0 → 3\.0\.0/g) ?? []).length >= 2, doneAll.slice(0, 500))
+    const doneAll = await until(settingsText, text => /Codex\s*3\.0\.0 · up to date/.test(text) && /OpenCode\s*3\.0\.0 · up to date/.test(text) && (text.match(/Updated 2\.0\.0 → 3\.0\.0/g) ?? []).length >= 2, 30_000)
+    check('Update all updates each tool in its row', /Codex\s*3\.0\.0 · up to date/.test(doneAll) && /OpenCode\s*3\.0\.0 · up to date/.test(doneAll) && (doneAll.match(/Updated 2\.0\.0 → 3\.0\.0/g) ?? []).length >= 2, doneAll.slice(0, 500))
 
     const pick = (name, value) => run(bar.webContents, `(() => { const list = document.getElementById("default-${name}"); list.value = "${value}"; list.dispatchEvent(new Event("change")) })()`)
     const shownDefault = name => run(bar.webContents, `document.getElementById("default-${name}").value`)
