@@ -15,7 +15,7 @@ import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type Proj
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
 import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, setDefault, setProjectDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ProjectDefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
-import { busyPorts, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
+import { busyPorts, gitAbove, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
 import { AGENTS, checkProject, checkSavedProject, isAgent, launchArgs, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
@@ -120,7 +120,7 @@ export interface BarState {
   others: ProjectRow[]
   current: string | null
   /** What agents are allowed in the current project; null when it is not one the person opened. */
-  setup: (Setup & { git: boolean }) | null
+  setup: (Setup & { git: boolean; gitAbove: boolean }) | null
   /** Its setup page, while that is open. `settings` is null until Vajra has answered, or when this vajra has none. */
   configuring: { entries: Entry[]; settings: ProjectDefaultRow[] | null; loading: boolean } | null
   /** The session the dashboard shows. */
@@ -300,7 +300,7 @@ export async function startApp(host: AppHost) {
       projects: listed,
       others,
       current,
-      setup: current !== null && projects.paths.includes(current) ? { ...projects.setup(current), git: hasGit(current) } : null,
+      setup: current !== null && projects.paths.includes(current) ? { ...projects.setup(current), git: hasGit(current), gitAbove: !hasGit(current) && gitAbove(current) } : null,
       configuring: configuring === null || configuring !== current ? null : {
         entries: listEntries(configuring, projects.setup(configuring), asked?.path === configuring ? asked.hidden : []),
         settings: asked?.path === configuring ? asked.settings : null,

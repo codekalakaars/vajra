@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { busyPorts, hasGit, listEntries, nothing, readHidden, readPorts, setupFlags, withAccess } from '../dist/main/setup.js'
+import { busyPorts, gitAbove, hasGit, listEntries, nothing, readHidden, readPorts, setupFlags, withAccess } from '../dist/main/setup.js'
 import { readProjectDefaults } from '../dist/main/tools.js'
 import { checkProject, launchArgs } from '../dist/main/vajra.js'
 
@@ -99,4 +99,5 @@ test('a project may not hold what the app remembers of projects', () => {
 
 test('committing is offered where there is a repository', () => {
   assert.deepEqual([hasGit(app), hasGit(join(root, 'outside'))], [true, false])
+  assert.deepEqual([gitAbove(join(app, 'src/deep')), gitAbove(join(root, 'outside'))], [true, false])
 })

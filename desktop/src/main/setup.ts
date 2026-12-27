@@ -4,7 +4,7 @@
 
 import { lstatSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export type Access = 'read' | 'edit' | 'hidden'
 
@@ -163,6 +163,15 @@ export async function busyPorts(ports: readonly number[]): Promise<number[]> {
     probe.listen(port, '127.0.0.1', () => probe.close(() => done(false)))
   })))
   return ports.filter((_port, index) => busy[index])
+}
+
+/** Part of a bigger repository: a session sees nothing above the project, so Git does not work in it. */
+export function gitAbove(project: string): boolean {
+  for (let at = project; dirname(at) !== at;) {
+    at = dirname(at)
+    if (hasGit(at)) return true
+  }
+  return false
 }
 
 /** Commit mode needs the project's own .git folder. A linked worktree has a file there, which Vajra also takes. */

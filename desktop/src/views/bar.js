@@ -309,6 +309,7 @@
     about.append(make('div', 'name', entry.path))
     if (entry.missing) about.append(make('div', 'sub new', 'Not there any more, so it is left out'))
     else if (entry.secrets.length > 0) about.append(make('div', 'sub', `${entry.secrets.join(', ')} stays hidden${entry.access === 'edit' ? `, and new files can only be made in the folders inside ${entry.path}` : ''}`))
+    else if (!entry.folder && entry.access === 'edit') about.append(make('div', 'sub', entry.path === 'pnpm-lock.yaml' ? 'pnpm replaces this file, which is not possible for a file by itself: run pnpm add yourself' : 'Can be changed, not replaced or deleted'))
     else if (entry.choices.length === 1) about.append(make('div', 'sub', 'Looks like a secret, so Vajra always hides it'))
     row.append(about)
     if (entry.choices.length > 1) row.append(choice(`access-${entry.path}`, `What agents may do with ${entry.path}`, entry.choices.map(one => [one, one === 'read' && entry.missing ? 'Remove' : ACCESS[one]]), entry.access, wanted => bridge.setupAccess(entry.path, wanted)))
@@ -440,7 +441,7 @@
         box.onchange = () => { commitNext = box.checked }
         label.append(box, ' Let the next session commit to Git')
         parts.push(label)
-      }
+      } else if (state.setup?.gitAbove) parts.push(make('p', 'commit quiet', 'This folder is part of a bigger Git repository. Git works in sessions only when you open the repository’s top folder.'))
     }
     parts.push(make('h2', '', 'History'))
     if (project.sessions.length === 0) parts.push(make('p', 'quiet', 'Nothing has run here yet.'))
