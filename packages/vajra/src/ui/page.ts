@@ -1418,6 +1418,24 @@ ${SIDEBAR_JS}
     parts.push('everything else ' + ctlLevelLabel(ctlLevelOf(true, controlDefaultRights(), false)).toLowerCase());
     return parts.join(' · ');
   }
+  // What was allowed or hidden when the session was started (--allow-edit and the like), as [level, paths].
+  // The rules beside it do not hold these, so without this line an editable folder would read as read only.
+  function typedRights() {
+    var typed = controlStatus && controlStatus.typed;
+    if (!typed) return [];
+    var write = typed.allowWrite || [];
+    var remove = typed.allowDelete || [];
+    var both = write.filter(function (path) { return remove.indexOf(path) >= 0; });
+    return [
+      ['Edit and delete', both],
+      ['Edit', write.filter(function (path) { return both.indexOf(path) < 0; })],
+      ['Delete', remove.filter(function (path) { return both.indexOf(path) < 0; })],
+      ['Hidden', typed.denyRead || []]
+    ].filter(function (group) { return group[1].length > 0; });
+  }
+  function typedText() {
+    return typedRights().map(function (group) { return group[0] + ': ' + group[1].join(', '); }).join(' \u00b7 ');
+  }
   function blockedFileAttemptsCount(detail) {
     var session = detail.session;
     if (session.deniedFileAttempts !== null && session.deniedFileAttempts !== undefined) return session.deniedFileAttempts;
@@ -1449,6 +1467,7 @@ ${SIDEBAR_JS}
     }
     var filesText = overviewFilesSummary();
     linkRow('Files', filesText === null ? 'See Files' : filesText, 'files');
+    if (typedText()) linkRow('This session', typedText(), 'files');
     var networkText;
     if (session.network === 'open') networkText = 'Open';
     else if (session.network === 'restricted') networkText = 'Restricted' + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ': ' + session.allowlistSize + ' allowed host' + (session.allowlistSize === 1 ? '' : 's'));
@@ -1957,6 +1976,7 @@ ${SIDEBAR_JS}
     });
     var rest = ctlLevelOf(true, controlDefaultRights(), false);
     line(box, 'Everything else: ' + ctlLevelLabel(rest), 'muted');
+    if (typedText()) line(box, 'Given to this session when it started, on top of the rules here: ' + typedText());
     into.appendChild(box);
   }
   function scrollAndFocus(target) {

@@ -1,3 +1,4 @@
+import { hiddenTracked } from './hidden-tracked.js'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync, type Dirent } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
@@ -126,6 +127,16 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   const args: string[] = []
 
   // Shallow first, rebuilds and create folders together: a deeper mount must land on the one above it, and a rebuilt folder before a create folder inside it, or the bind would put the real folder back.
+  if (gitMode === 'commit' && hidden.size > 0) {
+    let tracked: string[]
+    try { tracked = hiddenTracked(projectReal, [...hidden]) } catch (error) {
+      throw new ViewPolicyError(`git commit mode cannot be used with hidden names here, because Vajra could not find out whether Git tracks them: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (tracked.length > 0) {
+      const names = tracked.slice(0, 3).map(rel => `"${rel}"`).join(', ')
+      throw new ViewPolicyError(`git commit mode cannot be used while ${names}${tracked.length > 3 ? ` and ${tracked.length - 3} more are` : tracked.length > 1 ? ' are' : ' is'} hidden: Git tracks ${tracked.length > 1 ? 'them' : 'it'}, so in the shell ${tracked.length > 1 ? 'they look' : 'it looks'} deleted, and an ordinary commit would delete ${tracked.length > 1 ? 'them' : 'it'} from the repository. Do not hide ${tracked.length > 1 ? 'them' : 'it'}, or start without commit mode and commit outside Vajra`)
+    }
+  }
   const rebuilt = [...new Set([...hidden].map(rel => dirname(rel)))]
   const steps = [
     ...rebuilt.map(folder => ({ folder, create: false })),

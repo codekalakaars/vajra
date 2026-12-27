@@ -29,6 +29,13 @@ A checkout `.vajra.json` is never read at launch, so it cannot switch commit
 mode on. Everything here was tested on Linux with Git 2.43.0, through the real
 bubblewrap, Landlock and seccomp stack.
 
+Commit mode does not start while a file Git tracks is hidden, by you or because it
+looks like a secret. In the shell that file is absent, so Git takes it for deleted, and
+`git commit -a` or `git add -A` would delete it from the repository. Do not hide it, or
+commit outside Vajra. A hidden file that Git does not track, such as an ignored `.env`,
+is no obstacle. The check is made at the start: a branch switched to later can track
+more.
+
 A project that is only one folder of a bigger repository has no Git in the shell at
 all, reading included: the repository's `.git` is above the project, and nothing above
 the project is shown. Start Vajra in the repository's top folder instead, and use

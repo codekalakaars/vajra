@@ -3,7 +3,7 @@ import { hostEnvironment, hostProgram } from '../guard/host-program.js'
 import { DelegateError } from './ceiling.js'
 
 // Git run by Vajra itself, outside the sandbox, for a delegation. The environment is built from nothing: no user or system configuration (which can name commands), no inherited GIT_ variable, no replaced objects, and no fetching of missing objects over any protocol (which could run an ssh command).
-function gitEnv(): NodeJS.ProcessEnv {
+export function gitEnv(): NodeJS.ProcessEnv {
   return {
     PATH: hostEnvironment().PATH,
     HOME: '/nonexistent',

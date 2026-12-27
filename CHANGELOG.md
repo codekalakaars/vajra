@@ -22,6 +22,9 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Anthropic asks other programs not to store or pass one on. Set
   `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` where you
   start Vajra; without one, a Claude helper does not start and says so.
+- **Git commit mode does not start while a tracked file is hidden.** Git in the session
+  took the file for deleted, so an ordinary `git commit -a` deleted it from the
+  repository.
 - **The dashboard's machine popup says what matters first.** One sentence names
   what needs attention, with a card and a meter for memory, CPU and each disk, and
   the last two minutes of CPU and memory. The exact figures are folded below.
@@ -37,6 +40,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A submodule kept in a folder no longer looks like a planted repository.** For one at
   `src/lib`, the check of Git's own files advised deleting `.git/modules/src`, and
   the submodule's history with it.
+- A path that exists but cannot be executed ends `vajra run` with 126, as documented,
+  and no longer says it was not found. The messages of `bugreport`, `undo` and `trust`
+  no longer name options or steps that do not exist.
+- **The dashboard shows the rights a session was started with.** A folder opened with
+  `--allow-edit` was described as read only.
 - **The dashboard's session list scrolls on its own.** A long list made the whole
   page scroll, taking the open session with it. Another session or tab now opens at
   its top.

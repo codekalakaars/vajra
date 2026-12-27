@@ -474,6 +474,11 @@ function pickDelegation(value: unknown): Record<string, unknown> | null {
   return { id, digest, commit, beyond, task: task.replace(/[^\n\t]+/g, part => safe(part)), agent: safe(agent), model: safe(model), read, write, hosts, minutes }
 }
 
+function pickTyped(value: unknown): Record<string, unknown> {
+  const typed = recordOf(value)
+  return { allowWrite: shownList(typed?.allowWrite, 500), allowDelete: shownList(typed?.allowDelete, 500), denyRead: shownList(typed?.denyRead, 500) }
+}
+
 const HELPER_ID = /^[0-9a-f]{12}$/
 
 // For watching only, so what is too long is cut and what is malformed left out.
@@ -510,6 +515,7 @@ function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
     agent: shownText(body.agent),
     problem: shownText(body.problem),
     overload: pickOverload(body.overload),
+    typed: pickTyped(body.typed),
     delegation: pickDelegation(body.delegation),
     helpersOn: body.helpersOn === true,
     helpers: pickHelpers(body.helpers),

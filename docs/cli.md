@@ -1005,8 +1005,9 @@ authorises no session and changes no running or future launch. Use
 with no prompt and no historical record), or edit a running session in the
 dashboard.
 
-- `vajra trust` compares the project's `.vajra.json` with your configuration
-  and the built-in defaults (for the named `--agent` list, or a plain shell),
+- `vajra trust` says that a checkout file is not read, and names `--policy`. Where
+  an older record or a policy in use still needs one, it compares the file with your
+  configuration and the built-in defaults (for the named `--agent` list, or a plain shell),
   prints any keys that would ask for more — an open network or extra hosts,
   passing the environment through, commit mode, raised limits — and asks
   `Apply these for this project? [y/N]` before recording the file's SHA-256.

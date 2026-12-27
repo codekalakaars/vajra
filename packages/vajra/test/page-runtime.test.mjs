@@ -3667,3 +3667,16 @@ test('dashboard: helpers are followed live, as text, and one can be stopped', as
   await none.flush()
   assert.equal(none.all('.helper-runs').length, 0)
 })
+
+test('dashboard: what a session was given at its start is shown beside the rules, which do not hold it', async () => {
+  const typed = { allowWrite: ['src', 'a.txt'], allowDelete: ['src', 'old'], denyRead: ['docs', HOSTILE] }
+  const { harness: h } = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { typed } } })
+  await h.flush()
+  const said = 'Edit and delete: src \u00b7 Edit: a.txt \u00b7 Delete: old \u00b7 Hidden: docs, ' + HOSTILE
+  assert.ok(h.textOf('overview-can').includes('This session' + said), h.textOf('overview-can'))
+  await clickTab(h, 'Files')
+  assert.ok(h.textOf('perm-summary').includes('Given to this session when it started, on top of the rules here: ' + said))
+  const none = bootDashboard({ sessions: [uiSummary('sess-1')], details: { 'sess-1': uiDetail() }, statuses: { 'sess-1': { typed: { allowWrite: [], allowDelete: [], denyRead: [] } } } }).harness
+  await none.flush()
+  assert.ok(!none.textOf('overview-can').includes('This session'))
+})

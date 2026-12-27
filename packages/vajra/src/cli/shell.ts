@@ -784,6 +784,7 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         projectRoot,
         sessionPolicyStore: policyState.store,
         settings: settingsPort,
+        grants: () => options.grants ?? noGrants(),
         // Asked each time: helpers saved in the dashboard may be switched on only at a restart.
         delegation: {
           pending: () => delegation?.desk.pending() ?? null,

@@ -121,6 +121,10 @@ The page refreshes every 2 seconds and keeps your selection, your filters and
 your Sessions/Commands choice. If it loses the server it says so and retries by
 itself.
 
+A session started with `--allow-edit`, `--allow-write`, `--allow-delete` or
+`--deny-read` has a line for these too, in Overview and above the file tree: they lie
+over the rules the page edits, and a restart keeps them.
+
 ## Machine resources
 
 The machine strip is collapsed into one quiet chip in the header: **Machine
