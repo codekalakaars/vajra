@@ -665,10 +665,10 @@ function prepareHelperSettings(spec: HelperSettings, temp: string, index: number
   for (const name of spec.serviceDirs) mkdirSync(join(source, name), { mode: 0o700 })
   const entries: HelperSettingsMount['entries'] = []
   const result = { host, source, entries }
-  if (agentLogin !== undefined) {
+  if (agentLogin !== undefined && spec.login !== undefined) {
     // Beside the helper's home, where nothing in the session can reach it but through this mount.
     const copy = join(temp, `agent-login-${index}`)
-    writeFileSync(copy, JSON.stringify(helperLogin(agentLogin, spec.loginFormat)), { flag: 'wx', mode: 0o600 })
+    writeFileSync(copy, JSON.stringify(helperLogin(agentLogin)), { flag: 'wx', mode: 0o600 })
     const fd = openSync(copy, constants.O_RDONLY | constants.O_NOFOLLOW)
     fds.push(fd)
     writeFileSync(join(source, spec.login), '', { flag: 'wx', mode: 0o600 })

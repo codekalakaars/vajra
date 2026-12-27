@@ -18,6 +18,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A Claude helper no longer uses a copy of your saved Claude login**, because
+  Anthropic asks other programs not to store or pass one on. Set
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` where you
+  start Vajra; without one, a Claude helper does not start and says so.
 - **The dashboard's machine popup says what matters first.** One sentence names
   what needs attention, with a card and a meter for memory, CPU and each disk, and
   the last two minutes of CPU and memory. The exact figures are folded below.

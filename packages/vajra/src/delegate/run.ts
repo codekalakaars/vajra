@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
-import { constants, existsSync, openSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { constants, openSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,10 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 const KEPT_ERRORS = 64 * 1024
 const MAX_HOSTS_TOLD = 10
 const TITLES: Readonly<Record<AgentName, string>> = { claude: 'Claude', opencode: 'OpenCode', codex: 'Codex' }
-const renewLogin = (agent: AgentName): string => `The ${TITLES[agent]} login needs refreshing. Run ${TITLES[agent]} once outside the helper, then try again.`
+const CLAUDE_LOGIN = 'set CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token` makes one) or ANTHROPIC_API_KEY where Vajra is started, then start the session again'
+const renewLogin = (agent: AgentName): string => agent === 'claude'
+  ? `Claude did not accept the token or key in the environment; the user has to ${CLAUDE_LOGIN}.`
+  : `The ${TITLES[agent]} login needs refreshing. Run ${TITLES[agent]} once outside the helper, then try again.`
 const KILL_AFTER_MS = 15_000
 const DRAIN_MS = 10_000
 
@@ -184,11 +187,11 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       const loginHosts = profile?.helperLoginHosts ?? []
       const loginHost = request.hosts.find(host => loginHosts.includes(host))
       if (loginHost !== undefined) {
-        return { kind: 'not-started', message: `${loginHost} refreshes the ${TITLES[request.agent]} login. Refreshing the login is disabled for helpers because their home is temporary. Run ${TITLES[request.agent]} once outside the helper.` }
+        return { kind: 'not-started', message: request.agent === 'claude' ? `${loginHost} is where Claude signs in, which a helper may not do.` : `${loginHost} refreshes the ${TITLES[request.agent]} login. Refreshing the login is disabled for helpers because their home is temporary. Run ${TITLES[request.agent]} once outside the helper.` }
       }
       // The agent's own folders are open to it, some for writing, so none may be part of the project or of the main agent's folder.
       const mine = agentHome !== undefined ? [agentHome.path] : [...(profile?.read(places) ?? []), ...(profile?.write(places) ?? [])]
-      // A helper that gets nothing from its agent's folder but a copy of the login can run beside a main agent using that same folder.
+      // A helper that gets nothing from its agent's folder can run beside a main agent using that same folder.
       const apart = settings !== undefined && !sharesSettings(settings)
       const clash = [options.project, ...(apart ? [] : options.keepOut ?? [])].flatMap(folder => mine.filter(path => isInside(path, folder)).map(path => ({ path, folder })))[0]
       if (clash !== undefined) {
@@ -198,18 +201,13 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       // Read once: what is checked here is what the helper gets, whatever happens to the user's own file meanwhile.
       let login: HelperLogin | null = null
       if (settings !== undefined && !settings.loginEnv?.some(name => (places.env[name] ?? '') !== '')) {
-        const path = join(settings.home, settings.login)
+        if (settings.login === undefined) return { kind: 'not-started', message: `a ${TITLES[request.agent]} helper needs a token or key of its own, and there is none; the user has to ${CLAUDE_LOGIN}` }
         const folder = agentHome?.fd ?? null
-        if (apart && folder === null && existsSync(settings.home)) {
-          options.tell(id, `${settings.home} was not there when this session started; start the session again`)
-          return NOT_STARTED
-        }
         try {
-          // Never by its path for an agent that can be the main one.
-          if (folder !== null) login = readLogin(`/proc/self/fd/${folder}/${settings.login}`, settings.loginFormat)
-          else if (!apart) login = readLogin(path, settings.loginFormat)
+          // Through what was opened before the main agent ran, not by a path it may have changed since.
+          login = readLogin(folder !== null ? `/proc/self/fd/${folder}/${settings.login}` : join(settings.home, settings.login))
         } catch (error) {
-          options.tell(id, `${path} is not a login file Vajra can use: ${error instanceof LoginError ? error.message : 'it cannot be read'}`)
+          options.tell(id, `${join(settings.home, settings.login)} is not a login file Vajra can use: ${error instanceof LoginError ? error.message : 'it cannot be read'}`)
           return NOT_STARTED
         }
       }

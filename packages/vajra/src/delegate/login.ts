@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 
-// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json and Claude's .credentials.json.
+// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json. Claude's own login file is never read: Anthropic asks that other programs do not store or pass on a claude.ai login (code.claude.com/docs/en/legal-and-compliance, 2026-12-27), so a Claude helper runs only with a token or key the user put in the environment.
 
 const MAX_LOGIN_BYTES = 1024 * 1024
 // Named one by one, and only as text, so anything else in the file stays out: other signed-in accounts, and whatever is added later.
@@ -9,21 +9,12 @@ const KEPT_TOKENS = ['id_token', 'access_token', 'account_id']
 const PIECE = 32
 // Shorter than this, a value would be found in ordinary text.
 const SHORTEST = 12
-// Claude's file also holds the logins of MCP servers. These scopes are what running a model takes; the others are for connectors, uploads and cloud sessions.
-const CLAUDE_KEPT = ['accessToken', 'subscriptionType', 'rateLimitTier']
-// The main agent can write this file when it is Claude too, so a kept field may only look like what it is: a key, or a short name.
-const CLAUDE_KEY = /^[\x21-\x7e]{1,4096}$/
-const CLAUDE_NAME = /^[\w.-]{1,64}$/
-const CLAUDE_SCOPES = ['user:inference', 'user:profile']
 // Codex renews a login this long before its end.
 const RENEWED_BEFORE_MS = 5 * 60_000
 
 export class LoginError extends Error {}
 
-export type LoginFormat = 'codex' | 'claude'
-
 export interface HelperLogin {
-  claudeAiOauth?: { accessToken?: string; refreshToken: ''; expiresAt?: number; scopes?: string[]; subscriptionType?: string; rateLimitTier?: string }
   auth_mode?: string
   OPENAI_API_KEY?: string
   last_refresh?: string
@@ -56,27 +47,11 @@ function credentialUsed(all: Fields, mode: string | undefined): Credential {
   return used
 }
 
-function claudeLogin(all: Fields): HelperLogin {
-  const own = Object.hasOwn(all, 'claudeAiOauth') ? all.claudeAiOauth : undefined
-  if (own === undefined || own === null) return {}
-  if (!isFields(own)) throw new LoginError('its login is not an object')
-  const { expiresAt, scopes } = own
-  const kept = pickText(own, CLAUDE_KEPT)
-  for (const [name, value] of Object.entries(kept)) {
-    if (!(name === 'accessToken' ? CLAUDE_KEY : CLAUDE_NAME).test(value as string)) throw new LoginError(`its ${name} does not look like one`)
-  }
-  // Without its end, a login that has run out would only be found by the helper failing.
-  if (typeof expiresAt !== 'number') throw new LoginError('it does not say when the login ends')
-  if (scopes !== undefined && !Array.isArray(scopes)) throw new LoginError('its scopes are not a list')
-  return { claudeAiOauth: { ...kept, refreshToken: '', expiresAt, scopes: CLAUDE_SCOPES.filter(scope => scopes === undefined || scopes.includes(scope)) } }
-}
-
-// The login without what renews it. Both agents take an empty renewal key as "cannot be renewed" (Codex 0.180.0, Claude Code 2.1.358), and Codex requires the field.
-export function helperLogin(text: string, format: LoginFormat = 'codex'): HelperLogin {
+// The login without what renews it. Codex takes an empty renewal key as "cannot be renewed", and requires the field (0.180.0).
+export function helperLogin(text: string): HelperLogin {
   let all: unknown
   try { all = JSON.parse(text) } catch { throw new LoginError('it is not JSON') }
   if (!isFields(all)) throw new LoginError('it is not a JSON object')
-  if (format === 'claude') return claudeLogin(all)
   const login: HelperLogin = pickText(all, KEPT)
   const used = credentialUsed(all, login.auth_mode)
   if (used !== 'tokens') return { ...login, ...pickText(all, [used]) }
@@ -86,7 +61,7 @@ export function helperLogin(text: string, format: LoginFormat = 'codex'): Helper
 }
 
 // Null when there is no such file. The errors never quote the file.
-export function readLogin(path: string, format: LoginFormat = 'codex'): HelperLogin | null {
+export function readLogin(path: string): HelperLogin | null {
   let fd: number
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -102,12 +77,12 @@ export function readLogin(path: string, format: LoginFormat = 'codex'): HelperLo
     if (info.size > MAX_LOGIN_BYTES) throw new LoginError('it is too large')
     let text: string
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd)) } catch { throw new LoginError('it is not text') }
-    return helperLogin(text, format)
+    return helperLogin(text)
   } finally { closeSync(fd) }
 }
 
 export function loginSecrets(login: HelperLogin | null): string[] {
-  return [login?.claudeAiOauth?.accessToken, login?.OPENAI_API_KEY, login?.personal_access_token, login?.tokens?.id_token, login?.tokens?.access_token].filter(value => value !== undefined)
+  return [login?.OPENAI_API_KEY, login?.personal_access_token, login?.tokens?.id_token, login?.tokens?.access_token].filter(value => value !== undefined)
 }
 
 // A login can also come in the environment. `patterns` are the agent's own variables, such as OPENAI_*.
@@ -142,8 +117,6 @@ export function holdsSecret(data: string | Buffer, pieces: readonly string[]): b
 }
 
 export function loginHasRunOut(login: HelperLogin | null, now: number = Date.now(), before: number = RENEWED_BEFORE_MS): boolean {
-  const end = login?.claudeAiOauth?.expiresAt
-  if (end !== undefined) return end <= now + before
   const token = login?.tokens?.access_token
   if (token === undefined) return false
   try {

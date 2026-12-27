@@ -328,6 +328,7 @@ export const helpersScript = `
       askLine.appendChild(ask);
       box.appendChild(askLine);
     }
+    if (agent === 'claude' && option.installed) box.appendChild(el('div', 'muted', 'Needs a token or key of its own: set CLAUDE_CODE_OAUTH_TOKEN (claude setup-token makes one) or ANTHROPIC_API_KEY where you start Vajra. Vajra does not read your saved Claude login.'));
     if (known && known.state === 'failed') box.appendChild(el('div', 'muted', known.why));
     var line = el('div', 'allow-line');
     var typed = el('input');

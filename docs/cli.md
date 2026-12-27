@@ -829,20 +829,21 @@ Replace `your-codex-model` with a model available to your Codex installation.
   such as one in `config.toml`. Give helpers only work you trust them with.
 - The `.env` file of the Codex home is not given to a helper. Vajra does not support
   Bedrock logins for one.
-- A Claude helper gets a temporary Claude folder that holds only a copy of your
-  login, without the key that renews it. Your settings, `CLAUDE.md`, skills, hooks,
-  plugins and saved conversations are not there, because the main Claude can write
-  that folder and could use it to change what a helper does. Put what a helper
-  needs in its task or in the project.
+- A Claude helper gets an empty, temporary Claude folder. Your saved login, settings,
+  `CLAUDE.md`, skills, hooks, plugins and saved conversations are not there, because
+  the main Claude can write that folder and could use it to change what a helper does.
+  Put what a helper needs in its task or in the project.
 - A Claude helper can run commands and read, search and edit files. It has no
   agents of its own, no web search, no MCP servers, and none of the connectors of
   your Claude account, such as mail.
-- A Claude helper uses the login in `~/.claude/.credentials.json` (or under
-  `CLAUDE_CONFIG_DIR`), or `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
-  `CLAUDE_CODE_OAUTH_TOKEN` if one is set. Other ways to sign in are not supported,
-  such as an API key made with `/login`, a Console account without a key,
-  `apiKeyHelper`, or Bedrock. The rules above for a login that has run out, and for
-  a result that contains the login, apply to Claude too.
+- A Claude helper needs a token or key you set yourself where you start Vajra:
+  `CLAUDE_CODE_OAUTH_TOKEN`, which `claude setup-token` makes for your plan,
+  `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`. Without one it does not start and says
+  so. Vajra does not read the login Claude Code saved, because Anthropic asks other
+  programs not to store or pass on a claude.ai login. A Claude session started with the
+  variable set uses it as well. Other ways to sign in are not supported for a helper,
+  such as `apiKeyHelper` or Bedrock. The rule above for a result that contains the login
+  applies to Claude too.
 - The models in the file are the ones Vajra starts a helper with. A helper can use
   its login, so a command it runs could still ask for another model.
 - A Codex or Claude helper needs `bubblewrap` 0.10, or an older one with your distribution's

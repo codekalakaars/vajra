@@ -144,8 +144,8 @@ test('Claude can help Claude, also when helpers are switched on only for a resta
 if [ ! -e "$HOME/.claude/again" ]; then touch "$HOME/.claude/again"; sleep 60; exit 0; fi
 ${ask(asked)}`, '', {})
   const token = `sk-ant-oat01-${'abcdefghij'.repeat(9)}`
-  put(f.home, '.claude/.credentials.json', JSON.stringify({ claudeAiOauth: { accessToken: token, refreshToken: 'x', expiresAt: Date.now() + 3_600_000, scopes: ['user:inference'] } }))
   for (const name of Object.keys(f.env)) if (/^(ANTHROPIC|CLAUDE)/.test(name)) delete f.env[name]
+  f.env.CLAUDE_CODE_OAUTH_TOKEN = token
   const pty = f.terminal(['claude'])
   await pty.waitFor(() => existsSync(join(f.home, '.claude/again')), 'the first start')
   f.configure({ claude: { helpers: saved({ helpers: { claude: ['haiku'] } }) } })

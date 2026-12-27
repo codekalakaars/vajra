@@ -2,7 +2,6 @@ import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { activityRoot } from '../activity/log.js'
-import type { LoginFormat } from '../delegate/login.js'
 
 // Each profile names only the agent's own state, never a shared parent: ~/.local, ~/.config and ~/.cache hold other programs' secrets.
 export interface AgentProfile {
@@ -32,9 +31,8 @@ export interface HelperSettings {
   loginEnv?: readonly string[]
   // Variables a helper does not get.
   withoutEnv?: readonly string[]
-  // Not one of `files`: whoever starts the helper reads it once and passes on a copy without what renews it (delegate/login.ts).
-  login: string
-  loginFormat: LoginFormat
+  // Not one of `files`: whoever starts the helper reads it once and passes on a copy without what renews it (delegate/login.ts). Without one, a helper runs only with a login from `loginEnv`.
+  login?: string
   files: readonly string[]
   existingFile?: (name: string) => boolean
   directories: readonly string[]
@@ -54,12 +52,12 @@ export interface ConcealedFiles {
 
 export type AgentName = 'claude' | 'opencode' | 'codex'
 
-// Whether a helper is given anything of the user's own folder for that agent, beside a copy of the login.
+// Whether a helper is given anything of the user's own folder for that agent.
 export function sharesSettings(settings: HelperSettings): boolean {
-  return settings.files.length > 0 || settings.directories.length > 0 || settings.existingFile !== undefined
+  return settings.login !== undefined || settings.files.length > 0 || settings.directories.length > 0 || settings.existingFile !== undefined
 }
 
-// Whether a helper of this kind gets nothing of the user's own folder but a copy of the login, so that it can also help an agent of the same kind.
+// Whether a helper of this kind gets nothing of the user's own folder, so that it can also help an agent of the same kind.
 export function helpsItsOwnKind(name: AgentName): boolean {
   const settings = AGENTS.find(agent => agent.name === name)?.helperSettings?.({ home: '/', env: {} })
   return settings !== undefined && !sharesSettings(settings)
@@ -147,15 +145,13 @@ export const AGENTS: readonly AgentProfile[] = [
     },
     writeFiles: e => (overridden(e, 'CLAUDE_CONFIG_DIR') ? [] : [join(e.home, '.claude.json')]),
     helperLoginHosts: ['platform.claude.com:443'],
-    // Only the login: the main agent can be Claude too, and write this folder, so a setting, hook or instruction from it would let that agent change what a helper does after the user approved its task.
+    // Nothing of the folder: the main agent can be Claude too, and write it, so a setting, hook or instruction from it would let that agent change what a helper does after the user approved its task.
     helperSettings: e => ({
       home: claudeHome(e),
       // Without it .claude.json is kept beside the folder, not in it.
       homeVariable: 'CLAUDE_CONFIG_DIR',
       loginEnv: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'],
       withoutEnv: ['CLAUDE_CODE_OAUTH_REFRESH_TOKEN'],
-      login: '.credentials.json',
-      loginFormat: 'claude',
       files: [],
       directories: [],
       serviceDirs: [],
@@ -203,7 +199,6 @@ export const AGENTS: readonly AgentProfile[] = [
       home: codexHome(e),
       homeVariable: 'CODEX_HOME',
       login: 'auth.json',
-      loginFormat: 'codex',
       // Without .env, which is there to hold keys.
       files: ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
       existingFile: name => name.endsWith('.config.toml'),
