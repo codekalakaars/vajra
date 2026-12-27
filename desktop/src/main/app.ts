@@ -1,4 +1,4 @@
-// The window: a bar, one view for each terminal and one for the dashboard. Each is a separate,
+// The window: a bar with the projects beside it, one view for each terminal and one for the dashboard. Each is a separate,
 // sandboxed web page with its own origin, so what an agent prints in a terminal cannot reach the
 // buttons that change what agents may do.
 
@@ -9,17 +9,20 @@ import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ViewRegistry, type Channel } from './access.js'
-import { ALERTS, Attention, fetchSessions, startDashboard, type Address, type Dashboard, type Watched } from './dashboard.js'
+import { ALERTS, Attention, fetchSessions, showSessionScript, startDashboard, type Address, type Dashboard, type Watched } from './dashboard.js'
 import { cleanPaste, clipboardKey, lineCount } from './paste.js'
+import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type ProjectRow } from './projects.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
 import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, riskOf, setDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
-import { AGENTS, checkProject, isAgent, launchArgs, sessionEnv, type Agent, type Usable } from './vajra.js'
+import { AGENTS, checkProject, checkSavedProject, isAgent, launchArgs, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
 const BAR_HEIGHT = 44
+/** As wide as #projects in style.css. */
+const SIDEBAR_WIDTH = 248
 const DASHBOARD_PARTITION = 'vajra-dashboard'
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; webrtc 'block'"
 /** Nobody but root can listen here, so whatever is sent through it goes nowhere. */
@@ -82,6 +85,11 @@ export interface AppHost extends Usable {
 interface Terminal {
   view: WebContentsView
   label: string
+  /** The folder it works in; null for a tool's tab, which belongs to no project. */
+  project: string | null
+  startedAt: number
+  /** Vajra's record of it, once the dashboard lists it. */
+  id: string | null
   exited: number | null
   /** Set for a tab that installs, updates or signs in, which is no Vajra session. */
   tool: ToolId | null
@@ -103,7 +111,15 @@ interface UpdateJob {
 
 export interface BarState {
   problem: string | null
+  /** The tabs: the current project's terminals, and any tool being signed in to. */
   sessions: { key: number; label: string; exited: number | null; waiting: boolean; selected: boolean }[]
+  projects: ProjectRow[]
+  /** Folders with records only, never opened here. */
+  others: ProjectRow[]
+  current: string | null
+  /** The session the dashboard shows. */
+  viewing: string | null
+  sidebar: boolean
   dashboard: boolean
   waiting: number
   overloaded: number
@@ -172,7 +188,16 @@ export async function startApp(host: AppHost) {
   mkdirSync(emptyFolder, { recursive: true })
   let hidden = readHidden()
   let selected: number | null = null
+  /** Beside a terminal. */
   let dashboardShown = true
+  /** With no terminal selected: the dashboard, or the project's own page. */
+  let dashboardAlone = false
+  const projects = new OpenedProjects(join(host.dataDir, 'projects.json'))
+  /** What is being looked at. It may be a folder never opened here, which is then not saved. */
+  let current = projects.current
+  const lastSelected = new Map<string, number>()
+  let viewing: string | null = null
+  let sidebarShown = true
   let address: Address | null = null
   let own: Dashboard | null = null
   let failures = 0
@@ -228,8 +253,8 @@ export async function startApp(host: AppHost) {
   lockDown(dashboard.webContents, () => address === null ? null : `${address.origin}/`)
   dashboard.webContents.on('did-finish-load', () => {
     // Stopping the dashboard from inside the app would only blank this panel.
-    // Its header goes too: the bar has the same buttons. The dialogs they open are inside it, so it is emptied, not removed.
-    void dashboard.webContents.insertCSS('#dashboard-stop-box,body>header>h1,#helpers-toggle,#system-strip{display:none!important}body>header{padding:0!important;border:0!important}#status{position:fixed;top:8px;right:20px;z-index:5;background:Canvas}#helpers-dialog::backdrop{background:#101214!important}' + HELPERS_PAGE)
+    // Its session list goes too: the projects beside the bar have it. And its header: the bar has the same buttons. The dialogs they open are inside it, so it is emptied, not removed.
+    void dashboard.webContents.insertCSS('#dashboard-stop-box,body>header>h1,#helpers-toggle,#system-strip,#list-pane{display:none!important}body>header{padding:0!important;border:0!important}#status{position:fixed;top:8px;right:20px;z-index:5;background:Canvas}#status.running{display:none}#helpers-dialog::backdrop{background:#101214!important}' + HELPERS_PAGE)
   })
   dashboard.setVisible(false)
   window.contentView.addChildView(dashboard)
@@ -238,27 +263,37 @@ export async function startApp(host: AppHost) {
     if (closed) return
     const [width = 0, height = 0] = window.getContentSize()
     const body = Math.max(0, height - BAR_HEIGHT)
-    const showDashboard = address !== null && (dashboardShown || terminals.size === 0)
-    // With nothing below it, the bar fills the window and says how to start.
-    bar.setBounds({ x: 0, y: 0, width, height: (settingsOpen && !helpersOpen) || (terminals.size === 0 && !showDashboard) ? height : BAR_HEIGHT })
-    const side = !showDashboard ? 0 : terminals.size === 0 ? width : Math.min(Math.max(420, Math.round(width * 0.45)), Math.max(0, width - 360))
+    // The bar's page fills the window below the other views: they cover all but the bar and the projects.
+    bar.setBounds({ x: 0, y: 0, width, height })
+    const left = sidebarShown ? SIDEBAR_WIDTH : 0
+    const room = Math.max(0, width - left)
+    const showDashboard = address !== null && (selected === null ? dashboardAlone : dashboardShown)
+    const side = !showDashboard ? 0 : selected === null ? room : Math.min(Math.max(420, Math.round(room * 0.45)), Math.max(0, room - 360))
     dashboard.setVisible(helpersOpen || (showDashboard && !settingsOpen))
     dashboard.setBounds(helpersOpen ? { x: 0, y: BAR_HEIGHT, width, height: body } : { x: width - side, y: BAR_HEIGHT, width: side, height: body })
     for (const [key, terminal] of terminals) {
       terminal.view.setVisible(key === selected && !settingsOpen)
-      terminal.view.setBounds({ x: 0, y: BAR_HEIGHT, width: width - side, height: body })
+      terminal.view.setBounds({ x: left, y: BAR_HEIGHT, width: room - side, height: body })
     }
   }
 
+  function openTerminals(): OpenTerminal[] {
+    return [...terminals].flatMap(([key, one]) => one.project === null ? [] : [{ key, project: one.project, title: one.label, startedAt: one.startedAt, id: one.id, exited: one.exited }])
+  }
+
   function state(): BarState {
+    const { listed, others } = groupProjects(projects.paths, watched, openTerminals())
     return {
       problem: usable.problem,
-      sessions: [...terminals].map(([key, terminal]) => {
-        // A restart keeps the process the app started, so its id names the same session throughout.
-        const pid = sessions.pid(key)
-        return { key, label: terminal.label, exited: terminal.exited, waiting: terminal.exited === null && watched.some(one => one.pid === pid && one.waiting), selected: key === selected }
-      }),
-      dashboard: dashboardShown,
+      sessions: [...terminals].filter(([, one]) => one.project === null || one.project === current).map(([key, terminal]) => (
+        { key, label: terminal.label, exited: terminal.exited, waiting: terminal.exited === null && watched.some(one => one.id === terminal.id && one.waiting), selected: key === selected }
+      )),
+      projects: listed,
+      others,
+      current,
+      viewing: selected === null && !dashboardAlone ? null : viewing,
+      sidebar: sidebarShown,
+      dashboard: selected === null ? dashboardAlone : dashboardShown,
       ...counts,
       panels,
       settings: settingsOpen,
@@ -275,13 +310,116 @@ export async function startApp(host: AppHost) {
     if (!closed) bar.webContents.send('bar:update', state())
   }
 
+  /** Shows a terminal and its project; with null, the current project's last one, or that project's page. */
   function select(key: number | null): void {
     settingsOpen = false
     closeHelpers()
-    selected = key !== null && terminals.has(key) ? key : terminals.keys().next().value ?? null
+    if (key === null || !terminals.has(key)) {
+      const last = current === null ? undefined : lastSelected.get(current)
+      const inProject = [...terminals].filter(([, one]) => one.project === current && current !== null).map(([one]) => one)
+      key = last !== undefined && inProject.includes(last) ? last : inProject[0] ?? null
+    }
+    selected = key
+    dashboardAlone = false
+    const terminal = key === null ? undefined : terminals.get(key)
+    viewing = terminal?.id ?? null
+    if (key !== null && terminal !== undefined && terminal.project !== null) {
+      current = terminal.project
+      lastSelected.set(current, key)
+    }
     layout()
     publish()
-    if (selected !== null) terminals.get(selected)!.view.webContents.focus()
+    follow()
+    terminal?.view.webContents.focus()
+  }
+
+  /** The dashboard shows the session being looked at. Asked again at every poll: a new one takes a moment to be listed. */
+  function follow(): void {
+    if (viewing !== null && address !== null) void askDashboard(showSessionScript(viewing)).catch(() => {})
+  }
+
+  /** A session by its record: its terminal when the app has one, else the dashboard's page on it. */
+  function showSession(id: string): void {
+    const record = watched.find(one => one.id === id)
+    if (record === undefined) return
+    const open = [...terminals].find(([, one]) => one.id === id)
+    if (open !== undefined) {
+      select(open[0])
+      return
+    }
+    settingsOpen = false
+    closeHelpers()
+    selected = null
+    dashboardAlone = true
+    viewing = id
+    if (record.project !== null) current = record.project
+    layout()
+    publish()
+    follow()
+  }
+
+  function saved(done: boolean): void {
+    if (!done) host.tell(window, 'The list of projects could not be saved, so this change lasts until the app closes.')
+  }
+
+  /** Its last open terminal, or with `page` (and when none is open) the page with its history. */
+  function showProject(path: string, page: boolean): void {
+    const { listed, others } = groupProjects(projects.paths, watched, openTerminals())
+    // Only a folder the app itself listed: the page cannot name one of its own.
+    if (![...listed, ...others].some(one => one.path === path)) return
+    current = path
+    if (projects.paths.includes(path)) saved(projects.show(path))
+    if (!page) {
+      select(null)
+      return
+    }
+    settingsOpen = false
+    closeHelpers()
+    selected = null
+    dashboardAlone = false
+    viewing = null
+    layout()
+    publish()
+    bar.webContents.focus()
+  }
+
+  function forgetProject(path: string): void {
+    if (!projects.paths.includes(path)) return
+    if ([...terminals.values()].some(one => one.project === path)) {
+      host.tell(window, 'Close its open sessions first.')
+      return
+    }
+    saved(projects.forget(path))
+    if (current === path) {
+      current = null
+      select(null)
+    } else publish()
+  }
+
+  /** Asks for a folder and makes it the current project, or null. */
+  async function pickProject(programs: Programs): Promise<string | null> {
+    const folder = await host.chooseFolder(window)
+    if (folder === null || closed) return null
+    const project = checkProject(folder, programs, host.appRoot)
+    saved(projects.open(project))
+    current = project
+    return project
+  }
+
+  async function openProject(): Promise<void> {
+    if (starting || closed) return
+    if (usable.programs === null) {
+      host.tell(window, usable.problem ?? 'Vajra cannot be used.')
+      return
+    }
+    starting = true
+    try {
+      if (await pickProject(usable.programs) !== null) select(null)
+    } catch (error) {
+      host.tell(window, error instanceof Error ? error.message : String(error))
+    } finally {
+      starting = false
+    }
   }
 
   async function paste(contents: WebContents): Promise<void> {
@@ -292,13 +430,13 @@ export async function startApp(host: AppHost) {
     if (!contents.isDestroyed()) contents.send('term:paste', text)
   }
 
-  async function addTerminal(key: number, label: string, tool: ToolId | null = null): Promise<void> {
+  async function addTerminal(key: number, label: string, project: string | null, tool: ToolId | null = null): Promise<void> {
     const view = new WebContentsView({ webPreferences: webPreferences({ preload: join(DIST, 'preload', 'terminal.cjs') }) })
     const contents = view.webContents
     const url = `${SCHEME}://term-${key}/`
     lockDown(contents, () => null)
     registry.set(contents.id, { kind: 'terminal', url, session: key })
-    terminals.set(key, { view, label, exited: null, tool })
+    terminals.set(key, { view, label, project, startedAt: Date.now(), id: null, exited: null, tool })
     window.contentView.addChildView(view)
 
     // Every terminal request goes through the registry, and acts on the session recorded for this view.
@@ -358,11 +496,10 @@ export async function startApp(host: AppHost) {
     }
     starting = true
     try {
-      const folder = await host.chooseFolder(window)
-      if (folder === null || closed) return null
-      const project = checkProject(folder, programs, host.appRoot)
-      const label = `${agent} · ${basename(project) || project}`
-      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs), project, sessionEnv(host.env, programs, project, host.appRoot), made => addTerminal(made, label))
+      const project = current === null ? await pickProject(programs) : checkSavedProject(current, programs, host.appRoot)
+      if (project === null) return null
+      if (!projects.paths.includes(project)) saved(projects.open(project))
+      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs), project, sessionEnv(host.env, programs, project, host.appRoot), made => addTerminal(made, agentTitle(agent), project))
       select(key)
       return key
     } catch (error) {
@@ -376,11 +513,12 @@ export async function startApp(host: AppHost) {
   async function closeSession(key: number, ask = true): Promise<void> {
     const terminal = terminals.get(key)
     if (terminal === undefined) return
-    if (ask && terminal.exited === null && !await host.confirm(window, `Stop the session "${terminal.label}"?`, 'Stop')) return
+    if (ask && terminal.exited === null && !await host.confirm(window, `Stop the session "${terminal.label}"${terminal.project === null ? '' : ` in ${basename(terminal.project) || terminal.project}`}?`, 'Stop')) return
     await sessions.close(key)
     if (closed || !terminals.has(key)) return
     dropView(key)
-    select(selected === key ? null : selected)
+    if (selected === key) select(null)
+    else publish()
   }
 
   function loseDashboard(): void {
@@ -469,13 +607,18 @@ export async function startApp(host: AppHost) {
     void askDashboard(`document.getElementById('${HELPERS_DIALOG}')?.close()`).catch(() => {})
   }
 
-  async function openMachine(): Promise<void> {
-    if (address === null) return
-    closeHelpers()
-    dashboardShown = true
+  function revealDashboard(): void {
+    if (selected === null) dashboardAlone = true
+    else dashboardShown = true
     settingsOpen = false
     layout()
     publish()
+  }
+
+  async function openMachine(): Promise<void> {
+    if (address === null) return
+    closeHelpers()
+    revealDashboard()
     dashboard.webContents.focus()
     await askDashboard(`document.getElementById('${PANELS.machine}')?.click()`).catch(() => {})
   }
@@ -569,7 +712,7 @@ export async function startApp(host: AppHost) {
         return null
       }
       if (!await host.confirm(window, `Run "${command.text}"?\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return null
-      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, `Sign in to ${name} · not sandboxed`, id))
+      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, `Sign in to ${name} · not sandboxed`, null, id))
       select(key)
       return key
     } catch (error) {
@@ -750,15 +893,30 @@ export async function startApp(host: AppHost) {
       if (own === null || !own.alive()) await (connecting = connectDashboard())
       if (address === null || own === null || !own.alive()) return
       watched = await fetchSessions(address)
+      for (const [key, terminal] of terminals) {
+        if (terminal.project === null || terminal.id !== null || terminal.exited !== null) continue
+        // A restart keeps the process the app started, so its id names the same session throughout.
+        const pid = sessions.pid(key)
+        terminal.id = watched.find(one => one.pid !== null && one.pid === pid && one.state === 'running')?.id ?? null
+        if (key === selected) viewing = terminal.id
+      }
+      if (selected === null && viewing !== null && !watched.some(one => one.id === viewing)) {
+        // Its record was removed.
+        viewing = null
+        dashboardAlone = false
+        layout()
+      }
+      follow()
       panels = await readPanels()
       const seen = attention.update(watched)
       counts = { waiting: seen.waiting, overloaded: seen.overloaded }
       for (const alert of seen.fresh) {
         host.notify(ALERTS[alert].title, ALERTS[alert].body, () => {
-          dashboardShown = true
+          if (closed) return
           window.show()
-          layout()
-          publish()
+          const cause = watched.find(one => alert === 'approval' ? one.waiting : one.overload)
+          if (cause !== undefined) showSession(cause.id)
+          revealDashboard()
         })
       }
       failures = 0
@@ -784,7 +942,25 @@ export async function startApp(host: AppHost) {
   handle('bar:select', key => { if (typeof key === 'number') select(key) })
   handle('bar:close', key => { if (typeof key === 'number') void closeSession(key) })
   // From the settings, the button goes to the dashboard rather than hiding it unseen.
-  handle('bar:dashboard', () => { dashboardShown = settingsOpen || !dashboardShown; settingsOpen = false; closeHelpers(); layout(); publish() })
+  handle('bar:dashboard', () => {
+    if (selected === null) dashboardAlone = settingsOpen || !dashboardAlone
+    else dashboardShown = settingsOpen || !dashboardShown
+    // With nothing chosen, the project's newest session.
+    if (selected === null && dashboardAlone && viewing === null) {
+      const { listed, others } = groupProjects(projects.paths, watched, openTerminals())
+      viewing = [...listed, ...others].find(one => one.path === current)?.sessions[0]?.id ?? null
+    }
+    settingsOpen = false
+    closeHelpers()
+    layout()
+    publish()
+    follow()
+  })
+  handle('bar:open-project', () => { void openProject() })
+  handle('bar:project', (path, page) => { if (typeof path === 'string') showProject(path, page === true) })
+  handle('bar:forget-project', path => { if (typeof path === 'string') forgetProject(path) })
+  handle('bar:session', id => { if (typeof id === 'string') showSession(id) })
+  handle('bar:sidebar', () => { sidebarShown = !sidebarShown; layout(); publish() })
   handle('bar:panel', name => { if (name === 'helpers') void openHelpers(); else if (name === 'machine') void openMachine() })
   handle('bar:settings', () => toggleSettings())
   handle('bar:check', () => { void checkTools(true) })
@@ -858,5 +1034,5 @@ export async function startApp(host: AppHost) {
   startupCheck = setTimeout(() => { if (!closed) void checkTools(false) }, 1000)
   void poll()
 
-  return { window, bar, dashboard, terminals, sessions, newSession, closeSession, select, poll, state, shutdown, reloadPages, restartDashboard, paste, address: () => address }
+  return { window, bar, dashboard, terminals, sessions, newSession, openProject, closeSession, select, poll, state, shutdown, reloadPages, restartDashboard, paste, address: () => address }
 }

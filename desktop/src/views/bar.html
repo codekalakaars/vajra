@@ -7,7 +7,8 @@
 </head>
 <body class="bar">
 <header>
-  <span class="group" id="new">
+  <button type="button" id="sidebar" class="plain" aria-label="Projects" title="Show or hide the projects" aria-controls="projects">☰</button>
+  <span class="group" id="new" hidden>
     <span class="wide">New:</span>
     <button type="button" data-agent="shell">Shell</button>
     <button type="button" data-agent="claude">Claude Code</button>
@@ -22,9 +23,16 @@
     <button type="button" id="settings">Settings</button>
   </span>
 </header>
-<main id="empty">
+<nav id="projects" aria-label="Projects">
+  <div class="heading">
+    <h2>Projects</h2>
+    <button type="button" id="open-project">Open project</button>
+  </div>
+  <div id="project-list"></div>
+</nav>
+<main id="home">
   <p id="problem" role="alert" hidden></p>
-  <p>Pick <b>Shell</b> or an agent above, then the folder it may work in.</p>
+  <div id="home-body"></div>
 </main>
 <main id="settings-page" hidden>
   <div class="heading">

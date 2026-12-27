@@ -26,6 +26,12 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The Helpers window is shorter.** Each part is one row that says how it stands and
   unfolds, with a colour where something needs you, and Save stays in sight.
 
+### Fixed
+
+- **The dashboard's session list scrolls on its own.** A long list made the whole
+  page scroll, taking the open session with it. Another session or tab now opens at
+  its top.
+
 ## [0.0.3] - 2026-12-26
 
 The third release, still an experimental one. It fixes security problems in 0.0.2,

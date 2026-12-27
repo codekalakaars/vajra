@@ -215,3 +215,13 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
   }
   return project
 }
+
+/**
+ * A folder chosen earlier, checked again. It was saved with every link resolved, so one that now leads
+ * elsewhere was changed since, maybe by an agent working in a folder above it.
+ */
+export function checkSavedProject(folder: string, programs: Programs, appRoot?: string): string {
+  const project = checkProject(folder, programs, appRoot)
+  if (project !== folder) throw new Error(`${folder} is now a link to ${project}. If you want to work there, use "Open project" and pick it.`)
+  return project
+}

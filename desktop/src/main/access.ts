@@ -14,6 +14,11 @@ export interface ViewEntry {
 export const CHANNELS = {
   'bar:state': 'bar',
   'bar:new': 'bar',
+  'bar:open-project': 'bar',
+  'bar:project': 'bar',
+  'bar:forget-project': 'bar',
+  'bar:session': 'bar',
+  'bar:sidebar': 'bar',
   'bar:select': 'bar',
   'bar:close': 'bar',
   'bar:dashboard': 'bar',
