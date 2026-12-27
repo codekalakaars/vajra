@@ -13,6 +13,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the last two minutes of CPU and memory. The exact figures are folded below.
 - **The machine popup shows the CPU temperature**, and says when it stays close to
   the limit the processor reports.
+- **The Helpers window is shorter.** Each part is one row that says how it stands and
+  unfolds, with a colour where something needs you, and Save stays in sight.
 
 ## [0.0.3] - 2026-12-26
 
