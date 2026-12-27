@@ -385,6 +385,7 @@ async function main() {
       await click('#helpers')
       const height = await until(() => dialogHeight('helpers-dialog'), found => found > 0, 8000)
       if (process.env.VAJRA_SMOKE_SHOTS) { await sleep(700); writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, 'helpers.png'), (await dashboard.webContents.capturePage()).toPNG()) }
+      await until(() => run(dashboard.webContents, 'document.querySelector("#helpers-body legend") !== null'), found => found === true, 8000)
       const page = await run(dashboard.webContents, '(() => { const one = document.getElementById("helpers-dialog"); const box = one.getBoundingClientRect(); return { fills: box.x === 0 && box.y === 0 && Math.abs(box.width - innerWidth) < 20 && box.height === innerHeight, back: document.getElementById("helpers-close").textContent, colour: getComputedStyle(one).backgroundColor, aligned: document.getElementById("helpers-title").getBoundingClientRect().x === document.querySelector("#helpers-body legend").getBoundingClientRect().x } })()')
       check('they fill the page like the settings do', page.fills && page.aligned && page.back === 'Back to Settings' && page.colour === 'rgb(16, 18, 20)', JSON.stringify(page))
       check('helpers open inside the settings', height > 0 && covers() && running.state().settings)
