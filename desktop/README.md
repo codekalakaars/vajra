@@ -34,10 +34,19 @@ npm start
 The app finds `vajra` on your `PATH`, or on your login shell's `PATH`. To use
 another one: `VAJRA_DESKTOP_VAJRA=$(command -v vajra-local) npm start`.
 
-While working on the app, use `npm run dev` instead of `npm start`. Saving a file in
-`src/views` loads it into the open window and sessions keep running, with their
-screens cleared. Saving anything else in `src` starts the app again, asking first
-if a session is running. Code that does not compile leaves the app as it was.
+To work on the app or on Vajra itself, use `npm run dev` instead of `npm start`, after
+`pnpm install` at the top of the checkout. It needs Rust, builds this checkout's
+Vajra, runs the app with it, and follows the source of both:
+
+| Saved | What happens |
+|---|---|
+| `desktop/src/views` | Loaded into the open window. Sessions keep running, with their screens cleared. |
+| the rest of `desktop/src` | The app starts again, asking first if a session is running. |
+| `packages/*/src` | Vajra is built again and the app's dashboard restarts. New sessions use it; a running one does once you restart it. |
+
+Code that does not compile leaves the last good build in use. The checkout's Vajra
+shares its settings and history with an installed one. With `VAJRA_DESKTOP_VAJRA`
+set, that Vajra is used and not followed.
 
 ## Use it
 

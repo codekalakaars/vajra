@@ -387,6 +387,13 @@ export async function startApp(host: AppHost) {
     }
   }
 
+  /** For development: Vajra was built again, and the dashboard still runs the old one. */
+  function restartDashboard(): void {
+    if (closed) return
+    loseDashboard()
+    void poll()
+  }
+
   let asking = false
   window.on('close', event => {
     if (closed) return
@@ -406,5 +413,5 @@ export async function startApp(host: AppHost) {
   const timer = setInterval(() => void poll(), host.pollMs)
   void poll()
 
-  return { window, bar, dashboard, terminals, sessions, newSession, closeSession, select, poll, state, shutdown, reloadPages, paste, address: () => address }
+  return { window, bar, dashboard, terminals, sessions, newSession, closeSession, select, poll, state, shutdown, reloadPages, restartDashboard, paste, address: () => address }
 }

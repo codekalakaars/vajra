@@ -283,6 +283,11 @@ async function main() {
     const fresh = await until(screen, text => /reloaded-8\s+\d+ \d+/.test(text), 8000)
     const real = await run(terminal, 'document.getElementById("terminal").clientWidth > 0')
     check('loading the pages again keeps the session working', real && /reloaded-8\s+(?!24 80)\d+ \d+/.test(fresh) && alive(pid), fresh.trim().slice(-160))
+    const oldAddress = running.address()
+    running.restartDashboard()
+    const newAddress = await until(async () => running.address(), one => one !== null && one.origin !== oldAddress.origin, 20_000)
+    const refused = await fetch(oldAddress.origin).then(() => false, () => true)
+    check('the dashboard can be started again under a running session', newAddress !== null && newAddress.origin !== oldAddress.origin && refused && alive(pid))
 
     // A program that asks the terminal thousands of questions and never reads the answers.
     const noisy = await running.newSession('shell')
