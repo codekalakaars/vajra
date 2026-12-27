@@ -142,7 +142,9 @@ export async function startApp(host: AppHost) {
   Menu.setApplicationMenu(null)
   // The dashboard follows the system's colours; the rest of the app is dark.
   nativeTheme.themeSource = 'dark'
-  const window = new BaseWindow({ width: 1400, height: 900, minWidth: 800, minHeight: 500, title: 'Vajra', show: host.show, backgroundColor: '#101214' })
+  const window = new BaseWindow({ width: 1400, height: 900, minWidth: 800, minHeight: 500, title: 'Vajra', show: false, backgroundColor: '#101214' })
+  // Shows it too, at its full size from the start.
+  if (host.show) window.maximize()
 
   const bar = new WebContentsView({ webPreferences: webPreferences({ preload: join(DIST, 'preload', 'bar.cjs') }) })
   const barUrl = `${SCHEME}://bar/`
