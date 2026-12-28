@@ -158,6 +158,15 @@ export function findShellInnerPid(rootPid: number, source?: ProcessListSource): 
   return found[0]?.pid ?? null
 }
 
+// What the confined command started and has not given a group of its own: a terminal's Ctrl-C reaches those too. The command itself, the direct child of shell-inner, is told by shell-inner.
+export function startedByCommand(shellInnerPid: number, source?: ProcessListSource): number[] {
+  const all = processes(source)
+  const group = all.find(proc => proc.pid === shellInnerPid)?.group
+  if (group === undefined) return []
+  const below = treeOf(all, shellInnerPid)
+  return all.filter(proc => below.has(proc.pid) && proc.pid !== shellInnerPid && proc.parent !== shellInnerPid && proc.group === group).map(proc => proc.pid)
+}
+
 export function quote(word: string): string {
   return `'${word.replace(/'/g, `'\\''`)}'`
 }

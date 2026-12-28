@@ -41,6 +41,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the search for secrets failed and the session started with nothing hidden and the
   whole environment. Now such a folder is hidden itself, and if the search fails for
   another reason Vajra refuses to start.
+- **Ctrl-C ends a headless session whose shell waits for a program**, with exit code 130.
+  Only the shell got it, so the session was killed after 3 seconds with 137.
+- **`--allow-edit .` says what is wrong**: rights are given to folders and files, not to
+  the whole project. It named a policy file that is not there.
 - **A rule for a file called `__proto__` is refused** instead of being lost: such a
   file at the top of a project could be set to hidden and still be read.
 - **A project with thousands of files at its top starts.** Over about 3,000 it failed

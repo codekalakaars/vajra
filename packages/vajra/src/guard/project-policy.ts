@@ -174,6 +174,7 @@ function usable(key: string): string {
 
 function fromCommandLine(given: string, projectReal: string): string {
   if (given.trim() === '') throw new PolicyFileError('a path given on the command line cannot be empty')
+  if (resolve(projectReal, given) === projectReal) throw new PolicyFileError(`${given}: a right for the whole project cannot be given. Name the folders and files that need it, for example src/`)
   if (!isAbsolute(given)) return given
   const rel = relative(projectReal, resolve(given))
   if (rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {

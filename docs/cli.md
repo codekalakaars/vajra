@@ -114,7 +114,7 @@ after `run` takes the value after `run`.
 | Option | Effect |
 |--------|--------|
 | `--max-processes <n>` | Stop the session past this many processes |
-| `--max-disk <size>` | Stop it after writing this much (on by default) |
+| `--max-disk <size>` | Stop it once a check finds it wrote more than this (on by default) |
 | `--max-memory <size>` | Memory limit for the whole session |
 | `--max-cpu <cores>` | CPU limit for the whole session |
 | `--overload-grace <seconds>` | How long a limit must be exceeded (default 60) |
@@ -257,7 +257,10 @@ overshoot.
 - The disk cap defaults to half the free space at start, at least 1 GiB.
   `--max-disk 0` turns it off. Sessions running together also share a total cap.
 - There is no polling process limit unless you set one; `0` turns limits off.
-- Where a delegated cgroup2 parent exists, kernel limits apply automatically.
+- Where a delegated cgroup2 parent exists, kernel limits apply automatically. The kernel
+  then refuses the process past `--max-processes` ("Cannot fork") instead of stopping
+  the session, which goes on and ends with its own exit code, not 124.
+- A burst of writing that ends, and is cleaned up, between two disk checks is not seen.
   With `--cgroup-dir`, a parent that cannot apply them refuses the start (125).
 - A limit flag beats everything for that run. Your configuration overrides
   the preset's limits; where it sets none, the built-in defaults apply. A

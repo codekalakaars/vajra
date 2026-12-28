@@ -36,7 +36,7 @@ import {
 } from './learn.js'
 import type { TraceZones } from '../activity/trace.js'
 // The control socket server is imported lazily below: a headless run never starts it.
-import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, readCapturedOpencodeSessionId, rebuildResumeCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { agentOf, findAgent, findCommand, findShellInnerPid, startedByCommand, planRestart, readCapturedOpencodeSessionId, rebuildResumeCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
@@ -849,8 +849,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           await waitGone(running.pid, 4000)
         }
       }
-      const target = findShellInnerPid(session.pid) ?? session.pid
-      try { process.kill(target, signal) } catch {}
+      const inner = findShellInnerPid(session.pid)
+      // A shell that waits for a program puts its own Ctrl-C off until that program ends, so the program has to get it as well.
+      const alongside = inner !== null && signal === 'SIGINT' ? startedByCommand(inner) : []
+      for (const pid of [inner ?? session.pid, ...alongside]) try { process.kill(pid, signal) } catch {}
       // A command that ignores the signal (interactive bash ignores SIGTERM) would otherwise leave the session running unattended, so after a grace the monitor is killed and namespace teardown follows.
       if (!(await waitGone(session.pid, 3000))) {
         try { process.kill(session.pid, 'SIGKILL') } catch {}
