@@ -38,8 +38,15 @@ test('only what is still there reaches the command line, before the agent and ne
   const flags = setupFlags(app, setup, false)
   assert.deepEqual(flags, ['--allow-edit', 'src/', '--allow-edit', 'package.json', '--deny-read', 'docs/', '--publish', '3000', '--allow-loopback', '5432'])
   assert.deepEqual(setupFlags(app, nothing(), true), ['--git', 'commit'])
-  assert.deepEqual(launchArgs('claude', undefined, ['--git', 'commit']), ['--stop-with-parent', '--git', 'commit', 'claude'])
+  assert.deepEqual(launchArgs('claude', ['--git', 'commit']), ['--stop-with-parent', '--git', 'commit', 'claude'])
   assert.deepEqual(launchArgs('shell'), ['--stop-with-parent'])
+})
+
+test('for a preset that hides nothing, what the page shows as hidden is asked for by name', () => {
+  const setup = { ...nothing(), hide: ['docs/'] }
+  const hidden = ['.env', 'docs/key.pem', 'gone.pem']
+  assert.deepEqual(setupFlags(app, setup, false, hidden), ['--deny-read', 'docs/'])
+  assert.deepEqual(setupFlags(app, setup, false, hidden, true), ['--deny-read', 'docs/', '--deny-read', '.env', '--deny-read', 'gone.pem'])
 })
 
 test('a folder with a secret inside is opened by its parts, all but the secret', () => {

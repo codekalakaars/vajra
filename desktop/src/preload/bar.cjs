@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('vajraBar', {
   state: () => ipcRenderer.invoke('bar:state'),
-  start: (agent, commit) => ipcRenderer.invoke('bar:new', agent, commit === true),
+  start: (project, agent, commit) => ipcRenderer.invoke('bar:new', project, agent, commit === true),
   openProject: () => ipcRenderer.invoke('bar:open-project'),
   project: (path, page) => ipcRenderer.invoke('bar:project', path, page),
   forgetProject: path => ipcRenderer.invoke('bar:forget-project', path),
@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld('vajraBar', {
   sidebar: () => ipcRenderer.invoke('bar:sidebar'),
   setup: open => ipcRenderer.invoke('bar:setup', open),
   setupAccess: (path, access) => ipcRenderer.invoke('bar:setup-access', path, access),
-  setupAll: access => ipcRenderer.invoke('bar:setup-all', access),
+  setupAll: (access, shown) => ipcRenderer.invoke('bar:setup-all', access, shown),
   setupFolder: () => ipcRenderer.invoke('bar:setup-folder'),
   setupPorts: (kind, text) => ipcRenderer.invoke('bar:setup-ports', kind, text),
   setupSetting: (name, value) => ipcRenderer.invoke('bar:setup-setting', name, value),

@@ -167,6 +167,12 @@ function writable(folder: string): boolean {
   try { accessSync(folder, constants.W_OK); return true } catch { return false }
 }
 
+/** The program a command starts, as the person is shown it before saying yes. */
+export function shownProgram(file: string): string {
+  const real = pathOf(file)
+  return real === file ? file : `${file}, which is ${real}`
+}
+
 function executable(path: string): boolean {
   try { accessSync(path, constants.X_OK); return true } catch { return false }
 }
@@ -237,9 +243,8 @@ function homebrewOwnership(real: string): { kind: 'formula' | 'cask'; name: stri
   return { kind: match[2]!.toLowerCase() === 'cellar' ? 'formula' : 'cask', name: match[3]!, prefix: match[1]! }
 }
 
-async function findBrew(prefix: string, search: string, env: Record<string, string>): Promise<string | null> {
-  const beside = join(prefix, 'bin', 'brew')
-  const candidates = [findExecutable('brew', search), executable(beside) ? beside : null].filter((one): one is string => one !== null)
+async function findBrew(prefix: string, search: string, env: Record<string, string>, keepOut: readonly string[]): Promise<string | null> {
+  const candidates = [findExecutable('brew', search, keepOut), findExecutable('brew', join(prefix, 'bin'), keepOut)].filter((one): one is string => one !== null)
   for (const brew of candidates) {
     const found = (await run(brew, ['--prefix'], env)).output.trim()
     if (found !== '' && pathOf(found) === pathOf(prefix)) return brew
@@ -247,14 +252,14 @@ async function findBrew(prefix: string, search: string, env: Record<string, stri
   return null
 }
 
-/** What `action` runs, or what to tell the person when the app cannot run it. */
-export async function commandFor(id: ToolId, action: ToolAction, env: Record<string, string>): Promise<Command> {
+/** What `action` runs, or what to tell the person when the app cannot run it. Finding that out runs programs too, so nothing from `keepOut`, where agents work, is used. */
+export async function commandFor(id: ToolId, action: ToolAction, env: Record<string, string>, keepOut: readonly string[] = []): Promise<Command> {
   const { name, update, login } = DETAILS[id]
   const search = env.PATH ?? ''
-  const path = findExecutable(id, search)
+  const path = findExecutable(id, search, keepOut)
   if (action === 'install') {
     if (path !== null) return { manual: `${name} is already installed.` }
-    const npm = findExecutable('npm', search)
+    const npm = findExecutable('npm', search, keepOut)
     const prefix = npm === null ? '' : (await run(npm, ['prefix', '-g'], env)).output.trim()
     return npmCommand(id, prefix, npm, npmPackage(id))
   }
@@ -270,7 +275,7 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
     else pkg = openCodePackage({ version: readVersion((await run(path, ['--version'], env)).output), path }, path)
   }
   if (isMisePath(path, env) || isMisePath(real, env)) {
-    const mise = findExecutable('mise', search) ?? (basename(real) === 'mise' && executable(real) ? real : null)
+    const mise = findExecutable('mise', search, keepOut) ?? (basename(real) === 'mise' && executable(real) ? real : null)
     const text = `mise upgrade ${id}`
     if (mise === null) return missingManager('mise', text)
     const installed = [path, real].find(one => one.includes('/mise/installs/'))
@@ -284,8 +289,7 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
     return { manual: `This copy of ${name} is in the Nix store, which is read-only. Update it with your Nix configuration.` }
   }
   if (isBunPath(path, real)) {
-    const beside = join(dirname(path), 'bun')
-    const bun = findExecutable('bun', search) ?? (executable(beside) ? beside : null)
+    const bun = findExecutable('bun', search, keepOut) ?? findExecutable('bun', dirname(path), keepOut)
     const text = `bun i -g ${pkg}@latest`
     if (bun === null) return missingManager('bun', text)
     const place = packagePlace(real)
@@ -293,7 +297,7 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
     return { file: bun, args: ['i', '-g', `${pkg}@latest`], text, lock: 'bun' }
   }
   if (isPnpmPath(path) || isPnpmPath(real)) {
-    const pnpm = findExecutable('pnpm', search)
+    const pnpm = findExecutable('pnpm', search, keepOut)
     const text = `pnpm add -g ${pkg}@latest`
     if (pnpm === null) return missingManager('pnpm', text)
     const place = packagePlace(real)
@@ -301,7 +305,7 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
     return { file: pnpm, args: ['add', '-g', `${pkg}@latest`], text, lock: 'pnpm' }
   }
   if (isYarnPath(path, real)) {
-    const yarn = findExecutable('yarn', search)
+    const yarn = findExecutable('yarn', search, keepOut)
     const text = `yarn global add ${pkg}@latest`
     if (yarn === null) return missingManager('yarn', text)
     const place = packagePlace(real)
@@ -310,8 +314,7 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
   }
   const home = voltaHome(path, id)
   if (home !== null) {
-    const beside = join(home, 'bin', 'volta')
-    const volta = findExecutable('volta', search) ?? (executable(beside) ? beside : null)
+    const volta = findExecutable('volta', search, keepOut) ?? findExecutable('volta', join(home, 'bin'), keepOut)
     const text = `volta install ${pkg}@latest`
     if (volta === null) return missingManager('volta', text)
     const place = join(home, 'tools', 'image')
@@ -321,12 +324,12 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
   const prefix = npmPrefix(id, path)
   if (prefix !== null) {
     // The npm of the same Node, so the copy that is updated is the one in use.
-    const beside = findExecutable('npm', join(prefix, 'bin'))
-    return npmCommand(id, prefix, beside ?? findExecutable('npm', search), pkg)
+    const beside = findExecutable('npm', join(prefix, 'bin'), keepOut)
+    return npmCommand(id, prefix, beside ?? findExecutable('npm', search, keepOut), pkg)
   }
   const brew = homebrewOwnership(real)
   if (brew !== null) {
-    const brewPath = await findBrew(brew.prefix, search, env)
+    const brewPath = await findBrew(brew.prefix, search, env, keepOut)
     const args = brew.kind === 'cask' ? ['upgrade', '--cask', brew.name] : ['upgrade', brew.name]
     const text = `brew ${args.join(' ')}`
     if (brewPath === null) return missingManager('Homebrew', text)
@@ -348,9 +351,10 @@ function run(file: string, args: readonly string[], env: Record<string, string>,
   })
 }
 
-export async function installed(id: ToolId, env: Record<string, string>, home: string): Promise<ToolState> {
+/** Asks the program itself, outside the sandbox and without the person: never one from `keepOut`, the folders agents work in. */
+export async function installed(id: ToolId, env: Record<string, string>, home: string, keepOut: readonly string[] = []): Promise<ToolState> {
   const { name, login, status, providers } = DETAILS[id]
-  const path = findExecutable(id, env.PATH ?? '')
+  const path = findExecutable(id, env.PATH ?? '', keepOut)
   const state: ToolState = { id, name, path, version: null, latest: null, outdated: null, signedIn: null, providers: null, canLogin: login !== null, update: { status: 'idle' } }
   if (path === null) return state
   const [version, signed, listed] = await Promise.all([
@@ -470,19 +474,54 @@ export function readProjectDefaults(output: string): ProjectDefaultRow[] | null 
   })
 }
 
-export async function projectDefaults(vajra: string, env: Record<string, string>, project: string): Promise<ProjectDefaultRow[] | null> {
-  const { code, stdout } = await run(vajra, ['settings', 'list', '--json', '--project', project], env, project)
+/** What `vajra config show` says of one agent. Its own section, or the review preset, can differ from the defaults above. */
+export interface AgentRules { preset: string; values: Partial<Record<DefaultName, string>> }
+
+export function readRules(output: string): AgentRules | null {
+  const line = (key: string): string | undefined => new RegExp(`^${key.replace('.', '\\.')}: (\\S+)`, 'm').exec(output)?.[1]
+  const preset = line('preset')
+  if (preset === undefined) return null
+  const enabled = line('overload.enabled')
+  const found = { network: line('network.mode'), env: line('env.mode'), clipboardImages: line('clipboardImages'), tracing: line('tracing'), overloadGuard: enabled === 'true' ? 'on' : enabled === 'false' ? 'off' : undefined }
+  return { preset, values: Object.fromEntries(Object.entries(found).filter(([name, value]) => isDefault(name, value))) }
+}
+
+/** `at` is the project's folder. A plain shell follows the default section. */
+export async function agentRules(vajra: string, env: Record<string, string>, at: string, agent: string): Promise<AgentRules | null> {
+  const { code, stdout } = await run(vajra, ['config', 'show', '--agent', agent === 'shell' ? 'default' : agent], env, at)
+  return code === 0 ? readRules(stdout) : null
+}
+
+/** A project's setting, with the agents that get something else because of their own section. */
+export interface ProjectSetting extends ProjectDefaultRow { apart: { agents: string[]; value: string; risk: string | null }[] }
+
+export function withAgents(rows: readonly ProjectDefaultRow[], rules: readonly { name: string; rules: AgentRules }[]): ProjectSetting[] {
+  return rows.map(row => {
+    const apart = new Map<string, string[]>()
+    // The project's own value counts for every agent.
+    if (row.own === null) for (const one of rules) {
+      const value = one.rules.values[row.name]
+      if (value !== undefined && value !== row.value) apart.set(value, [...apart.get(value) ?? [], one.name])
+    }
+    return { ...row, apart: [...apart].map(([value, agents]) => ({ agents, value, risk: riskOf(row.name, value) })) }
+  })
+}
+
+// These three work in the folder they are started in, not at a path that may lead elsewhere by then.
+export async function projectDefaults(vajra: string, env: Record<string, string>, at: string): Promise<ProjectDefaultRow[] | null> {
+  const { code, stdout } = await run(vajra, ['settings', 'list', '--json'], env, at)
   return code === 0 ? readProjectDefaults(stdout) : null
 }
 
 /** Null takes the project's own value away. */
-export async function setProjectDefault(vajra: string, env: Record<string, string>, project: string, name: DefaultName, value: string | null): Promise<boolean> {
-  return (await run(vajra, ['settings', ...(value === null ? ['clear', name] : ['set', name, value]), '--project', project], env, project)).code === 0
+export async function setProjectDefault(vajra: string, env: Record<string, string>, at: string, name: DefaultName, value: string | null): Promise<boolean> {
+  return (await run(vajra, ['settings', ...(value === null ? ['clear', name] : ['set', name, value])], env, at)).code === 0
 }
 
-/** What Vajra would propose for a project, as text: read for the names it hides by itself. */
-export async function proposal(vajra: string, env: Record<string, string>, project: string): Promise<string> {
-  return (await run(vajra, ['init', '--json'], env, project)).stdout
+/** What Vajra would propose for a project, as text: read for the names it hides by itself. Empty when it could not. */
+export async function proposal(vajra: string, env: Record<string, string>, at: string): Promise<string> {
+  const { code, stdout } = await run(vajra, ['init', '--json'], env, at)
+  return code === 0 ? stdout : ''
 }
 
 /** `empty` is a folder with nothing in it: `vajra settings` always speaks for some project. Null when this vajra has no such list. */

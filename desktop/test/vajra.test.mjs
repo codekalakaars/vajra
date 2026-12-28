@@ -1,9 +1,10 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkProject, checkSavedProject, findExecutable, findPrograms, findUsable, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
+import { checkProject, checkSavedProject, choicesFolder, findExecutable, findPrograms, findUsable, holdProject, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
 
 const root = mkdtempSync(join(tmpdir(), 'vajra-desktop-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -104,14 +105,14 @@ test('vajra is found by absolute PATH entries only', async () => {
 })
 
 test('an old or unreadable vajra is not used', async () => {
-  for (const good of ['0.0.2', '0.0.10', '0.1.0', '1.0.0\n']) assert.equal(versionProblem(good), null, good)
-  for (const bad of ['0.0.1', '', 'command not found']) assert.notEqual(versionProblem(bad), null, bad)
+  for (const good of ['0.0.3', '0.0.10', '0.1.0', '1.0.0\n']) assert.equal(versionProblem(good), null, good)
+  for (const bad of ['0.0.1', '0.0.2', '', 'command not found']) assert.notEqual(versionProblem(bad), null, bad)
   const old = folder('old')
   program(join(old, 'vajra'), '#!/bin/sh\necho 0.0.1\n')
   program(join(old, 'node'))
   const found = await findUsable({ PATH: old, SHELL: '/bin/false' })
   assert.equal(found.programs, null)
-  assert.match(found.problem, /is 0\.0\.1; the app needs 0\.0\.2/)
+  assert.match(found.problem, /is 0\.0\.1; the app needs 0\.0\.3/)
 })
 
 test('a folder that overlaps the app itself is refused', () => {
@@ -121,14 +122,34 @@ test('a folder that overlaps the app itself is refused', () => {
   assert.equal(checkProject(project, { vajra, node }, app), project)
 })
 
-test('a vajra that hands out copied images by default is started with that off', async () => {
-  const versions = folder('versions')
-  program(join(versions, 'node'))
-  for (const [version, flags] of [['0.0.2', ['--no-clipboard-images']], ['0.0.3', []], ['0.1.0', []]]) {
-    program(join(versions, 'vajra'), `#!/bin/sh\necho ${version}\n`)
-    const { programs } = await findUsable({ PATH: versions, SHELL: '/bin/false' })
-    assert.deepEqual(launchArgs('claude', programs), ['--stop-with-parent', ...flags, 'claude'], version)
-  }
+test('a vajra from a project is passed over', async () => {
+  const other = folder('other')
+  const theirs = program(join(other, 'vajra'), '#!/bin/sh\necho 1.0.0\n')
+  program(join(other, 'node'))
+  assert.equal((await findUsable({ PATH: other, SHELL: '/bin/false' })).programs.vajra, theirs)
+  assert.equal((await findUsable({ PATH: other, SHELL: '/bin/false' }, [other])).programs, null)
+})
+
+test('a held project stays that folder, whatever takes its place', () => {
+  const place = realpathSync(folder('held'))
+  writeFileSync(join(place, 'mine'), '')
+  const { at, release } = holdProject(place)
+  renameSync(place, `${place}-moved`)
+  symlinkSync(folder('keys'), place)
+  // As the app starts programs there: another process, by this path.
+  assert.equal(execFileSync('/bin/sh', ['-c', 'ls; pwd -P'], { cwd: at, encoding: 'utf-8' }), `mine\n${place}-moved\n`)
+  release()
+  release()
+  assert.throws(() => execFileSync('/bin/true', { cwd: at }))
+  assert.throws(() => holdProject(place), /cannot be opened/)
+  symlinkSync(root, join(root, 'around'))
+  assert.throws(() => holdProject(join(realpathSync(root), 'around', 'held-moved')), /leads somewhere else/)
+})
+
+test('the app keeps its choices beside the records Vajra keeps from every session', () => {
+  assert.equal(choicesFolder({}, '/home/dev'), '/home/dev/.local/state/vajra/desktop')
+  assert.equal(choicesFolder({ XDG_STATE_HOME: '/s' }, '/home/dev'), '/s/vajra/desktop')
+  assert.equal(choicesFolder({ XDG_STATE_HOME: 'relative' }, '/home/dev'), '/home/dev/.local/state/vajra/desktop')
 })
 
 test('a folder is resolved, and one holding Vajra itself is refused', () => {

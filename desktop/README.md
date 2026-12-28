@@ -9,7 +9,7 @@ Experimental.
 
 ## Install it
 
-Needs Node 22.13 or later and `vajra` 0.0.2 or later installed
+Needs Node 22.13 or later and `vajra` 0.0.3 or later installed
 (`npm install -g @codekalakaars/vajra`; `vajra doctor` checks the machine).
 
 There is a Debian package for x86_64, made for Ubuntu 24.04 and what is based on
@@ -96,8 +96,7 @@ there could change what runs outside the sandbox.
 | `Ctrl+Shift+V`, `Shift+Insert` | Paste; several lines are confirmed first |
 | `Ctrl+V` | Goes to the program, which is how agents read a copied image, in a session with clipboard images on |
 
-Middle-click paste is turned off. With `vajra` 0.0.2, sessions the app starts have
-clipboard images off, because there they would be on without asking.
+Middle-click paste is turned off.
 
 These are the app's start options: file rights, ports, the project's own settings and
 the Git commit box. For other flags, such as `--delegate` with a file, start that
@@ -109,7 +108,8 @@ session from a terminal. It appears in the app's dashboard like any other.
 
 - **Vajra and agents**: the version of `vajra`, Claude Code, Codex and OpenCode on this
   machine, whether npm lists a newer one, and buttons to install, update and sign in.
-  Each button shows its command first. Installing and updating run outside the
+  Each button shows its command and the program behind it first. A program inside a
+  folder that agents work in is never used, and counts as not installed. Installing and updating run outside the
   sandbox, with their progress and result beside the tool. **Show details** shows
   what the command printed, and **Try again** retries a failure. Signing in runs in a
   tab of its own. A copy npm, pnpm, bun, yarn, Volta, Homebrew or mise installed is
@@ -121,8 +121,8 @@ session from a terminal. It appears in the app's dashboard like any other.
   the start buttons. Each row has a sign: green is fine, yellow needs you, red failed,
   and grey is not installed or cannot be told.
   The Settings button shows how many tools are outdated.
-- **Helpers**: which agents may help Claude Code and OpenCode, with what, and how much
-  a day. It is the dashboard's own Helpers page, shown here. Needs `vajra` 0.0.3.
+- **Helpers**: which agents may help Claude Code, OpenCode and Codex, with what, and how
+  much a day. It is the dashboard's own Helpers page, shown here.
 - **Defaults for new sessions**: the same as `vajra settings set … --global`, for
   every project and the command line too. A value that loosens sessions is asked
   about first, and stays marked yellow with what it gives up.
@@ -139,6 +139,10 @@ prints cannot write the clipboard, open a link or name a tab. Should such a view
 taken over by a flaw in the terminal library, it could still send keys to its own
 session and replace what is on the clipboard after you press a key in it. A flaw in
 the window engine as well could open more, network connections included.
+
+The app keeps your projects and what you allowed in them beside Vajra's records
+(`~/.local/state/vajra/desktop`), which no session can reach. A session starts in the
+folder that was checked, even if its path leads elsewhere a moment later.
 
 As with the dashboard in a browser, other programs running as you, outside
 Vajra, can still act as you.

@@ -14,10 +14,10 @@ import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type ProjectRow } from './projects.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
-import { commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, setDefault, setProjectDefault, toolName, TOOLS, withLatest, type Command, type DefaultRow, type ProjectDefaultRow, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
+import { agentRules, commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { busyPorts, gitAbove, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
-import { AGENTS, checkProject, checkSavedProject, isAgent, launchArgs, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
+import { AGENTS, checkProject, checkSavedProject, holdProject, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
@@ -121,8 +121,8 @@ export interface BarState {
   current: string | null
   /** What agents are allowed in the current project; null when it is not one the person opened. */
   setup: (Setup & { git: boolean; gitAbove: boolean }) | null
-  /** Its setup page, while that is open. `settings` is null until Vajra has answered, or when this vajra has none. */
-  configuring: { entries: Entry[]; settings: ProjectDefaultRow[] | null; loading: boolean } | null
+  /** Its setup page, while that is open. Files are listed only once Vajra has said what it hides; `failed` when it could not. */
+  configuring: { entries: Entry[]; settings: ProjectSetting[] | null; loading: boolean; failed: boolean } | null
   /** The session the dashboard shows. */
   viewing: string | null
   sidebar: boolean
@@ -172,6 +172,8 @@ export async function startApp(host: AppHost) {
   const sessions = new Sessions(spawnPty, (key, code) => {
     const terminal = terminals.get(key)
     if (terminal !== undefined) terminal.exited = code
+    held.get(key)?.()
+    held.delete(key)
     publish()
     if (terminal !== undefined && terminal.tool !== null && !closed) void afterTool(terminal.tool)
   })
@@ -205,13 +207,17 @@ export async function startApp(host: AppHost) {
   let viewing: string | null = null
   let sidebarShown = true
   let configuring: string | null = null
-  /** What Vajra says of the project being set up. */
-  let asked: { path: string; hidden: string[]; settings: ProjectDefaultRow[] | null } | null = null
+  /** What Vajra says of the project being set up. `hidden` is null when it could not be searched for secrets. */
+  let asked: { path: string; hidden: string[] | null; settings: ProjectSetting[] | null } | null = null
+  /** Kept while a session runs; see holdProject. */
+  const held = new Map<number, () => void>()
   let address: Address | null = null
   let own: Dashboard | null = null
   let failures = 0
   let connecting: Promise<void> = Promise.resolve()
   let watched: Watched[] = []
+  /** Whether the dashboard has listed the sessions, and with them every folder agents worked in. */
+  let listed = false
   let counts = { waiting: 0, overloaded: 0 }
   let starting = false
   let closed = false
@@ -302,9 +308,10 @@ export async function startApp(host: AppHost) {
       current,
       setup: current !== null && projects.paths.includes(current) ? { ...projects.setup(current), git: hasGit(current), gitAbove: !hasGit(current) && gitAbove(current) } : null,
       configuring: configuring === null || configuring !== current ? null : {
-        entries: listEntries(configuring, projects.setup(configuring), asked?.path === configuring ? asked.hidden : []),
+        entries: listedEntries(configuring, projects.setup(configuring)),
         settings: asked?.path === configuring ? asked.settings : null,
         loading: asked?.path !== configuring,
+        failed: asked?.path === configuring && asked.hidden === null,
       },
       viewing: selected === null && !dashboardAlone ? null : viewing,
       sidebar: sidebarShown,
@@ -404,6 +411,11 @@ export async function startApp(host: AppHost) {
     if (setup !== null) void askAbout(setup)
   }
 
+  /** Nothing before Vajra has said what is a secret there, so that none is offered as an ordinary file. */
+  function listedEntries(project: string, setup: Setup): Entry[] {
+    return asked?.path === project && asked.hidden !== null ? listEntries(project, setup, asked.hidden) : []
+  }
+
   function projectEnv(project: string): Record<string, string> {
     return sessionEnv(host.env, usable.programs, project, host.appRoot)
   }
@@ -413,16 +425,22 @@ export async function startApp(host: AppHost) {
     const { programs } = usable
     if (programs === null || changingVajra()) return
     try {
-      checkSavedProject(project, programs, host.appRoot, host.dataDir)
+      const { at, release } = holdProject(project)
+      try {
+        checkSavedProject(project, programs, host.appRoot, host.dataDir)
+        const env = projectEnv(project)
+        const agents = AGENTS.filter(agent => !hidden.includes(agent))
+        const [proposed, settings, ...rules] = await Promise.all([proposal(programs.vajra, env, at), projectDefaults(programs.vajra, env, at), ...agents.map(agent => agentRules(programs.vajra, env, at, agent))])
+        if (closed || configuring !== project) return
+        const known = agents.flatMap((agent, index) => rules[index] == null ? [] : [{ name: agentTitle(agent), rules: rules[index] }])
+        asked = { path: project, hidden: readHiddenNames(proposed), settings: settings === null ? null : withAgents(settings, known) }
+        publish()
+      } finally {
+        release()
+      }
     } catch (error) {
       host.tell(window, error instanceof Error ? error.message : String(error))
-      return
     }
-    const env = projectEnv(project)
-    const [proposed, settings] = await Promise.all([proposal(programs.vajra, env, project), projectDefaults(programs.vajra, env, project)])
-    if (closed || configuring !== project) return
-    asked = { path: project, hidden: readHiddenNames(proposed) ?? [], settings }
-    publish()
   }
 
   /** Only for the project whose setup page is open. */
@@ -436,7 +454,7 @@ export async function startApp(host: AppHost) {
   function setAccess(path: unknown, access: unknown): void {
     changeSetup((setup, project) => {
       // Only what the page was shown, so it cannot name a place of its own.
-      const entry = listEntries(project, setup, asked?.path === project ? asked.hidden : []).find(one => one.path === path)
+      const entry = listedEntries(project, setup).find(one => one.path === path)
       return entry === undefined || entry.choices.length < 2 || !entry.choices.includes(access as Access) ? null : withAccess(setup, entry.path, access as Access)
     })
   }
@@ -476,7 +494,17 @@ export async function startApp(host: AppHost) {
     const wanted = value === null ? row.inherited : value as string
     const risk = riskOf(row.name, wanted)
     if (risk !== null && wanted !== row.value && !await host.confirm(window, `In ${basename(project)}: ${risk}`, 'Change it')) return
-    if (!await setProjectDefault(programs.vajra, projectEnv(project), project, row.name, value as string | null)) host.tell(window, 'Vajra did not accept that change, so nothing was changed.')
+    try {
+      const { at, release } = holdProject(project)
+      try {
+        if (!await setProjectDefault(programs.vajra, projectEnv(project), at, row.name, value as string | null)) host.tell(window, 'Vajra did not accept that change, so nothing was changed.')
+      } finally {
+        release()
+      }
+    } catch (error) {
+      host.tell(window, error instanceof Error ? error.message : String(error))
+      return
+    }
     await askAbout(project)
   }
 
@@ -596,9 +624,13 @@ export async function startApp(host: AppHost) {
       return null
     }
     starting = true
+    let release: (() => void) | null = null
     try {
-      const project = current === null ? await pickProject(programs) : checkSavedProject(current, programs, host.appRoot, host.dataDir)
+      const project = current ?? await pickProject(programs)
       if (project === null) return null
+      const folder = holdProject(project)
+      release = folder.release
+      checkSavedProject(project, programs, host.appRoot, host.dataDir)
       if (!projects.paths.includes(project)) saved(projects.open(project))
       const chosen = projects.setup(project)
       // The first session here has them; another one runs beside it without.
@@ -606,15 +638,26 @@ export async function startApp(host: AppHost) {
       const beside = [...terminals.values()].some(one => one.project === project && one.exited === null)
       if (busy.length > 0 && !beside) host.tell(window, `Something else on this machine uses port ${busy.join(' and ')}, so this session starts without it.`)
       const setup = { ...chosen, publish: chosen.publish.filter(port => !busy.includes(port)) }
-      const hidden = setup.edit.length === 0 ? [] : readHiddenNames(await proposal(programs.vajra, projectEnv(project), project)) ?? []
+      const env = projectEnv(project)
+      const rules = await agentRules(programs.vajra, env, folder.at, agent)
+      if (rules === null) throw new Error('Vajra could not read its configuration, so nothing was started. "vajra config validate" in a terminal says why.')
+      // The setup page shows these as hidden, and only the balanced preset hides them by itself.
+      const hideToo = rules.preset !== 'balanced'
+      const hidden = setup.edit.length === 0 && !hideToo ? [] : readHiddenNames(await proposal(programs.vajra, env, folder.at))
+      if (hidden === null) throw new Error('This project could not be searched for secrets to hide, so nothing was started. "vajra init --json" in a terminal, in its folder, says why.')
       if (closed) return null
-      const key = await sessions.startWith(programs.vajra, launchArgs(agent, programs, setupFlags(project, setup, commit, hidden)), project, projectEnv(project), made => addTerminal(made, agentTitle(agent), project))
+      const key = await sessions.startWith(programs.vajra, launchArgs(agent, setupFlags(folder.at, setup, commit, hidden, hideToo)), folder.at, env, made => addTerminal(made, agentTitle(agent), project))
+      if (terminals.get(key)?.exited === null) {
+        held.set(key, folder.release)
+        release = null
+      }
       select(key)
       return key
     } catch (error) {
       host.tell(window, error instanceof Error ? error.message : String(error))
       return null
     } finally {
+      release?.()
       starting = false
     }
   }
@@ -643,7 +686,7 @@ export async function startApp(host: AppHost) {
   async function connectDashboard(): Promise<void> {
     const { programs } = usable
     if (programs === null || closed || changingVajra()) return
-    const started = await startDashboard(programs, sessionEnv(host.env, programs, null, host.appRoot), homedir())
+    const started = await startDashboard(programs, toolEnv(), homedir())
     if (closed || changingVajra()) {
       started.stop()
       return started.exited
@@ -748,7 +791,12 @@ export async function startApp(host: AppHost) {
     publish()
   }
 
-  const toolEnv = (): Record<string, string> => sessionEnv(host.env, usable.programs, null, host.appRoot)
+  /** Where agents work or worked: a program from there may be the agent's own, so the app runs none of them outside the sandbox. The home folder is left out, since everything of the person's is in it. */
+  const agentFolders = (): string[] => [...new Set([...projects.paths, ...watched.flatMap(one => one.project ?? []), ...[...terminals.values()].flatMap(one => one.project ?? [])])].filter(folder => !isInside(homedir(), folder))
+  const toolEnv = (): Record<string, string> => {
+    const env = sessionEnv(host.env, usable.programs, null, host.appRoot)
+    return { ...env, PATH: safePath(env.PATH ?? '', agentFolders()) }
+  }
   const newestOf = (id: ToolId, state: { version?: string | null; path?: string | null } | null): Promise<string | null> =>
     host.latest === undefined ? latestVersion(id, fetch, state) : host.latest(id, state)
 
@@ -759,12 +807,22 @@ export async function startApp(host: AppHost) {
       if (closed) return
       checking = true
       publish()
+      // Which folders agents work in is known once the sessions are listed; until then nothing is run.
+      for (let tries = 0; tries < 20 && !listed && usable.programs !== null && !closed; tries++) {
+        await poll()
+        if (!listed) await new Promise(done => setTimeout(done, 500))
+      }
+      if (closed || (!listed && usable.programs !== null)) {
+        checking = false
+        publish()
+        return
+      }
       const env = toolEnv()
       const known = (state: ToolState): ToolState => withLatest(state, latest.get(state.id)?.version ?? null)
       try {
         const { programs } = usable
         const [found, rows] = await Promise.all([
-          Promise.all(TOOLS.map(id => installed(id, env, homedir()))),
+          Promise.all(TOOLS.map(id => installed(id, env, homedir(), agentFolders()))),
           programs === null ? null : defaults(programs.vajra, env, emptyFolder),
         ])
         tools = found.map(known)
@@ -810,7 +868,7 @@ export async function startApp(host: AppHost) {
     try {
       const name = toolName(id)
       const env = toolEnv()
-      const command = await commandFor(id, action, env)
+      const command = await commandFor(id, action, env, agentFolders())
       if (closed) return null
       if ('manual' in command) {
         host.tell(window, command.manual)
@@ -820,7 +878,7 @@ export async function startApp(host: AppHost) {
         host.tell(window, `${name} is already being changed in another tab. Let that finish first.`)
         return null
       }
-      if (!await host.confirm(window, `Run "${command.text}"?\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return null
+      if (!await host.confirm(window, `Run "${command.text}"?\n\nThe program is ${shownProgram(command.file)}.\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return null
       const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, `Sign in to ${name} · not sandboxed`, null, id))
       select(key)
       return key
@@ -864,7 +922,7 @@ export async function startApp(host: AppHost) {
     try {
       const result = await started.result
       if (closed) return
-      const after = await installed(id, env, homedir())
+      const after = await installed(id, env, homedir(), agentFolders())
       if (closed) return
       const newest = await newestOf(id, after)
       if (closed) return
@@ -903,7 +961,7 @@ export async function startApp(host: AppHost) {
     try {
       const name = toolName(id)
       const env = toolEnv()
-      const command = await commandFor(id, action, env)
+      const command = await commandFor(id, action, env, agentFolders())
       if (closed) return
       if ('manual' in command) {
         host.tell(window, command.manual)
@@ -917,7 +975,7 @@ export async function startApp(host: AppHost) {
           return
         }
       }
-      if (!await host.confirm(window, `Run "${command.text}"?\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return
+      if (!await host.confirm(window, `Run "${command.text}"?\n\nThe program is ${shownProgram(command.file)}.\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return
       if (updateQueue.isActive(id)) return
       const before = action === 'install' ? null : tools.find(tool => tool.id === id)?.version ?? null
       enqueueUpdates([{ id, action, command, env, before }])
@@ -946,7 +1004,7 @@ export async function startApp(host: AppHost) {
           vajraBlocked = true
           continue
         }
-        const command = await commandFor(tool.id, 'update', env)
+        const command = await commandFor(tool.id, 'update', env, agentFolders())
         if (closed) return
         if ('manual' in command) {
           notes.push(command.manual)
@@ -959,7 +1017,7 @@ export async function startApp(host: AppHost) {
         host.tell(window, lines.length === 0 ? 'There is nothing to update.' : `Nothing was updated. ${lines.join(' ')}`)
         return
       }
-      const lines = jobs.map(job => `- ${job.command.text}`)
+      const lines = jobs.map(job => `- ${job.command.text}\n   with ${shownProgram(job.command.file)}`)
       if (vajraBlocked) lines.push('Vajra is not updated while a session is running.')
       for (const note of notes) lines.push(note)
       const message = `Run these commands?\n\n${lines.join('\n')}\n\nThey work on the programs themselves, so they run outside the sandbox.`
@@ -1002,6 +1060,7 @@ export async function startApp(host: AppHost) {
       if (own === null || !own.alive()) await (connecting = connectDashboard())
       if (address === null || own === null || !own.alive()) return
       watched = await fetchSessions(address)
+      listed = true
       for (const [key, terminal] of terminals) {
         if (terminal.project === null || terminal.id !== null || terminal.exited !== null) continue
         // A restart keeps the process the app started, so its id names the same session throughout.
@@ -1047,7 +1106,8 @@ export async function startApp(host: AppHost) {
     })
   }
   handle('bar:state', () => state())
-  handle('bar:new', (agent, commit) => { if (isAgent(agent)) void newSession(agent, commit === true) })
+  // The page names the project it showed: by the time the click arrives, another may be open.
+  handle('bar:new', (project, agent, commit) => { if (isAgent(agent) && project === current) void newSession(agent, commit === true) })
   handle('bar:select', key => { if (typeof key === 'number') select(key) })
   handle('bar:close', key => { if (typeof key === 'number') void closeSession(key) })
   // From the settings, the button goes to the dashboard rather than hiding it unseen.
@@ -1074,11 +1134,12 @@ export async function startApp(host: AppHost) {
     showPage(open === true ? current : null)
   })
   handle('bar:setup-access', (path, access) => setAccess(path, access))
-  handle('bar:setup-all', access => {
-    if (access !== 'edit' && access !== 'read') return
+  handle('bar:setup-all', (access, shown) => {
+    if (access !== 'read' && (access !== 'edit' || !Array.isArray(shown))) return
     changeSetup((setup, project) => access === 'read'
       ? { ...setup, edit: [] }
-      : listEntries(project, setup, asked?.path === project ? asked.hidden : []).filter(one => one.access === 'read' && one.choices.includes('edit') && !one.missing).reduce((next, one) => withAccess(next, one.path, 'edit'), setup))
+      // Only what the person saw: an agent may have made a folder since.
+      : listedEntries(project, setup).filter(one => (shown as unknown[]).includes(one.path) && one.access === 'read' && one.choices.includes('edit') && !one.missing).reduce((next, one) => withAccess(next, one.path, 'edit'), setup))
   })
   handle('bar:setup-folder', () => { void addFolder() })
   handle('bar:setup-ports', (kind, text) => setPorts(kind, text))

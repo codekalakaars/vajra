@@ -41,7 +41,7 @@ export const nothing = (): Setup => ({ edit: [], hide: [], publish: [], reach: [
 export function isEntryPath(path: unknown): path is string {
   if (typeof path !== 'string' || path.length > 1024 || path.startsWith('/') || path.startsWith('-') || /[\u0000-\u001f\u007f-\u009f\\]/.test(path)) return false
   const parts = (path.endsWith('/') ? path.slice(0, -1) : path).split('/')
-  return parts.every(part => part !== '' && part !== '.' && part !== '..') && parts[0]!.toLowerCase() !== '.git' && path !== '.vajra.json'
+  return parts.every(part => part !== '' && part !== '.' && part !== '..') && parts[0]!.toLowerCase() !== '.git' && path !== '.vajra.json' && path !== '__proto__'
 }
 
 const isPort = (port: unknown): port is number => Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65535
@@ -143,12 +143,15 @@ function parts(project: string, folder: string, hidden: readonly string[]): stri
   }
 }
 
-/** What Vajra is told at each start. `hidden` is what it hides there by itself, asked anew, since a secret may have been added since. What is gone from the project is left out, since Vajra would refuse to start. */
-export function setupFlags(project: string, setup: Setup, commit: boolean, hidden: readonly string[] = []): string[] {
+/** What Vajra is told at each start. `hidden` is what it hides there by itself, asked anew, since a secret may have been added since. What is gone from the project is left out, since Vajra would refuse to start. With `hideToo`, `hidden` is asked for by name, for an agent whose preset hides nothing. */
+export function setupFlags(project: string, setup: Setup, commit: boolean, hidden: readonly string[] = [], hideToo = false): string[] {
   const there = (path: string): boolean => kindOf(project, path) === (path.endsWith('/') ? 'folder' : 'file')
+  const hide = setup.hide.filter(there)
+  // Not left out when it is gone or odd: Vajra then refuses, and nothing starts with it in sight.
+  const more = hideToo ? hidden.filter(one => !hide.includes(one) && !hide.some(folder => inside(one, folder))) : []
   return [
     ...setup.edit.filter(there).flatMap(path => parts(project, path, hidden)).slice(0, MAX_PARTS).flatMap(path => ['--allow-edit', path]),
-    ...setup.hide.filter(there).flatMap(path => ['--deny-read', path]),
+    ...[...hide, ...more].flatMap(path => ['--deny-read', path]),
     ...setup.publish.flatMap(port => ['--publish', String(port)]),
     ...setup.reach.flatMap(port => ['--allow-loopback', String(port)]),
     ...(commit ? ['--git', 'commit'] : []),

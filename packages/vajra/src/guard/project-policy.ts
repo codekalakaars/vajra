@@ -67,12 +67,12 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
 
   const paths: Record<string, unknown> = {}
   const existing = top.paths === undefined ? {} : plainObject(top.paths, '"paths"')
-  for (const [key, value] of Object.entries(existing)) paths[key] = { ...plainObject(value, `"${key}"`) }
+  for (const [key, value] of Object.entries(existing)) paths[usable(key)] = { ...plainObject(value, `"${key}"`) }
 
   let changed = false
   const add = (given: readonly string[] | undefined, right: keyof Rights, value: boolean): void => {
     for (const raw of given ?? []) {
-      const key = fromCommandLine(raw, projectReal)
+      const key = usable(fromCommandLine(raw, projectReal))
       paths[key] = { ...((paths[key] ?? {}) as Record<string, unknown>), [right]: value }
       changed = true
     }
@@ -164,6 +164,12 @@ export function parsePolicyText(text: string): Record<string, unknown> {
     throw new PolicyFileError(`${POLICY_FILE} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`)
   }
   return object(raw, POLICY_FILE, TOP_KEYS)
+}
+
+// JavaScript gives this one name a meaning of its own, so a rule stored under it would be lost without a word.
+function usable(key: string): string {
+  if (key.replace(/^(\.\/)+/, '') === '__proto__') throw new PolicyFileError(`${POLICY_FILE}: a file called "__proto__" at the top of a project cannot have a rule. Rename it, or move it into a folder`)
+  return key
 }
 
 function fromCommandLine(given: string, projectReal: string): string {

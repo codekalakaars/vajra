@@ -172,7 +172,7 @@ async function main() {
     const first = await homeText()
     check('with no project open, the app asks for one and starts nothing', /Open a project/.test(first) && await run(bar.webContents, 'document.querySelectorAll("[data-agent]").length') === 0 && !dashboard.getVisible(), first.slice(0, 200))
 
-    const key = await run(bar.webContents, 'window.vajraBar.start("shell")').then(() => until(async () => [...running.terminals.keys()][0], found => found !== undefined))
+    const key = await run(bar.webContents, 'window.vajraBar.state().then(state => window.vajraBar.start(state.current, "shell"))').then(() => until(async () => [...running.terminals.keys()][0], found => found !== undefined))
     check('the bar starts a shell', key !== undefined)
     const terminal = running.terminals.get(key).view.webContents
     const screen = () => run(terminal, 'window.vajraScreen()')

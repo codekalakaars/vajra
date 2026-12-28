@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { commandFor, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readProviders, readVersion, riskOf, withLatest } from '../dist/main/tools.js'
+import { agentRules, commandFor, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readProviders, readRules, readVersion, riskOf, shownProgram, withAgents, withLatest } from '../dist/main/tools.js'
 
 function setUp(t) {
   const root = mkdtempSync(join(tmpdir(), 'vd-tools-'))
@@ -51,6 +51,23 @@ test('a copy npm installed is updated with the npm beside it, in the same place'
   assert.deepEqual(await commandFor('codex', 'update', { PATH: join(root, 'bin') }), {
     file: npm, args: ['install', '-g', '--prefix', root, '@openai/codex@latest'], text: `npm install -g --prefix ${root} @openai/codex@latest`, lock: 'npm',
   })
+})
+
+test('nothing in a folder agents work in is run, wherever PATH or a link leads there', async t => {
+  const { root, program } = setUp(t)
+  const [project, bin, link] = [join(root, 'project'), join(root, 'project/bin'), join(root, 'link')]
+  const ran = join(root, 'ran')
+  for (const name of ['codex', 'npm', 'brew', 'mise']) program(join(bin, name), `echo ${name} >> '${ran}'; echo 9.9.9`)
+  mkdirSync(link)
+  for (const name of ['codex', 'npm']) symlinkSync(join(bin, name), join(link, name))
+  for (const PATH of [bin, link]) {
+    assert.equal((await installed('codex', { PATH }, root, [project])).path, null)
+    for (const action of ['install', 'update', 'login']) assert.ok('manual' in await commandFor('codex', action, { PATH }, [project]), `${PATH} ${action}`)
+  }
+  assert.throws(() => readFileSync(ran), /ENOENT/)
+  const own = program(join(root, 'own/codex'), 'echo 1.2.3')
+  assert.equal((await installed('codex', { PATH: `${link}:${bin}:${dirname(own)}` }, root, [project])).path, own)
+  assert.equal(shownProgram(join(link, 'npm')), `${join(link, 'npm')}, which is ${join(bin, 'npm')}`)
 })
 
 test('any other copy is updated by its own updater, and Vajra has none', async t => {
@@ -261,6 +278,21 @@ test('the defaults shown are the ones for every project, and only known values a
   assert.equal(readDefaults('not json'), null)
   assert.ok(isDefault('network', 'open'))
   assert.ok(!isDefault('git', 'commit') && !isDefault('network', '--project') && !isDefault('toString', 'open'))
+})
+
+test('an agent whose own section or preset differs from the defaults is named', async t => {
+  const { root, program } = setUp(t)
+  const shown = (preset, env) => `config: x\npreset: ${preset} (source: default)\ntracing: exec (source: built-in)\nnetwork.mode: restricted (built-in default) (source: built-in)\nenv.mode: ${env} (source: built-in)\noverload.enabled: false (source: claude)\n`
+  const review = readRules(shown('review', 'passthrough'))
+  assert.deepEqual(review, { preset: 'review', values: { network: 'restricted', env: 'passthrough', tracing: 'exec', overloadGuard: 'off' } })
+  assert.equal(readRules('vajra: refusing'), null)
+  const row = (name, value, own = null) => ({ name, label: name, about: '', values: [], value, risk: null, own, inherited: value })
+  const rules = [{ name: 'Claude Code', rules: review }, { name: 'Codex', rules: review }, { name: 'Shell', rules: readRules(shown('balanced', 'filtered')) }]
+  const rows = withAgents([row('env', 'filtered'), row('network', 'restricted'), row('env', 'filtered', 'filtered')], rules)
+  assert.deepEqual(rows.map(one => one.apart.map(two => [two.agents, two.value, two.risk !== null])), [[[['Claude Code', 'Codex'], 'passthrough', true]], [], []])
+  const vajra = program(join(root, 'vajra'), 'echo "preset: $4 (source: x)"')
+  assert.deepEqual([(await agentRules(vajra, {}, root, 'shell')).preset, (await agentRules(vajra, {}, root, 'codex')).preset], ['default', 'codex'])
+  assert.equal(await agentRules(program(join(root, 'bad'), 'echo "preset: review"; exit 125'), {}, root, 'codex'), null)
 })
 
 test('every default that loosens a session is asked about', () => {

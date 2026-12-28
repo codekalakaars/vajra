@@ -194,7 +194,7 @@
     drawn = now
     const focused = document.activeElement?.id || document.activeElement?.getAttribute('aria-label')
     at('tools').replaceChildren(...state.tools.map(tool => toolRow(tool, state, several)))
-    if (state.tools.length === 0) at('tools').append(make('p', 'quiet', 'Looking…'))
+    if (state.tools.length === 0) at('tools').append(make('p', 'quiet', state.checking ? 'Looking…' : 'Vajra did not list its sessions, so nothing was looked at. Check again in a moment.'))
     at('defaults').replaceChildren(...(state.defaults ?? []).map(defaultRow))
     if (state.defaults === null) at('defaults').append(make('p', 'quiet', state.checking ? 'Looking…' : 'The vajra in use did not list them.'))
     if (focused) [...document.querySelectorAll('#settings-page button, #settings-page select, #settings-page input')].find(one => one.getAttribute('aria-label') === focused || one.id === focused)?.focus()
@@ -202,8 +202,8 @@
 
   const SHOWN_SESSIONS = 8
   const STARTS = [['shell', 'Shell'], ['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['codex', 'Codex']]
-  // Asked for each session anew: Vajra never keeps it on.
-  let commitNext = false
+  // The project whose next session may commit. Asked for each session anew: Vajra never keeps it on.
+  let commitIn = null
   let filesOpen = false
   let othersOpen = false
   let drawnProjects = ''
@@ -341,14 +341,15 @@
     const row = make('div', 'row')
     const about = make('div', 'about')
     about.append(make('div', 'name', setting.label), make('div', setting.risk === null ? 'sub' : 'sub new', setting.risk ?? setting.about))
+    for (const one of setting.apart) about.append(make('div', one.risk === null ? 'sub' : 'sub new', `${one.agents.join(', ')}: ${word(one.value)}, from ${one.agents.length === 1 ? 'its' : 'their'} own configuration.${one.risk === null ? '' : ` ${one.risk}`}`))
     const options = [['', `As usual (${word(setting.inherited)})`], ...setting.values.map(value => [value, word(value)])]
-    row.append(sign(setting.risk === null ? 'ok' : 'new'), about, choice(`project-${setting.name}`, setting.label, options, setting.own ?? '', wanted => bridge.setupSetting(setting.name, wanted === '' ? null : wanted)))
+    row.append(sign(setting.risk === null && setting.apart.every(one => one.risk === null) ? 'ok' : 'new'), about, choice(`project-${setting.name}`, setting.label, options, setting.own ?? '', wanted => bridge.setupSetting(setting.name, wanted === '' ? null : wanted)))
     item.append(row)
     return item
   }
 
   function setupPage(state, project) {
-    const { entries, settings, loading } = state.configuring
+    const { entries, settings, loading, failed } = state.configuring
     const top = make('div', 'heading')
     const done = button('Done', 'Done setting up', () => bridge.setup(false))
     done.id = 'setup-done'
@@ -357,7 +358,7 @@
 
     const files = make('section', '')
     const heading = make('div', 'heading')
-    const all = button('Allow all', 'Let agents edit everything listed', () => bridge.setupAll('edit'))
+    const all = button('Allow all', 'Let agents edit everything listed', () => bridge.setupAll('edit', entries.map(one => one.path)))
     const none = button('Allow none', 'Let agents edit nothing', () => bridge.setupAll('read'))
     all.id = 'allow-all'
     none.id = 'allow-none'
@@ -368,7 +369,9 @@
     const shown = entries.filter(one => one.folder || one.missing || one.access === 'edit')
     const rest = entries.filter(one => !shown.includes(one))
     list.append(...shown.map(entryRow))
-    if (entries.length === 0) list.append(make('p', 'quiet', 'This folder is empty. Agents can make new files in it.'))
+    if (failed) list.append(make('p', 'new', 'Vajra could not search this project for secrets, so nothing can be chosen and no session starts here. Run “vajra init --json” in its folder to see why.'))
+    else if (loading) list.append(make('p', 'quiet', 'Looking for secrets to hide…'))
+    else if (entries.length === 0) list.append(make('p', 'quiet', 'This folder is empty. Agents can make new files in it.'))
     if (rest.length > 0) {
       const more = button(`${filesOpen ? 'Hide' : 'Show'} ${rest.length} more file${rest.length === 1 ? '' : 's'}`, 'Files at the top of the project', () => { filesOpen = !filesOpen; renderProjects(lastState) })
       more.id = 'more-files'
@@ -426,7 +429,7 @@
       const starts = make('div', 'starts')
       for (const [agent, name] of STARTS) {
         if (state.hidden.includes(agent)) continue
-        const start = button(name, `Start ${name} in ${project.name}`, () => { const commit = commitNext; commitNext = false; bridge.start(agent, commit) })
+        const start = button(name, `Start ${name} in ${project.name}`, () => { const commit = commitIn === project.path; commitIn = null; bridge.start(project.path, agent, commit) })
         start.id = `home-start-${agent}`
         starts.append(start)
       }
@@ -437,8 +440,8 @@
         const box = document.createElement('input')
         box.type = 'checkbox'
         box.id = 'commit'
-        box.checked = commitNext
-        box.onchange = () => { commitNext = box.checked }
+        box.checked = commitIn === project.path
+        box.onchange = () => { commitIn = box.checked ? project.path : null }
         label.append(box, ' Let the next session commit to Git')
         parts.push(label)
       } else if (state.setup?.gitAbove) parts.push(make('p', 'commit quiet', 'This folder is part of a bigger Git repository. Git works in sessions only when you open the repository’s top folder.'))
@@ -449,10 +452,12 @@
   }
 
   function renderProjects(state) {
+    // Ticked for the project it stood under, not for the one the person went to.
+    if (state.setup?.git !== true || commitIn !== state.current) commitIn = null
     at('home').classList.toggle('wide-open', !state.sidebar)
     at('sidebar').setAttribute('aria-expanded', String(state.sidebar))
     // Drawn again only when something changed; the day is there because "Yesterday" depends on it.
-    const now = JSON.stringify([state.projects, state.others, state.current, state.viewing, state.sidebar, state.hidden, state.sessions, state.setup, state.configuring, commitNext, othersOpen, filesOpen, new Date().toDateString()])
+    const now = JSON.stringify([state.projects, state.others, state.current, state.viewing, state.sidebar, state.hidden, state.sessions, state.setup, state.configuring, commitIn, othersOpen, filesOpen, new Date().toDateString()])
     if (now === drawnProjects) return
     drawnProjects = now
     const focused = document.activeElement?.id

@@ -1,9 +1,11 @@
 import { app, dialog, Notification } from 'electron'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from './app.js'
+import { OpenedProjects } from './projects.js'
 import { joinPaths } from './tools.js'
-import { findUsable, loginShellPath } from './vajra.js'
+import { choicesFolder, findUsable, loginShellPath } from './vajra.js'
 
 try {
   prepare()
@@ -21,12 +23,15 @@ if (!app.requestSingleInstanceLock()) {
     const appRoot = app.isPackaged ? dirname(process.execPath) : fileURLToPath(new URL('../..', import.meta.url))
     // Started from the applications menu, the app has none of what a shell's own files add to PATH.
     const env = { ...process.env, PATH: joinPaths(process.env.PATH ?? '', await loginShellPath(process.env)) }
+    const dataDir = choicesFolder(env, homedir())
+    // Not from a project: an agent there could have made it.
+    const find = () => findUsable(env, new OpenedProjects(join(dataDir, 'projects.json')).paths)
     const running = await startApp({
-      ...await findUsable(env),
-      find: () => findUsable(env),
+      ...await find(),
+      find,
       env,
       appRoot,
-      dataDir: join(app.getPath('userData'), 'vajra'),
+      dataDir,
       show: true,
       pollMs: 2000,
       async chooseFolder(window, inside) {

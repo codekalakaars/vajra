@@ -2,7 +2,7 @@
 // is a click or a key press in the real window, and the sandbox is the real one. No agent and no login is used.
 import { app } from 'electron'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -45,7 +45,7 @@ git('commit', '-qm', 'first')
 
 // A home of its own, so no login or setting of the person running this is read.
 const env = { ...process.env, HOME: root, VAJRA_DESKTOP_VAJRA: process.env.VAJRA_DESKTOP_VAJRA ?? findExecutable('vajra', process.env.PATH), XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config'), SHELL: '/bin/bash' }
-for (const name of ['state', 'config', 'data']) mkdirSync(join(root, name), { recursive: true })
+for (const name of ['state', 'config', 'config/vajra', 'data']) mkdirSync(join(root, name), { recursive: true, mode: 0o700 })
 
 const results = []
 const check = (name, passed, detail = '') => {
@@ -256,8 +256,61 @@ async function main() {
     check('the setup page says what is gone', /api\/\s*Not there any more/.test(gone), gone.slice(0, 500))
     await run(page, 'window.vajraBar.setupAccess("/etc", "edit"); window.vajraBar.setupAccess(".git/", "edit"); window.vajraBar.setupAccess(".env", "read"); window.vajraBar.setupSetting("git", "commit"); window.vajraBar.setupPorts("other", "1")')
     await sleep(500)
+    mkdirSync(join(project, 'later'))
+    await run(page, 'window.vajraBar.setupAll("edit", ["src/", "/etc", ".env"]); window.vajraBar.start("/somewhere", "shell", true)')
+    await until(() => running.state().setup.edit.join(), text => text === 'api/,src/', 5000)
+    check('allowing all allows what was on the page, and a start for another project is dropped', running.state().setup.edit.join() === 'api/,src/' && running.state().projects[0].running === 0, JSON.stringify(running.state().setup))
+    await run(page, 'window.vajraBar.setupAccess("src/", "read")')
+    await until(() => running.state().setup.edit.join(), text => text === 'api/', 5000)
     check('the page cannot allow what it was not shown', running.state().setup.edit.join() === 'api/', JSON.stringify(running.state().setup))
     database.close()
+
+    // A tick for committing belongs to the project it was given in.
+    await click('setup-done')
+    await until(home, text => /History/.test(text))
+    await click('commit')
+    folder = join(root, 'second')
+    mkdirSync(folder)
+    execFileSync('git', ['init', '-q'], { cwd: folder })
+    await click('open-project')
+    await until(home, text => /Set up second/.test(text) && /Network/.test(text))
+    await click('setup-done')
+    await until(home, text => /History/.test(text))
+    check('the commit box does not follow to another project', await run(page, 'document.getElementById("commit").checked') === false)
+    await run(page, `window.vajraBar.project(${JSON.stringify(project)}, true)`)
+    await until(home, text => /History/.test(text) && /^shop/.test(text))
+    check('and is not ticked on the way back', await run(page, 'document.getElementById("commit").checked') === false)
+
+    // The review preset hides nothing and passes every variable on: the page says so, and what it shows as hidden is.
+    writeFileSync(join(root, 'config', 'vajra', 'config.json'), JSON.stringify({ version: 1, default: { preset: 'review' } }), { mode: 0o600 })
+    await click('configure')
+    const review = await until(home, text => /Set up shop/.test(text) && /Passthrough, from/.test(text))
+    check('an agent with rules of its own is named', /Shell.*Codex: Passthrough, from their own configuration\. .*secrets included/.test(review ?? ''), String(review).slice(-900))
+    await shot('setup-review')
+    await click('setup-done')
+    const five = await open('home-start-shell')
+    const env5 = await five.do('cat .env server/.env')
+    check('and with it the secrets are still hidden', env5.code !== 0 && !/secret/.test(env5.text), env5.text)
+    await running.closeSession(five.key, false)
+
+    // A folder saved earlier that now leads elsewhere, and a project that cannot be searched.
+    renameSync(join(root, 'second'), join(root, 'second-real'))
+    symlinkSync(project, join(root, 'second'))
+    messages.length = 0
+    await run(page, `window.vajraBar.project(${JSON.stringify(join(root, 'second'))}, true)`)
+    await until(home, text => /^second/.test(text))
+    const count = running.terminals.size
+    await click('home-start-shell')
+    await until(() => messages.join(), text => text !== '', 8000)
+    check('a project that is now a link does not start', running.terminals.size === count && messages.length === 1, messages.join())
+    await run(page, `window.vajraBar.project(${JSON.stringify(project)}, true)`)
+    await until(home, text => /^shop/.test(text))
+    chmodSync(project, 0o300)
+    messages.length = 0
+    await click('home-start-shell')
+    await until(() => messages.join(), text => text !== '', 8000)
+    chmodSync(project, 0o755)
+    check('nor one that cannot be read', running.terminals.size === count && messages.length === 1, messages.join())
   } finally {
     await running.shutdown()
   }

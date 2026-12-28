@@ -1,7 +1,7 @@
 // Finding the installed vajra and saying exactly how it is started. The app holds no copy of Vajra.
 
 import { execFile } from 'node:child_process'
-import { accessSync, constants, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export const AGENTS = ['shell', 'claude', 'opencode', 'codex'] as const
@@ -14,14 +14,12 @@ export function isAgent(value: unknown): value is Agent {
 export interface Programs {
   vajra: string
   node: string
-  /** What this version needs said at every start. */
-  flags?: readonly string[]
 }
 
 /** The only command lines the app starts in a terminal. `rights` are the flags of setup.ts: what the person chose for this project. */
-export function launchArgs(agent: Agent, programs?: Pick<Programs, 'flags'>, rights: readonly string[] = []): string[] {
+export function launchArgs(agent: Agent, rights: readonly string[] = []): string[] {
   if (!isAgent(agent)) throw new Error('unknown kind of session')
-  return ['--stop-with-parent', ...(programs?.flags ?? []), ...rights, ...(agent === 'shell' ? [] : [agent])]
+  return ['--stop-with-parent', ...rights, ...(agent === 'shell' ? [] : [agent])]
 }
 
 function real(path: string): string {
@@ -94,11 +92,12 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
-export function findExecutable(name: string, path: string): string | null {
+/** `keepOut`: folders agents work in. A program there, or reached through one, is passed over. */
+export function findExecutable(name: string, path: string, keepOut: readonly string[] = []): string | null {
   for (const dir of path.split(delimiter)) {
     if (!isAbsolute(dir)) continue
     const candidate = join(dir, name)
-    if (isExecutableFile(candidate)) return candidate
+    if (isExecutableFile(candidate) && !keepOut.some(folder => isInside(candidate, folder))) return candidate
   }
   return null
 }
@@ -125,17 +124,17 @@ export function loginShellPath(env: NodeJS.ProcessEnv): Promise<string> {
   })
 }
 
-/** `VAJRA_DESKTOP_VAJRA` names one explicitly; otherwise PATH, then the login shell's PATH (nvm lives there). */
-export async function findPrograms(env: NodeJS.ProcessEnv): Promise<Programs | null> {
+/** `VAJRA_DESKTOP_VAJRA` names one explicitly; otherwise PATH, then the login shell's PATH (nvm lives there), but never from `keepOut`. */
+export async function findPrograms(env: NodeJS.ProcessEnv, keepOut: readonly string[] = []): Promise<Programs | null> {
   const look = (path: string): Programs | null => {
-    const vajra = env.VAJRA_DESKTOP_VAJRA ?? findExecutable('vajra', path)
-    return vajra === null ? null : programsFrom(vajra, findExecutable('node', path))
+    const vajra = env.VAJRA_DESKTOP_VAJRA ?? findExecutable('vajra', path, keepOut)
+    return vajra === null ? null : programsFrom(vajra, findExecutable('node', path, keepOut))
   }
   return look(env.PATH ?? '') ?? look(await loginShellPath(env))
 }
 
-/** The oldest release the app works with: 0.0.1's terminal reset writes over a command's output. */
-export const OLDEST = [0, 0, 2] as const
+/** The oldest release the app works with: older ones do not keep every session away from the folder with the app's own choices. */
+export const OLDEST = [0, 0, 3] as const
 
 /** Why this version cannot be used, in words for the person, or null. */
 export function versionProblem(output: string): string | null {
@@ -153,18 +152,15 @@ export interface Usable {
   problem: string | null
 }
 
-export async function findUsable(env: NodeJS.ProcessEnv): Promise<Usable> {
-  const programs = await findPrograms(env)
+export async function findUsable(env: NodeJS.ProcessEnv, keepOut: readonly string[] = []): Promise<Usable> {
+  const programs = await findPrograms(env, keepOut)
   if (programs === null) return { programs, problem: 'Vajra was not found on this machine. Install it with "npm install -g @codekalakaars/vajra", then start the app again.' }
   const path = [dirname(programs.node), env.PATH ?? ''].join(delimiter)
   const output = await new Promise<string>(done => {
     execFile(programs.vajra, ['--version'], { env: { ...env, PATH: path }, timeout: 15_000 }, (_error, stdout) => done(String(stdout)))
   })
   const problem = versionProblem(output)
-  if (problem !== null) return { programs: null, problem }
-  // 0.0.2 lets a session read an image the person copies unless told not to; later versions ask first.
-  const flags = output.trim() === '0.0.2' ? ['--no-clipboard-images'] : []
-  return { programs: { ...programs, flags }, problem }
+  return problem === null ? { programs, problem } : { programs: null, problem }
 }
 
 /** The folders holding the code `vajra` runs unconfined: its package and what that depends on. */
@@ -217,6 +213,35 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
     throw new Error(`That folder overlaps this app (${appRoot}), so an agent there could change it. Pick another folder, or start that session from a terminal.`)
   }
   return project
+}
+
+/** Where the app keeps its own choices: beside Vajra's records, which no session may reach whatever it is granted. */
+export function choicesFolder(env: NodeJS.ProcessEnv, home: string): string {
+  const base = env.XDG_STATE_HOME !== undefined && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, '.local', 'state')
+  return join(base, 'vajra', 'desktop')
+}
+
+/** A project's folder itself, whatever its path leads to later. */
+export interface HeldProject {
+  /** Leads to that folder until it is released, also for a program the app starts. */
+  at: string
+  release(): void
+}
+
+/** Taken before the folder is checked, and used from then on: an agent working in a folder above could put a link in its place in between. */
+export function holdProject(project: string): HeldProject {
+  let fd: number
+  try { fd = openSync(project, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) } catch { throw new Error(`That folder cannot be opened: ${project}`) }
+  let open = true
+  const at = `/proc/${process.pid}/fd/${fd}`
+  const release = (): void => { if (open) { open = false; closeSync(fd) } }
+  let place = ''
+  try { place = readlinkSync(at) } catch {}
+  if (place !== project) {
+    release()
+    throw new Error(`${project} now leads somewhere else. If you want to work there, use "Open project" and pick it.`)
+  }
+  return { at, release }
 }
 
 /**
