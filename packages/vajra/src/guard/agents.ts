@@ -219,7 +219,8 @@ export const AGENTS: readonly AgentProfile[] = [
       directories: apart ? (programInside('codex', join(codexHome(e), 'packages'), e.env.PATH ?? '') ? ['packages'] : []) : ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
       serviceDirs: CODEX_SERVICE_DIRS,
     }),
-    read: () => [],
+    // With CODEX_HOME set to another folder, Codex's own installer still has the program in the usual one.
+    read: e => { const usual = join(e.home, '.codex', 'packages'); return codexHome(e) !== join(e.home, '.codex') && programInside('codex', usual, e.env.PATH ?? '') ? [usual] : [] },
     env: ['OPENAI_*', 'CODEX_*'],
     note: 'its own command sandbox cannot start inside this one (seen with 0.180.0); --sandbox danger-full-access turns it off, and this one still applies',
   },

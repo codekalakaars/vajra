@@ -329,7 +329,8 @@ export const helpersScript = `
       box.appendChild(askLine);
     }
     if (agent === 'claude' && option.installed) box.appendChild(el('div', 'muted', 'Needs a token or key of its own: set CLAUDE_CODE_OAUTH_TOKEN (claude setup-token makes one) or ANTHROPIC_API_KEY where you start Vajra. Vajra does not read your saved Claude login.'));
-    if (agent === helpersMain && agent !== 'claude' && option.installed) box.appendChild(el('div', 'muted', agent === 'codex' ? 'A Codex helper of Codex gets your login, but none of your Codex settings, rules or skills, because the main Codex could change them.' : 'An OpenCode helper of OpenCode gets the API key of the model it uses and your settings, but no other sign-in, plugin or conversation.'));
+    if (agent === 'codex' && option.installed && option.signIn !== undefined) box.appendChild(el('div', option.signIn ? 'muted' : 'helper-state warn', option.signIn ? 'All Codex helpers share one Codex with a sign-in of its own. Your own Codex sign-in is not used.' : 'With a ChatGPT account, Codex helpers need a sign-in of their own. Run vajra helper-login once in a terminal.'));
+    if (agent === helpersMain && agent !== 'claude' && option.installed) box.appendChild(el('div', 'muted', agent === 'codex' ? 'A Codex helper of Codex gets none of your Codex settings, rules or skills, because the main Codex could change them.' : 'An OpenCode helper of OpenCode gets the API key of the model it uses and your settings, but no other sign-in, plugin or conversation.'));
     if (known && known.state === 'failed') box.appendChild(el('div', 'muted', known.why));
     var line = el('div', 'allow-line');
     var typed = el('input');

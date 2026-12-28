@@ -39,6 +39,11 @@ test('a folder never opened here is listed while something runs in it, and set a
   assert.deepEqual([ended.listed.map(one => one.path), ended.others.map(one => one.path)], [['/work/app'], ['/work/other']])
 })
 
+test('sessions Vajra starts for helpers are no projects', () => {
+  const { listed, others } = groupProjects([], ['helper-0123456789ab', 'codex-for-helpers', 'helper-mine'].map(name => record({ name, project: `/x/${name}`, state: 'running' })), [])
+  assert.deepEqual([listed.map(one => one.path), others], [['/x/helper-mine'], []])
+})
+
 test('two folders with the same name stay two projects, and a record without a folder has its own place', () => {
   const { listed, others } = groupProjects(['/a/app', '/b/app'], [record({ project: '/a/app' }), record({ project: null })], [])
   assert.deepEqual(listed.map(one => [one.path, one.sessions.length]), [['/a/app', 1], ['/b/app', 0]])

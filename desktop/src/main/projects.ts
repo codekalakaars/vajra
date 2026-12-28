@@ -61,6 +61,9 @@ export function sessionTitle(session: Watched): string {
   return command === '' ? 'Shell' : shorten(command)
 }
 
+/** Sessions Vajra itself starts for helpers. They work in folders of its own, which are no projects. */
+const FOR_HELPERS = /^(helper-[0-9a-f]{12}|codex-for-helpers|codex-check|codex-sign-in)$/
+
 /** `listed` are the projects to show; `others` have records only, from sessions started elsewhere. */
 export function groupProjects(opened: readonly string[], watched: readonly Watched[], terminals: readonly OpenTerminal[]): { listed: ProjectRow[]; others: ProjectRow[] } {
   const rows = new Map<string, SessionRow[]>(opened.map(path => [path, []]))
@@ -81,7 +84,7 @@ export function groupProjects(opened: readonly string[], watched: readonly Watch
     })
   }
   for (const one of watched) {
-    if (mine.has(one.id)) continue
+    if (mine.has(one.id) || (one.name !== null && FOR_HELPERS.test(one.name))) continue
     const state = one.state === 'running' || one.state === 'stale' ? one.state : 'ended'
     add(one.project ?? '', { key: null, id: one.id, title: sessionTitle(one), startedAt: one.startedAt, state, exitCode: one.exitCode, waiting: one.waiting })
   }

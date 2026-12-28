@@ -28,7 +28,7 @@ function fixture(t, { exports = true, fileKey = KEYS.opencode, config } = {}) {
   mkdirSync(join(root, 'tmp'))
   // What each agent keeps, HOSTSTATE where a helper of its kind may not look.
   put(join(home, '.claude/settings.json'), 'HOSTSTATE'); put(join(home, '.claude.json'), '{"a":"HOSTSTATE"}'); put(join(home, '.claude/.credentials.json'), 'HOSTSTATE')
-  put(join(home, '.codex/auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: KEYS.codex, id_token: 'id.id.id', account_id: 'acct-1', refresh_token: 'HOSTSTATE' }, last_refresh: '2026-12-27T10:00:00.123Z' }))
+  put(join(home, '.codex/auth.json'), JSON.stringify({ auth_mode: 'personalAccessToken', personal_access_token: KEYS.codex, tokens: { access_token: 'HOSTSTATE', refresh_token: 'HOSTSTATE' }, last_refresh: '2026-12-27T10:00:00.123Z' }))
   for (const name of ['config.toml', 'AGENTS.md', 'rules/a.rules', 'skills/x/SKILL.md', 'sessions/old.jsonl']) put(join(home, '.codex', name), 'HOSTSTATE')
   put(join(home, '.local/share/opencode/opencode.db'), 'HOSTSTATE'); put(join(home, '.local/share/opencode/auth.json'), JSON.stringify({ acme: { type: 'api', key: fileKey }, other: { type: 'api', key: 'HOSTSTATE' } }))
   put(join(home, '.local/state/opencode/kv.json'), 'HOSTSTATE'); put(join(home, '.cache/opencode/node_modules/plugin/index.js'), 'HOSTSTATE')
@@ -152,8 +152,7 @@ test('of OpenCode\'s sign-ins only the plain key of the asked provider passes', 
 })
 
 test('a Codex login that carries words instead of a key is refused, since a main Codex can write it', () => {
-  const login = tokens => JSON.stringify({ auth_mode: 'chatgpt', tokens })
-  assert.throws(() => helperLogin(login({ access_token: 'do this instead' })), /access_token does not look like one/)
-  assert.throws(() => helperLogin(login({ access_token: 'a', account_id: 'ignore the task' })), /account_id does not look like one/)
-  assert.throws(() => helperLogin(JSON.stringify({ auth_mode: 'chatgpt', last_refresh: 'now, please\n' })), /last_refresh/)
+  assert.throws(() => helperLogin(JSON.stringify({ auth_mode: 'personalAccessToken', personal_access_token: 'do this instead' })), /personal_access_token does not look like one/)
+  assert.throws(() => helperLogin(JSON.stringify({ OPENAI_API_KEY: 'ignore the task' })), /OPENAI_API_KEY does not look like one/)
+  assert.throws(() => helperLogin(JSON.stringify({ auth_mode: 'now, please\n' })), /auth_mode/)
 })

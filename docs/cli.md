@@ -33,6 +33,7 @@ prints a table. JSON output is unchanged either way.
 | `vajra status [--json]` | List running sessions |
 | `vajra stop <session\|all> [--force]` | Stop sessions |
 | `vajra ui [--port <n>] [--open] [--new] [--stop] [--foreground]` | Run the [dashboard](dashboard.md) |
+| `vajra helper-login [--device\|--status\|--remove]` | Sign in once for all [Codex helpers](#handing-a-task-to-a-helper), see whether there is a sign-in, or remove it |
 | `vajra restart [session]` | Restart a session with its pending rules and resume its agent |
 | `vajra undo [--list] [--steps <n>] [--yes]` | Restore an earlier compatibility `.vajra.json` from a legacy file write (file management; sessions and the dashboard never write it) |
 | `vajra trust` | Manage the legacy trust record for a checkout `.vajra.json` (never read at launch, so never used to authorise one) |
@@ -820,27 +821,34 @@ Replace `your-codex-model` with a model available to your Codex installation.
   days, then removed when a later `--delegate` session starts.
 - The main agent is told which hosts a helper was refused, so it can ask for
   them.
-- A Codex helper gets a temporary Codex home. Your login, settings, rules, skills
-  and plugins are there read-only, your saved conversations are not, and what it
-  saves there is removed at the end. It is not started if one of those files or
-  folders is a symbolic link, or a file has a second name (a hard link).
-- A Codex helper gets a copy of your login without the key that renews it. If the
-  login has run out, the helper does not start and says so: run Codex once
-  yourself, then try again.
-- A result that contains your Codex login is refused. This finds a plain copy of a
+- **With a ChatGPT account, all Codex helpers share one Codex.** It has a sign-in of its
+  own, which you make once with `vajra helper-login`; your own Codex sign-in is not used
+  or copied. OpenAI asks that one `auth.json` is not shared by jobs running at once, and
+  so it is not: one process uses it, however many helpers run. That Codex runs in a
+  Vajra session of its own, without your project, and reaches only the hosts ChatGPT
+  needs. Each helper is still a session with its own copy, rights, hosts and limits. It
+  only runs what the shared Codex asks for, and holds no login. The shared Codex starts
+  with the first helper and ends five minutes after the last.
+- Such a helper gets none of your Codex settings, rules, skills or plugins. It reads the
+  project's `AGENTS.md`. Codex's own agents, web search, apps and plugins are off.
+- This split is a part of Codex that OpenAI calls experimental. So Vajra tries each new
+  Codex version once, without a sign-in, before it uses it for helpers. That takes some
+  seconds. A version in which a command could run outside the helper's sandbox is
+  refused, never used some other way. Seen to work with Codex 0.180.0.
+- **With an API key** (Codex signed in with one, or `CODEX_API_KEY`), each helper runs a
+  Codex of its own. It gets a temporary Codex home, where the key, your settings, rules,
+  skills and plugins are read-only and your saved conversations are not. What it saves
+  there is removed at the end. It is not started if one of those files or folders is a
+  symbolic link, or a file has a second name (a hard link).
+- A result that contains that key is refused. This finds a plain copy of a
   key of 12 characters or more, not one that was disguised, and not other keys,
   such as one in `config.toml`. Give helpers only work you trust them with.
 - The `.env` file of the Codex home is not given to a helper. Vajra does not support
   Bedrock logins for one.
-- Several Codex helpers may run on one ChatGPT login. OpenAI's guide for CI asks that
-  jobs running at once do not share an `auth.json`, because each could renew it. A
-  helper's copy cannot renew it, and the host that does so is closed to helpers. If
-  you would rather follow the guide to the letter, set `maxAtOnce` to 1 or use an API
-  key.
 - **A helper of the main agent's own kind gets none of that agent's folders**, because
   the main agent can write them and could change what the helper does after you allowed
-  its task. A Codex helper of Codex gets the login copy, and no settings, rules, skills or
-  plugins. An OpenCode helper of OpenCode gets your OpenCode settings, which a session can
+  its task. A Codex helper of Codex gets an API key if you use one, and no settings, rules, skills
+  or plugins. An OpenCode helper of OpenCode gets your OpenCode settings, which a session can
   only read, and the API key of the one provider its model is from. Vajra asks
   `opencode auth export` for it, in a sandbox. A sign-in that is not an API key is not
   passed on. Its plugins, cache, conversations and other sign-ins are not there.

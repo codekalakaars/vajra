@@ -103,7 +103,7 @@
     const busy = update.status === 'queued' || update.status === 'running'
     const act = (label, action, main) => {
       const element = button(label, `${label} ${tool.name}`, () => {
-        if (action !== 'login') openDetails.delete(tool.id)
+        if (action !== 'login' && action !== 'helper-login') openDetails.delete(tool.id)
         bridge.tool(tool.id, action)
       })
       if (main) element.classList.add('main')
@@ -133,6 +133,7 @@
     const fact = (name, value) => facts.append(make('dt', '', name), make('dd', '', value))
     if (tool.providers?.length > 0) fact('Providers', tool.providers.map(one => one.how === null ? one.name : `${one.name} (${one.how})`).join(' · '))
     fact('Installed at', tool.path)
+    if (tool.helperSignIn !== null) fact('Helpers', tool.helperSignIn ? 'Share a sign-in of their own' : 'With a ChatGPT account they need a sign-in of their own')
     if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) fact('This app runs', state.vajraInUse)
     box.append(facts)
     const actions = make('div', 'actions')
@@ -148,6 +149,7 @@
     }
     if (!busy) {
       if (tool.canLogin && tool.signedIn !== false) actions.append(act(tool.signedIn !== true ? 'Sign in' : tool.providers === null ? 'Sign in again' : 'Add provider', 'login'))
+      if (tool.helperSignIn !== null) actions.append(act(tool.helperSignIn ? 'Sign in again for helpers' : 'Sign in for helpers', 'helper-login'))
       if (tool.outdated === null && update.status !== 'failed') actions.append(act('Update', 'update'))
     }
     if (actions.childElementCount > 0) box.append(actions)

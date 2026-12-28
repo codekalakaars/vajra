@@ -46,6 +46,7 @@ import { resolveSettings, SETTINGS, SOURCE_TEXT, settingText, type ResolvedSetti
 import { cliSettingValues, globalSettingValues } from '../settings/layers.js'
 import { currentActivityLog } from '../activity/session.js'
 import { DELEGATE_DIR } from '../delegate/broker.js'
+import { helperCodexHome, serviceFolder } from '../delegate/codex/places.js'
 import { ownRecords } from '../delegate/protected.js'
 import { writeDelegateShim } from '../delegate/client.js'
 import { CLIP_DIR, TYPING_WINDOW_MS, startBroker, terminalInputAge, type Broker } from '../session/clipboard.js'
@@ -623,7 +624,10 @@ export function refuseOwnPlaces(bwrapArgs: readonly string[], projectRoot: strin
   // The file, not its folder: records and what stands in for an agent's folder may be kept beside it.
   const settings = join(realPathAnywhere(dirname(userConfigPath(env))), basename(userConfigPath(env)))
   // Records inside the project are refused before a launch is prepared (stateInsideProject).
-  const records = ownRecords(env).map(realPathAnywhere).filter(place => !holds(projectRoot, place))
+  const service = realPathAnywhere(serviceFolder(env))
+  // The shared Codex of the helpers is started with its home in there, and gets that alone, not what is beside it.
+  const forService = env.CODEX_HOME === helperCodexHome(env)
+  const records = ownRecords(env).map(realPathAnywhere).flatMap(place => (forService && place === service ? readdirSync(service).filter(name => name !== 'home').map(name => join(service, name)) : [place])).filter(place => !holds(projectRoot, place))
   const refuse = (what: string, through: string, fix: string): never => { throw new Error(`this session ${what} through ${displaySafe(through)}, so it does not start. Set ${fix} to a folder that no agent gets, or take away the PATH entry or grant that opens this one`) }
   const along = { settings: placesAlong(userConfigPath(env)), records: placesAlong(dirname(activityRoot(env))) }
   const end = bwrapArgs.indexOf('--')

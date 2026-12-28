@@ -1,12 +1,11 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 import type { LoginFormat } from '../guard/agents.js'
 
-// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json. Claude's own login file is never read: Anthropic asks that other programs do not store or pass on a claude.ai login (code.claude.com/docs/en/legal-and-compliance, 2026-12-27), so a Claude helper runs only with a token or key the user put in the environment.
+// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json: only a key made for programs is passed on. A ChatGPT sign-in is not, since one file is not to be used by several programs at once; those helpers share one Codex (codex/places.ts). Claude's own login file is never read: Anthropic asks that other programs do not store or pass on a claude.ai login (code.claude.com/docs/en/legal-and-compliance, 2026-12-27), so a Claude helper runs only with a token or key the user put in the environment.
 
 const MAX_LOGIN_BYTES = 1024 * 1024
 // Named one by one, and only as text, so anything else in the file stays out: other signed-in accounts, and whatever is added later.
-const KEPT = ['auth_mode', 'last_refresh']
-const KEPT_TOKENS = ['id_token', 'access_token', 'account_id']
+const KEPT = ['auth_mode']
 const PIECE = 32
 // Shorter than this, a value would be found in ordinary text.
 const SHORTEST = 12
@@ -14,17 +13,15 @@ const SHORTEST = 12
 const KEY = /^[\x21-\x7e]{1,16384}$/
 const PROVIDER = /^[A-Za-z0-9][\w.-]{0,63}$/
 const NAME = /^[\w.:+-]{0,128}$/
-// Codex renews a login this long before its end.
-const RENEWED_BEFORE_MS = 5 * 60_000
 
 export class LoginError extends Error {}
 
 export interface HelperLogin {
   auth_mode?: string
   OPENAI_API_KEY?: string
-  last_refresh?: string
   personal_access_token?: string
-  tokens?: { id_token?: string; access_token?: string; account_id?: string; refresh_token: '' }
+  // Signed in with ChatGPT. None of it is here.
+  chatgpt?: true
   // OpenCode's: the key of one provider, by its name.
   providers?: Record<string, { type: 'api'; key: string }>
 }
@@ -85,7 +82,6 @@ export function fromOpenCodeExport(text: string): HelperLogin {
   return openCodeLogin(file)
 }
 
-// The login without what renews it. Codex takes an empty renewal key as "cannot be renewed", and requires the field (0.180.0).
 export function helperLogin(text: string, format: LoginFormat = 'codex'): HelperLogin {
   let all: unknown
   try { all = JSON.parse(text) } catch { throw new LoginError('it is not JSON') }
@@ -93,10 +89,8 @@ export function helperLogin(text: string, format: LoginFormat = 'codex'): Helper
   if (format === 'opencode') return openCodeLogin(all)
   const login: HelperLogin = pickText(all, KEPT)
   const used = credentialUsed(all, login.auth_mode)
-  if (used !== 'tokens') return { ...login, ...pickText(all, [used]) }
-  if (all.tokens === undefined || all.tokens === null) return login
-  if (!isFields(all.tokens)) throw new LoginError('its tokens are not an object')
-  return { ...login, tokens: { ...pickText(all.tokens, KEPT_TOKENS), refresh_token: '' } }
+  if (used === 'tokens') return all.tokens === undefined || all.tokens === null ? login : { chatgpt: true }
+  return { ...login, ...pickText(all, [used]) }
 }
 
 // As the agent's own file has it.
@@ -126,7 +120,7 @@ export function readLogin(path: string, format: LoginFormat = 'codex'): HelperLo
 }
 
 export function loginSecrets(login: HelperLogin | null): string[] {
-  return [...Object.values(login?.providers ?? {}).map(entry => entry.key), login?.OPENAI_API_KEY, login?.personal_access_token, login?.tokens?.id_token, login?.tokens?.access_token].filter(value => value !== undefined)
+  return [...Object.values(login?.providers ?? {}).map(entry => entry.key), login?.OPENAI_API_KEY, login?.personal_access_token].filter(value => value !== undefined)
 }
 
 // A login can also come in the environment. `patterns` are the agent's own variables, such as OPENAI_*.
@@ -158,13 +152,4 @@ export function holdsSecret(data: string | Buffer, pieces: readonly string[]): b
   // Reading bytes as UTF-8 keeps every plain character, whatever is around it, so no odd byte can hide a key.
   const text = (typeof data === 'string' ? data : data.toString('utf-8')).toLowerCase()
   return pieces.some(piece => text.includes(piece))
-}
-
-export function loginHasRunOut(login: HelperLogin | null, now: number = Date.now(), before: number = RENEWED_BEFORE_MS): boolean {
-  const token = login?.tokens?.access_token
-  if (token === undefined) return false
-  try {
-    const claims: unknown = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf-8'))
-    return isFields(claims) && typeof claims.exp === 'number' && claims.exp * 1000 <= now + before
-  } catch { return false }
 }

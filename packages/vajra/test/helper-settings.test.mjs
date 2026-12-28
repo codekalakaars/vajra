@@ -15,8 +15,8 @@ const part = (letter, length = 400) => Array.from({ length }, (_, i) => String.f
 const jwt = (letter, claims = { exp: Math.floor(Date.now() / 1000) + 86400 }) => [{ alg: 'none' }, claims].map(value => Buffer.from(JSON.stringify(value)).toString('base64url')).join('.') + '.' + part(letter)
 const renewal = 'RENEWAL-' + part('r', 80)
 const login = {
-  auth_mode: 'chatgpt', OPENAI_API_KEY: null, last_refresh: '2026-01-01T00:00:00Z',
-  tokens: { id_token: jwt('i'), access_token: jwt('a'), refresh_token: renewal, account_id: 'account', another: renewal, oauth_provenance: { refresh_token: renewal } },
+  auth_mode: 'personalAccessToken', personal_access_token: jwt('a'), OPENAI_API_KEY: null, last_refresh: '2026-01-01T00:00:00Z',
+  tokens: { id_token: jwt('i'), access_token: jwt('c'), refresh_token: renewal, account_id: 'account', another: renewal, oauth_provenance: { refresh_token: renewal } },
   other_sessions: [{ tokens: { access_token: jwt('o'), refresh_token: renewal } }], unknown: renewal,
 }
 const loginText = JSON.stringify(login)
@@ -330,9 +330,8 @@ test('the login a helper sees leaves out what renews it and every other account'
   const { result, codex } = delegation(t, { claude: wait, codex: `
     ls -A "$codex" > out/names
     grep -c access_token "$codex/auth.json" > out/count
-    for word in RENEWAL other_sessions unknown another provenance; do if grep -q "$word" "$codex/auth.json"; then exit 1; fi; done
-    grep -q '"refresh_token":""' "$codex/auth.json"
-    grep -q ${quote(login.tokens.access_token)} "$codex/auth.json"
+    for word in RENEWAL other_sessions unknown another provenance refresh_token id_token tokens last_refresh; do if grep -q "$word" "$codex/auth.json"; then exit 1; fi; done
+    grep -q ${quote(login.personal_access_token)} "$codex/auth.json"
     if echo x > "$codex/auth.json"; then exit 1; fi
     if ls -l /proc/self/fd | grep -q auth; then exit 1; fi
     ${finished('login checked')}
@@ -350,19 +349,19 @@ test('the login that was checked is the one the helper gets, also when the host 
   git('init', '-q'); git('add', '.'); git('commit', '-qm', 'fixture')
   const file = join(f.codex, 'auth.json')
   writeFileSync(file, loginText)
-  f.program(join(f.root, 'bin/codex'), `grep -q ${quote(login.tokens.access_token)} "$codex/auth.json" || exit 3; ${finished('the first one')}`)
+  f.program(join(f.root, 'bin/codex'), `grep -q ${quote(login.personal_access_token)} "$codex/auth.json" || exit 3; ${finished('the first one')}`)
   const published = []
   const told = []
   const job = createRunner({ project: f.project, root: join(f.root, 'helpers'), home: f.home, env: f.env, hide: [], tell: (_id, text) => told.push(text), publish: (_id, files) => published.push(files.summary) })({
     id: 'abcdefabcdef', commit: git('rev-parse', 'HEAD').trim(), request: { task: 'x', agent: 'codex', model: 'm', read: ['tracked'], write: [], hosts: [], minutes: 1 },
   })
-  writeFileSync(`${file}.new`, JSON.stringify({ tokens: { access_token: jwt('z') } }))
+  writeFileSync(`${file}.new`, JSON.stringify({ personal_access_token: jwt('z') }))
   renameSync(`${file}.new`, file)
   assert.equal((await job.done).kind, 'ok', told.join('\n'))
   assert.deepEqual(published, ['the first one'])
 })
 
-const access = login.tokens.access_token
+const access = login.personal_access_token
 const opaque = 'demo'.repeat(20)
 const variable = 'sk-' + part('v', 60)
 for (const [what, codex, auth, env] of [
@@ -371,7 +370,7 @@ for (const [what, codex, auth, env] of [
   ['the login in its error', `printf '%s\\n' ${quote(event({ type: 'turn.failed', error: { message: access.slice(-300) } }))}`],
   ['the login in its patch', `echo ${quote(access)} > out/found; ${finished('done')}`],
   ['the login in its messages', `echo ${quote(access)} >&2; ${finished('done')}`],
-  ['the login in a host name', `echo 'vajra: network denied ${opaque}:443 (x)' >&2; ${finished('done')}`, JSON.stringify({ tokens: { access_token: opaque } })],
+  ['the login in a host name', `echo 'vajra: network denied ${opaque}:443 (x)' >&2; ${finished('done')}`, JSON.stringify({ personal_access_token: opaque })],
   ['a short key in its reply', finished('it is shortkey-1234567890abc'), '{"OPENAI_API_KEY":"shortkey-1234567890abc"}'],
   ['the login in the name of a file that is refused', `ln -s /etc out/shortkey-1234567890abc; ${finished('done')}`, '{"OPENAI_API_KEY":"shortkey-1234567890abc"}'],
   ['a key from the environment in its patch', `printf %s "$OPENAI_API_KEY" > out/found; ${finished('done')}`, loginText, { OPENAI_API_KEY: variable }],
@@ -388,11 +387,11 @@ for (const [what, codex, auth, env] of [
   })
 }
 
-test('a login that has run out keeps the helper from starting, and says what to do', t => {
-  const old = { ...login, tokens: { ...login.tokens, access_token: jwt('a', { exp: Math.floor(Date.now() / 1000) - 60 }) } }
-  const { result } = delegation(t, { claude: wait, codex: finished('ran') }, JSON.stringify(old))
-  assert.match(result.stdout + result.stderr, /not-started: The Codex login needs refreshing\. Run Codex once outside the helper/)
+test('a ChatGPT sign-in is never passed on: without one for helpers nothing starts', t => {
+  const { result, codex } = delegation(t, { claude: wait, codex: finished('ran') }, JSON.stringify({ ...login, auth_mode: 'chatgpt' }))
+  assert.match(result.stdout + result.stderr, /not-started: Codex helpers need a sign-in of their own; the user has to run `vajra helper-login`/)
   assert.doesNotMatch(result.stdout, /^ran$/m)
+  assert.equal(readFileSync(join(codex, 'auth.json'), 'utf8'), JSON.stringify({ ...login, auth_mode: 'chatgpt' }))
 })
 
 test('a login file Vajra cannot use keeps the helper from starting, and is not quoted', t => {

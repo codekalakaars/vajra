@@ -97,6 +97,8 @@ const opencode: HelperAdapter = {
   },
 }
 
+export const taskPrompt = (taskFile: string): string => `Read and complete the task in ${basename(taskFile)}.`
+
 // Codex builds its own sandbox from namespaces, which Vajra refuses, so with it on every command fails. Vajra's session is what confines the helper.
 const codex: HelperAdapter = {
   models: {
@@ -112,7 +114,7 @@ const codex: HelperAdapter = {
     'codex', 'exec', '--json', '--sandbox', 'danger-full-access', '--model', model,
     // Or it could hand the task on to a model nobody allowed. The second is needed because it overrides the first (0.180.0).
     '--no-subagents', '--disable', 'multi_agent_v2',
-    `Read and complete the task in ${basename(taskFile)}.`,
+    taskPrompt(taskFile),
   ],
   reply: stdout => {
     let text: string | null = null

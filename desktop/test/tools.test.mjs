@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { agentRules, commandFor, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readProviders, readRules, readVersion, riskOf, riskOfChange, shownProgram, withAgents, withLatest } from '../dist/main/tools.js'
+import { agentRules, commandFor, helperSignIn, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readProviders, readRules, readVersion, riskOf, riskOfChange, shownProgram, withAgents, withLatest } from '../dist/main/tools.js'
 
 function setUp(t) {
   const root = mkdtempSync(join(tmpdir(), 'vd-tools-'))
@@ -298,6 +298,15 @@ test('an agent whose own section or preset differs from the defaults is named', 
   const vajra = program(join(root, 'vajra'), 'echo "preset: $4 (source: x)"')
   assert.deepEqual([(await agentRules(vajra, {}, root, 'shell')).preset, (await agentRules(vajra, {}, root, 'codex')).preset], ['default', 'codex'])
   assert.equal(await agentRules(program(join(root, 'bad'), 'echo "preset: review"; exit 125'), {}, root, 'codex'), null)
+})
+
+test('whether Codex helpers have a sign-in comes from Vajra, and an older one has none to tell of', async t => {
+  const { root, program } = setUp(t)
+  const vajra = text => program(join(root, 'vajra'), text)
+  assert.equal(await helperSignIn(vajra('test "$*" = "helper-login --status" && echo "Codex helpers have a sign-in of their own."'), {}, root), true)
+  assert.equal(await helperSignIn(vajra('echo "Codex helpers have no sign-in yet."'), {}, root), false)
+  assert.equal(await helperSignIn(vajra('echo "unknown command"; exit 125'), {}, root), null)
+  assert.ok('manual' in await commandFor('claude', 'helper-login', { PATH: root }))
 })
 
 test('every default that loosens a session is asked about', () => {

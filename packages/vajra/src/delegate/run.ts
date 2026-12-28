@@ -8,11 +8,14 @@ import { AGENTS, sharesSettings, type AgentName } from '../guard/agents.js'
 import { effectiveAllowList } from '../guard/network-policy.js'
 import { projectCacheDir } from '../session/caches.js'
 import { removeTree } from '../session/remove-tree.js'
-import { HELPER_ADAPTERS } from './adapters.js'
+import { randomBytes } from 'node:crypto'
+import { HELPER_ADAPTERS, taskPrompt } from './adapters.js'
+import { HANDS_COMMAND, helperCodexHome, signedIn } from './codex/places.js'
+import { SIGN_IN, SharedRefused, startShared, type SharedRun } from './codex/service.js'
 import { existingRealPath } from './broker.js'
 import { DelegateError, type DelegateRequest } from './ceiling.js'
 import { makeCopy } from './copy.js'
-import { LoginError, environmentSecrets, fromOpenCodeExport, holdsSecret, loginHasRunOut, loginFileText, loginSecrets, onlyProvider, readLogin, secretPieces, type HelperLogin } from './login.js'
+import { LoginError, environmentSecrets, fromOpenCodeExport, holdsSecret, loginFileText, loginSecrets, onlyProvider, readLogin, secretPieces, type HelperLogin } from './login.js'
 import type { Helper, Outcome } from './desk.js'
 import { protectedPlaces } from './protected.js'
 import { lineReader } from './progress.js'
@@ -59,9 +62,10 @@ export interface RunnerOptions {
 }
 
 // Every key is stated: one left out would be filled in from the developer's own configuration.
-export function helperPolicy(request: DelegateRequest): Record<string, unknown> {
+// `apart` is for a helper whose model is asked from outside its session: it needs no host of the provider.
+export function helperPolicy(request: DelegateRequest, apart = false): Record<string, unknown> {
   const profile = AGENTS.find(agent => agent.name === request.agent)
-  const presets = [...(profile?.networkPresets ?? [])]
+  const presets = apart ? [] : [...(profile?.networkPresets ?? [])]
   const loginHosts = profile?.helperLoginHosts ?? []
   const network = loginHosts.length === 0
     ? { presets, allow: [...request.hosts] }
@@ -93,6 +97,9 @@ export function helperEnvironment(env: NodeJS.ProcessEnv, ...keepOut: string[]):
   const outside = (entry: string): boolean => entry.startsWith('/') && !keepOut.some(folder => isInside(entry, folder))
   return { ...env, PATH: (env.PATH ?? '').split(delimiter).filter(outside).join(delimiter), VAJRA_DASHBOARD: '0' }
 }
+
+// A helper whose model is asked elsewhere holds no key either.
+const NO_CODEX_KEYS = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.keys(env).filter(name => /^(OPENAI|CODEX)_/.test(name) && name !== 'CODEX_HOME').map(name => [name, undefined]))
 
 interface Ran {
   code: number | null
@@ -138,9 +145,9 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
     const agentHome = settings === undefined ? undefined : homes.get(request.agent)
     const ownHome = settings?.homeVariable === undefined || agentHome === undefined ? {} : { [settings.homeVariable]: agentHome.path }
 
-    const session = (args: string[], limitMs: number, login: HelperLogin | null, read: { line: (text: string) => boolean }, extraEnv: NodeJS.ProcessEnv = {}): Promise<Ran & { late: boolean }> => new Promise(resolve => {
+    const session = (args: string[], limitMs: number, login: HelperLogin | null, read: { line: (text: string) => boolean }, extraEnv: NodeJS.ProcessEnv = {}, shared: { run: SharedRun; feed: (take: (line: string) => void) => void } | null = null): Promise<Ran & { late: boolean }> => new Promise(resolve => {
       const cli = join(fileURLToPath(import.meta.url), '..', '..', 'cli', 'index.js')
-      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...HELPER_ADAPTERS[request.agent]?.env?.(places.env), ...ownHome, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<null, Readable, Readable>
+      const child = spawn(process.execPath, [cli, ...args], { cwd: '/', env: { ...helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), ...HELPER_ADAPTERS[request.agent]?.env?.(places.env), ...ownHome, ...extraEnv }, stdio: [shared === null ? 'ignore' : 'pipe', 'pipe', 'pipe', ...(login === null ? [] : ['pipe' as const])] }) as ChildProcessByStdio<Writable | null, Readable, Readable>
       if (login !== null) {
         const pipe = child.stdio[3] as Writable
         // A session that ended before reading it says why itself.
@@ -172,10 +179,19 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         setTimeout(() => { if (!settled) child.kill('SIGKILL') }, KILL_AFTER_MS).unref()
       }
       const limit = setTimeout(() => { late = true; terminate?.() }, limitMs)
-      child.stdout.on('data', (chunk: Buffer) => {
+      if (shared === null) child.stdout.on('data', (chunk: Buffer) => {
         // Read on and forget, so a helper that prints without end neither blocks nor fills this process.
         lines.push(chunk)
       })
+      else {
+        // The session only runs what Codex asks for; what Codex says comes from the shared one.
+        shared.feed(line => lines.push(Buffer.from(`${line}\n`)))
+        const { hands } = shared.run
+        child.stdin?.on('error', () => {})
+        hands.pipe(child.stdin as Writable)
+        child.stdout.pipe(hands)
+        hands.on('close', () => { child.stdin?.end() })
+      }
       child.stderr.on('data', (chunk: Buffer) => { errors = (errors + chunk.toString('utf-8')).slice(-KEPT_ERRORS) })
       child.on('error', error => settle({ code: null, stdout: '', stderr: error.message, cut: false, clean: false }))
       child.on('exit', code => { setTimeout(() => settle({ code, stdout: text(), stderr: errors, cut: size > MAX_OUTPUT_BYTES, clean: false }), DRAIN_MS).unref() })
@@ -250,13 +266,16 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
           return NOT_STARTED
         }
       }
+      // Signed in with ChatGPT, or only for helpers. A key in the environment is Codex's own way to use another account.
+      const shares = request.agent === 'codex' && (places.env.CODEX_API_KEY ?? '') === '' && (login === null ? signedIn(helperCodexHome(places.env)) : login.chatgpt === true)
+      if (shares) login = null
+      if (shares && !signedIn(helperCodexHome(places.env))) return { kind: 'not-started', message: SIGN_IN }
       const secrets = settings === undefined ? [] : secretPieces([...loginSecrets(login), ...environmentSecrets(places.env, profile?.env ?? [])])
       const givesAway = (where: string, data: string | Buffer | null): boolean => {
         if (data === null || !holdsSecret(data, secrets)) return false
         options.tell(id, `the helper's ${where} holds part of your ${request.agent} login, so nothing was handed on. If you did not expect that, sign out of ${request.agent} and in again`)
         return true
       }
-      if (loginHasRunOut(login)) return { kind: 'not-started', message: renewLogin(request.agent) }
       const dir = join(options.root, id)
       const work = join(dir, 'work')
       let cache: string | null = null
@@ -269,7 +288,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const taskFile = join(work, taskName)
         writeFileSync(taskFile, request.task, { mode: 0o400, flag: 'wx' })
         const policy = join(dir, 'policy.json')
-        writeFileSync(policy, JSON.stringify(helperPolicy(request)), { mode: 0o600, flag: 'wx' })
+        writeFileSync(policy, JSON.stringify(helperPolicy(request, shares)), { mode: 0o600, flag: 'wx' })
         // The helper's own folder is one of those beside the patches, so a name next to it stands for them all: only a mount that holds every helper's folder holds this.
         const kept = protectedPlaces(join(options.root, 'patches'), places.env)
         // Settings the main agent can only read are safe to read for a helper of its kind too.
@@ -284,10 +303,26 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
           }
           return adapter.keeps === undefined || adapter.keeps(event)
         }
+        let take: ((line: string) => void) | null = null
+        const early: string[] = []
+        let shared: SharedRun | null = null
+        if (shares) {
+          terminate = () => { shared?.stop() }
+          try {
+            shared = await startShared(helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), randomBytes(16).toString('hex'), { model: request.model, prompt: taskPrompt(taskFile), cwd: work }, text => { if (take === null) early.push(text); else take(text) })
+          } catch (error) {
+            if (error instanceof SharedRefused) return { kind: 'not-started', message: error.message }
+            throw error
+          }
+          if (stopped) { shared.stop(); return { kind: 'stopped', message: 'the helper was stopped before it started' } }
+        }
         const ran = await session([
-          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(sameKind ? ['--agent-apart'] : []), ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []).filter(path => !readable.has(path)), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
-          '--', ...adapter.command(request.model, taskFile),
-        ], request.minutes * (options.minuteMs ?? 60_000), login, { line })
+          'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(sameKind || shares ? ['--agent-apart'] : []), ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []).filter(path => !readable.has(path)), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
+          '--', ...(shares ? HANDS_COMMAND : adapter.command(request.model, taskFile)),
+        ], request.minutes * (options.minuteMs ?? 60_000), login, { line }, shares ? NO_CODEX_KEYS(places.env) : {}, shared === null ? null : { run: shared, feed: to => { take = to; for (const text of early.splice(0)) to(text) } })
+        shared?.stop()
+        // Said at once when the session is gone: its end is the end of the run.
+        const unfinished = shared === null ? null : await shared.done
         // Checked before it is recorded: the hosts told to the main agent come from here too.
         if (givesAway('messages', ran.stderr)) return UNSAFE_RESULT
         if (ran.stderr.trim() !== '') options.tell(id, ran.stderr.trim())
@@ -297,11 +332,12 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         if (ran.code === 124) return { kind: 'limit', message: 'the helper went over a memory, process or disk limit and was stopped' }
         if (ran.code === 125 || ran.code === 127 || ran.code === null) return NOT_STARTED
         if (ran.cut) return { kind: 'limit', message: `the helper printed more than ${MAX_OUTPUT_BYTES / 1024 / 1024} MiB, so whether it finished is not known` }
-        const reply = adapter.reply(ran.stdout)
+        const said = adapter.reply(ran.stdout)
+        const reply = said.error === null && unfinished !== null ? { ...said, error: unfinished } : said
         if (givesAway('reply', reply.text) || givesAway('error', reply.error)) return UNSAFE_RESULT
         const refused = refusedHosts(ran.stderr, Infinity)
         // It may also have run out during the run.
-        if ((ran.code !== 0 || reply.error !== null) && (loginHosts.some(host => refused.includes(host)) || loginHasRunOut(login, Date.now(), 0))) {
+        if ((ran.code !== 0 || reply.error !== null) && loginHosts.some(host => refused.includes(host))) {
           return { kind: 'blocked', message: renewLogin(request.agent) }
         }
         const network = refused.length === 0 ? '' : `; the network refused it ${refused.slice(0, MAX_HOSTS_TOLD).join(', ')}`

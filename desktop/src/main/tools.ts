@@ -10,7 +10,7 @@ import { findExecutable } from './vajra.js'
 
 export const TOOLS = ['vajra', 'claude', 'codex', 'opencode'] as const
 export type ToolId = (typeof TOOLS)[number]
-export const ACTIONS = ['install', 'update', 'login'] as const
+export const ACTIONS = ['install', 'update', 'login', 'helper-login'] as const
 export type ToolAction = (typeof ACTIONS)[number]
 
 export type UpdateState =
@@ -98,6 +98,8 @@ export interface ToolState {
   /** The services it is signed in to, for a tool that has many. */
   providers: Provider[] | null
   canLogin: boolean
+  /** For Codex: whether its helpers have the sign-in of their own that Vajra keeps for them. Null when this vajra has no such thing. */
+  helperSignIn: boolean | null
   update: UpdateState
 }
 
@@ -264,6 +266,7 @@ export async function commandFor(id: ToolId, action: ToolAction, env: Record<str
     return npmCommand(id, prefix, npm, npmPackage(id))
   }
   if (path === null) return { manual: `${name} is not installed.` }
+  if (action === 'helper-login') return { manual: 'Only Codex helpers have a sign-in of their own.' }
   if (action === 'login') {
     if (login === null) return { manual: `${name} has no sign-in.` }
     return { file: path, args: [...login], text: [id, ...login].join(' '), lock: id }
@@ -355,7 +358,7 @@ function run(file: string, args: readonly string[], env: Record<string, string>,
 export async function installed(id: ToolId, env: Record<string, string>, home: string, keepOut: readonly string[] = []): Promise<ToolState> {
   const { name, login, status, providers } = DETAILS[id]
   const path = findExecutable(id, env.PATH ?? '', keepOut)
-  const state: ToolState = { id, name, path, version: null, latest: null, outdated: null, signedIn: null, providers: null, canLogin: login !== null, update: { status: 'idle' } }
+  const state: ToolState = { id, name, path, version: null, latest: null, outdated: null, signedIn: null, providers: null, canLogin: login !== null, helperSignIn: null, update: { status: 'idle' } }
   if (path === null) return state
   const [version, signed, listed] = await Promise.all([
     run(path, ['--version'], env, home),
@@ -369,6 +372,12 @@ export async function installed(id: ToolId, env: Record<string, string>, home: s
     if (state.providers !== null && state.providers.length > 0) state.signedIn = true
   }
   return state
+}
+
+/** The one sign-in all Codex helpers share, made and kept by Vajra. */
+export async function helperSignIn(vajra: string, env: Record<string, string>, home: string): Promise<boolean | null> {
+  const { code, stdout } = await run(vajra, ['helper-login', '--status'], env, home)
+  return code !== 0 ? null : /have a sign-in of their own/.test(stdout) ? true : /have no sign-in/.test(stdout) ? false : null
 }
 
 /** The newest release npm lists. It is asked for by package name and told nothing else. */

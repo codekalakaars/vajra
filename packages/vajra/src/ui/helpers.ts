@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { activityRoot } from '../activity/log.js'
 import { safe } from '../activity/sanitize.js'
 import { DelegateError, type Ceiling } from '../delegate/ceiling.js'
+import { helperCodexHome, signedIn } from '../delegate/codex/places.js'
 import { HELPER_ADAPTERS } from '../delegate/adapters.js'
 import { HELPER_AGENTS, HELPER_MAINS, parseHelperPolicy, wideningSentence, type HelperMain, type HelperPolicy } from '../delegate/stored.js'
 import { usageByModel, usedToday, type UsageRow } from '../delegate/usage.js'
@@ -21,7 +22,8 @@ import { readProjectHelpers, writeProjectHelpers } from '../session/settings-db.
 
 export interface HelperChoices {
   main: HelperMain
-  options: { agent: AgentName; installed: boolean }[]
+  // `signIn`: whether Codex helpers have theirs. Absent for an agent that needs none.
+  options: { agent: AgentName; installed: boolean; signIn?: boolean }[]
   everywhere: Record<string, unknown> | null
   project: Record<string, unknown> | null
 }
@@ -47,7 +49,7 @@ export function helpersView(project: string | null): HelpersView {
   return {
     mains: HELPER_MAINS.map(main => ({
       main,
-      options: HELPER_AGENTS.map(agent => ({ agent, installed: installed(agent) })),
+      options: HELPER_AGENTS.map(agent => ({ agent, installed: installed(agent), ...(agent === 'codex' ? { signIn: signedIn(helperCodexHome()) } : {}) })),
       everywhere: globalHelpers(main)?.kept ?? null,
       project: project === null ? null : ownHelpers(project, main)?.kept ?? null,
     })),

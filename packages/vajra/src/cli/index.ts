@@ -44,6 +44,8 @@ const LAZY_COMMANDS: Readonly<Record<string, () => Promise<ReturnType<typeof imp
   restart: async () => (await import('./restart.js')).restartCommand(),
   undo: async () => (await import('./undo.js')).undoCommand(),
   trust: async () => (await import('./trust.js')).trustCommand(),
+  'helper-login': async () => (await import('./helper-login.js')).helperLoginCommand(),
+  'codex-service': async () => (await import('./helper-login.js')).codexServiceCommand(),
   ui: async () => (await import('./ui.js')).uiCommand(),
 }
 

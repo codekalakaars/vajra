@@ -122,7 +122,9 @@ session from a terminal. It appears in the app's dashboard like any other.
   and grey is not installed or cannot be told.
   The Settings button shows how many tools are outdated.
 - **Helpers**: which agents may help Claude Code, OpenCode and Codex, with what, and how
-  much a day. It is the dashboard's own Helpers page, shown here.
+  much a day. It is the dashboard's own Helpers page, shown here. With a ChatGPT
+  account, Codex helpers need one sign-in of their own: open the arrow on the Codex row
+  above and choose **Sign in for helpers**.
 - **Defaults for new sessions**: the same as `vajra settings set … --global`, for
   every project and the command line too. A value that loosens sessions is asked
   about first, and stays marked yellow with what it gives up.

@@ -20,6 +20,11 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Codex helpers on a ChatGPT account share one Codex with a sign-in of its own.** Run
+  `vajra helper-login` once. No helper holds a copy of your login any more, one process
+  uses the sign-in as OpenAI asks, and each helper still has a sandbox of its own. These
+  helpers get none of your Codex settings, rules or skills. With an API key nothing
+  changes.
 - **A Claude helper no longer uses a copy of your saved Claude login**, because
   Anthropic asks other programs not to store or pass one on. Set
   `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` where you

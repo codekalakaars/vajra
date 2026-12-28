@@ -14,7 +14,7 @@ import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type ProjectRow } from './projects.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
-import { agentRules, commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, riskOfChange, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
+import { agentRules, commandFor, decideUpdate, defaults, helperSignIn, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, riskOfChange, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { busyPorts, gitAbove, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
 import { AGENTS, checkProject, checkSavedProject, grantedPlaces, holdProject, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
@@ -821,10 +821,12 @@ export async function startApp(host: AppHost) {
       const known = (state: ToolState): ToolState => withLatest(state, latest.get(state.id)?.version ?? null)
       try {
         const { programs } = usable
-        const [found, rows] = await Promise.all([
+        const [found, rows, helpers] = await Promise.all([
           Promise.all(TOOLS.map(id => installed(id, env, homedir(), agentFolders()))),
           programs === null ? null : defaults(programs.vajra, env, emptyFolder),
+          programs === null ? null : helperSignIn(programs.vajra, env, homedir()),
         ])
+        for (const one of found) if (one.id === 'codex' && one.path !== null) one.helperSignIn = helpers
         tools = found.map(known)
         defaultRows = rows
         publish()
@@ -863,12 +865,14 @@ export async function startApp(host: AppHost) {
   }
 
   async function runTool(id: ToolId, action: ToolAction): Promise<number | null> {
-    if (starting || closed || action !== 'login') return null
+    const forHelpers = action === 'helper-login'
+    if (starting || closed || (action !== 'login' && !forHelpers)) return null
     starting = true
     try {
       const name = toolName(id)
       const env = toolEnv()
-      const command = await commandFor(id, action, env, agentFolders())
+      const { programs } = usable
+      const command: Command = forHelpers && id === 'codex' && programs !== null ? { file: programs.vajra, args: ['helper-login'], text: 'vajra helper-login', lock: id } : await commandFor(id, action, env, agentFolders())
       if (closed) return null
       if ('manual' in command) {
         host.tell(window, command.manual)
@@ -878,8 +882,9 @@ export async function startApp(host: AppHost) {
         host.tell(window, `${name} is already being changed in another tab. Let that finish first.`)
         return null
       }
-      if (!await host.confirm(window, `Run "${command.text}"?\n\nThe program is ${shownProgram(command.file)}.\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run') || closed) return null
-      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, `Sign in to ${name} · not sandboxed`, null, id))
+      const about = forHelpers ? 'It signs in to ChatGPT once for all Codex helpers. They then share one Codex, and your own Codex sign-in is not used for them.' : `It works on ${name} itself, so it runs outside the sandbox.`
+      if (!await host.confirm(window, `Run "${command.text}"?\n\nThe program is ${shownProgram(command.file)}.\n\n${about}`, 'Run') || closed) return null
+      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, forHelpers ? 'Sign in for Codex helpers' : `Sign in to ${name} · not sandboxed`, null, id))
       select(key)
       return key
     } catch (error) {
@@ -1151,7 +1156,7 @@ export async function startApp(host: AppHost) {
   handle('bar:update-all', () => { void updateAll() })
   handle('bar:tool', (id, action) => {
     if (!isTool(id) || !isAction(action)) return
-    if (action === 'login') void runTool(id, action)
+    if (action === 'login' || action === 'helper-login') void runTool(id, action)
     else void updateOne(id, action)
   })
   handle('bar:show-agent', (agent, shown) => { if (isAgent(agent) && typeof shown === 'boolean') showAgent(agent, shown) })
