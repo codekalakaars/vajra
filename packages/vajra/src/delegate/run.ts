@@ -61,6 +61,8 @@ export interface RunnerOptions {
   minuteMs?: number
 }
 
+const MODEL_HOSTS = effectiveAllowList({ presets: [...(AGENTS.find(agent => agent.name === 'codex')?.networkPresets ?? [])], allow: [] })
+
 // Every key is stated: one left out would be filled in from the developer's own configuration.
 // `apart` is for a helper whose model is asked from outside its session: it needs no host of the provider.
 export function helperPolicy(request: DelegateRequest, apart = false): Record<string, unknown> {
@@ -269,6 +271,8 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
       // Signed in with ChatGPT, or only for helpers. A key in the environment is Codex's own way to use another account.
       const shares = request.agent === 'codex' && (places.env.CODEX_API_KEY ?? '') === '' && (login === null ? signedIn(helperCodexHome(places.env)) : login.chatgpt === true)
       if (shares) login = null
+      const closed = shares ? request.hosts.find(host => MODEL_HOSTS.includes(host)) : undefined
+      if (closed !== undefined) return { kind: 'not-started', message: `${closed} is where Codex reaches its model, which the shared Codex does for its helpers; a helper itself gets no such host.` }
       if (shares && !signedIn(helperCodexHome(places.env))) return { kind: 'not-started', message: SIGN_IN }
       const secrets = settings === undefined ? [] : secretPieces([...loginSecrets(login), ...environmentSecrets(places.env, profile?.env ?? [])])
       const givesAway = (where: string, data: string | Buffer | null): boolean => {
@@ -307,12 +311,22 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const early: string[] = []
         let shared: SharedRun | null = null
         if (shares) {
-          terminate = () => { shared?.stop() }
+          // Getting it ready may take as long as the run itself may.
+          const wait = new AbortController()
+          let late = false
+          const limit = setTimeout(() => { late = true; wait.abort() }, request.minutes * (options.minuteMs ?? 60_000))
+          terminate = () => { wait.abort() }
+          if (stopped) wait.abort()
           try {
-            shared = await startShared(helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), randomBytes(16).toString('hex'), { model: request.model, prompt: taskPrompt(taskFile), cwd: work }, text => { if (take === null) early.push(text); else take(text) })
+            shared = await startShared(helperEnvironment(places.env, options.project, ...(options.keepOut ?? [])), randomBytes(16).toString('hex'), { model: request.model, prompt: taskPrompt(taskFile), cwd: work }, text => { if (take === null) early.push(text); else take(text) }, wait.signal)
           } catch (error) {
+            if (stopped) return { kind: 'stopped', message: 'the helper was stopped before it started' }
+            if (late) return { kind: 'limit', message: `the shared Codex was not ready after ${request.minutes} minutes` }
             if (error instanceof SharedRefused) return { kind: 'not-started', message: error.message }
             throw error
+          } finally {
+            clearTimeout(limit)
+            terminate = null
           }
           if (stopped) { shared.stop(); return { kind: 'stopped', message: 'the helper was stopped before it started' } }
         }

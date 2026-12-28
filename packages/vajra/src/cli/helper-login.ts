@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Command } from 'commander'
-import { forgetSignIn, helperCodexHome, signedIn, writeHome } from '../delegate/codex/places.js'
+import { forgetSignIn, helperCodexHome, signedIn, withoutKeys, writeHome } from '../delegate/codex/places.js'
 import { runService, stopService } from '../delegate/codex/service.js'
 import { executablesOnPath } from '../guard/agents.js'
 import { projectCacheDir } from '../session/caches.js'
@@ -22,9 +22,9 @@ async function signIn(home: string, device: boolean): Promise<number> {
     writeHome(home, join(dir, 'none'))
     const policy = join(home, 'policy.json')
     writeFileSync(policy, JSON.stringify({ version: 1, git: 'read-only', default: { read: true, write: false, delete: false }, network: { mode: 'restricted', presets: ['chatgpt'], allow: [] }, env: { mode: 'filtered' } }), { mode: 0o600 })
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(OPENAI|CODEX)_/.test(name)))
+    const env = withoutKeys(process.env)
     const child = spawn(process.execPath, [
-      fileURLToPath(new URL('./index.js', import.meta.url)), 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--policy', policy, '--project', dir, '--agent', 'codex', '--name', 'codex-sign-in',
+      fileURLToPath(new URL('./index.js', import.meta.url)), 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--policy', policy, '--project', dir, '--agent', 'codex', '--codex-for-helpers', '--name', 'codex-sign-in',
       ...(device ? [] : ['--publish', '1455']), '--', 'codex', 'login', ...(device ? ['--device-auth'] : []),
     ], { cwd: '/', env: { ...env, CODEX_HOME: home, VAJRA_DASHBOARD: '0' }, stdio: 'inherit' })
     // Ctrl-C reaches the session too; the others are passed on, so that this one can clean up after it.

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { removeTree } from '../../session/remove-tree.js'
 import { projectCacheDir } from '../../session/caches.js'
-import { SLOTS, slotName, writeHome } from './places.js'
+import { SLOTS, slotName, withoutKeys, writeHome } from './places.js'
 import { firstLine, join2, readObjects } from './wire.js'
 
 // The one `codex app-server`, in a Vajra session of its own: no project, no file of the user's but its sign-in, and only the hosts ChatGPT needs.
@@ -106,10 +106,10 @@ export class Brain {
     await new Promise<void>((done, fail) => { server.on('error', fail); server.listen(socket, done) })
     chmodSync(socket, 0o600)
     // No key and no setting of the user's: only the sign-in for helpers counts.
-    const env = Object.fromEntries(Object.entries(options.env).filter(([name]) => !/^(OPENAI|CODEX)_/.test(name)))
+    const env = withoutKeys(options.env)
     const child = spawn(process.execPath, [
-      cli, 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--policy', policy, '--project', dir, '--agent', 'codex', '--name', 'codex-for-helpers',
-      '--', ...(options.standIn === true ? [process.execPath, standIn] : ['codex', 'app-server']),
+      cli, 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--policy', policy, '--project', dir, '--agent', 'codex', '--codex-for-helpers', '--name', 'codex-for-helpers',
+      '--', ...(options.standIn === true ? [process.execPath, standIn, 'codex'] : ['codex', 'app-server']),
     ], { cwd: '/', env: { ...env, CODEX_HOME: options.home, VAJRA_DASHBOARD: '0' }, stdio: ['pipe', 'pipe', 'pipe'] })
     brain = new Brain(child, dir, server)
     try {

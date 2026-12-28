@@ -429,11 +429,12 @@ export async function startApp(host: AppHost) {
       try {
         checkSavedProject(project, programs, host.appRoot, host.dataDir)
         const env = projectEnv(project)
-        const agents = AGENTS.filter(agent => !hidden.includes(agent))
-        const [proposed, settings, ...rules] = await Promise.all([proposal(programs.vajra, env, at), projectDefaults(programs.vajra, env, at), ...agents.map(agent => agentRules(programs.vajra, env, at, agent))])
+        // Those not offered here too: a setting of the project counts for them on the command line.
+        const [proposed, settings, ...rules] = await Promise.all([proposal(programs.vajra, env, at), projectDefaults(programs.vajra, env, at), ...AGENTS.map(agent => agentRules(programs.vajra, env, at, agent))])
         if (closed || configuring !== project) return
-        const known = agents.flatMap((agent, index) => rules[index] == null ? [] : [{ name: agentTitle(agent), rules: rules[index] }])
-        asked = { path: project, hidden: readHiddenNames(proposed), settings: settings === null ? null : withAgents(settings, known) }
+        const known = AGENTS.flatMap((agent, index) => rules[index] == null ? [] : [{ name: agentTitle(agent), rules: rules[index] }])
+        // With one unknown, what a change would loosen could not be said, so none is offered.
+        asked = { path: project, hidden: readHiddenNames(proposed), settings: settings === null || known.length < AGENTS.length ? null : withAgents(settings, known) }
         publish()
       } finally {
         release()

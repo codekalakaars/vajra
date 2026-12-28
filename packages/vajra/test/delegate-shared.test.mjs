@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { connect } from 'node:net'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { connect, createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -105,6 +105,15 @@ test('a helper reaches the hosts it was given, and none of OpenAI\'s', () => {
   assert.ok(helperPolicy(request).network.allow.includes('chatgpt.com:443'))
 })
 
+test('nor when it asks for one by name', options, async t => {
+  const f = fixture(t)
+  for (const host of ['chatgpt.com:443', 'api.openai.com:443', 'auth.openai.com:443']) {
+    const ran = await f.helper('echo ran', { hosts: [host] }).done
+    assert.equal(ran.kind, 'not-started', host)
+    assert.match(ran.message, new RegExp(host.replaceAll('.', '\\.')))
+  }
+})
+
 for (const [wrong, why] of [['local', /could choose where/], ['brain', /did not run in the helper's sandbox/], ['fallback', /although the helper's sandbox was gone/], ['agents', /tools that act outside/]]) {
   test(`a Codex that keeps the two apart no longer is not used (${wrong})`, options, async t => {
     const f = fixture(t)
@@ -114,12 +123,43 @@ for (const [wrong, why] of [['local', /could choose where/], ['brain', /did not 
     assert.match(ran.message, /cannot be used for helpers safely/)
     assert.match(ran.message, why)
     assert.equal(existsSync(join(f.brain, 'seen')), false, 'it was never started with the sign-in')
-    assert.equal(existsSync(join(serviceFolder(f.env), 'checked')), false)
   })
 }
 
 test('the check passes with the Codex on this machine', { ...options, skip: options.skip || (executablesOnPath('codex', process.env.PATH ?? '').length === 0 ? 'Codex is not installed here' : false) }, async () => {
   assert.equal(await checkSplit({ ...process.env, HOME: homedir() }), null)
+})
+
+test('a Codex is tried again each time the shared one starts, whatever its launcher looks like', options, async t => {
+  const f = fixture(t)
+  assert.equal((await f.helper('echo ran').done).kind, 'ok')
+  await stopService(f.env)
+  writeFileSync(join(f.bin, 'codex.mjs.wrong'), 'local')
+  const ran = await f.helper('echo ran').done
+  assert.equal(ran.kind, 'not-started', ran.message)
+  assert.match(ran.message, /cannot be used for helpers safely/)
+})
+
+test('the try-out gives no key of the user\'s to Codex', options, async t => {
+  const f = fixture(t)
+  writeFileSync(join(f.bin, 'codex'), `#!/bin/sh\nif env | grep -E 'sk-of-the|of-the-developer' >/dev/null; then exit 9; fi\nexec ${quote(process.execPath)} "$(dirname "$0")/codex.mjs" "$@"\n`, { mode: 0o755 })
+  assert.equal((await f.helper('echo ran').done).kind, 'ok', f.told.join('\n'))
+})
+
+test('a stop or the time limit also ends a helper whose shared Codex never gets ready', options, async t => {
+  const f = fixture(t)
+  mkdirSync(serviceFolder(f.env), { recursive: true, mode: 0o700 })
+  const open = []
+  const silent = createServer(socket => { open.push(socket); socket.on('error', () => {}) })
+  await new Promise(done => silent.listen(socketOf(f.env), done))
+  t.after(() => { for (const socket of open) socket.destroy(); silent.close(); rmSync(socketOf(f.env), { force: true }) })
+  const began = Date.now()
+  const stopped = f.helper('x')
+  const late = f.helper('x', { minutes: 0.02 })
+  setTimeout(() => stopped.stop(), 800)
+  const [one, two] = await Promise.all([stopped.done, late.done])
+  assert.deepEqual([one.kind, two.kind], ['stopped', 'limit'], `${one.message} ${two.message}`)
+  assert.ok(Date.now() - began < 5000)
 })
 
 test('a stopped helper and one out of time end alone, and what they did is not handed on', options, async t => {
@@ -217,6 +257,23 @@ test('no session can reach the sign-in or the service, whatever it is granted', 
     const ran = run()
     assert.equal(ran.stdout, '', grant)
     assert.equal(ran.status, 125, ran.stderr)
+  }
+})
+
+test('nor by its PATH, its Codex home, its project or a link', options, async t => {
+  const f = fixture(t)
+  assert.equal((await f.helper('echo up').done).kind, 'ok')
+  writeFileSync(join(f.brain, 'codex'), '#!/bin/sh\n', { mode: 0o755 })
+  symlinkSync(f.brain, join(f.root, 'around'))
+  const read = `cat ${quote(f.brain)}/auth.json "$CODEX_HOME/auth.json" ./auth.json ./home/auth.json; test -S ${quote(socketOf(f.env))} && echo SOCKET; echo END`
+  const run = (cwd, env = {}, agent = 'codex') => spawnSync(process.execPath, [cli, 'run', '--headless', '--agent', agent, '--', 'sh', '-c', read], { cwd, env: { ...f.env, ...env }, encoding: 'utf-8' })
+  for (const [what, ran] of [
+    ['PATH', run(f.project, { PATH: `${f.brain}:${f.env.PATH}` })], ['PATH, no agent', run(f.project, { PATH: `${f.brain}:${f.env.PATH}` }, 'none')], ['a link on PATH', run(f.project, { PATH: `${join(f.root, 'around')}:${f.env.PATH}` })],
+    ['CODEX_HOME', run(f.project, { CODEX_HOME: f.brain })], ['CODEX_HOME by a link', run(f.project, { CODEX_HOME: join(f.root, 'around') })],
+    ['the project', run(serviceFolder(f.env))], ['the project, its home', run(f.brain)], ['the project, the records', run(join(serviceFolder(f.env), '..', 'activity'))],
+  ]) {
+    assert.doesNotMatch(ran.stdout, /SIGNIN|SOCKET|END/, what)
+    assert.equal(ran.status, 125, `${what}: ${ran.stderr}`)
   }
 })
 

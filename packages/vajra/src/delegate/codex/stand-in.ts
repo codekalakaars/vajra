@@ -34,7 +34,7 @@ server.listen(0, '127.0.0.1', () => {
   const address = server.address()
   const port = typeof address === 'object' && address !== null ? address.port : 0
   const provider = `{name="stand-in",base_url="http://127.0.0.1:${port}/v1",wire_api="responses",requires_openai_auth=false}`
-  const child = spawn('codex', ['app-server', '-c', 'model_provider="stand-in"', '-c', `model_providers.stand-in=${provider}`], { stdio: 'inherit' })
+  const child = spawn(process.argv[2] ?? '', ['app-server', '-c', 'model_provider="stand-in"', '-c', `model_providers.stand-in=${provider}`], { stdio: 'inherit' })
   child.on('error', () => process.exit(127))
   child.on('exit', code => process.exit(code ?? 1))
 })

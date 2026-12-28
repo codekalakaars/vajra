@@ -831,9 +831,9 @@ Replace `your-codex-model` with a model available to your Codex installation.
   with the first helper and ends five minutes after the last.
 - Such a helper gets none of your Codex settings, rules, skills or plugins. It reads the
   project's `AGENTS.md`. Codex's own agents, web search, apps and plugins are off.
-- This split is a part of Codex that OpenAI calls experimental. So Vajra tries each new
-  Codex version once, without a sign-in, before it uses it for helpers. That takes some
-  seconds. A version in which a command could run outside the helper's sandbox is
+- This split is a part of Codex that OpenAI calls experimental. So Vajra tries it
+  each time the shared Codex starts, without a sign-in, before it uses it for helpers.
+  That takes some seconds. A version in which a command could run outside the helper's sandbox is
   refused, never used some other way. Seen to work with Codex 0.180.0.
 - **With an API key** (Codex signed in with one, or `CODEX_API_KEY`), each helper runs a
   Codex of its own. It gets a temporary Codex home, where the key, your settings, rules,

@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url'
 import { projectCacheDir } from '../../session/caches.js'
 import { removeTree } from '../../session/remove-tree.js'
 import { Brain } from './brain.js'
-import { HANDS_COMMAND, slotName } from './places.js'
+import { HANDS_COMMAND, slotName, withoutKeys } from './places.js'
 
-// OpenAI calls the split between `app-server` and `exec-server` experimental, so before a Codex program is used for helpers the first time, this looks whether it still holds: with that very program, real sandboxes, a stand-in for the model and no sign-in. Were a command to run in the brain instead of the hands, it would run beside the login.
+// OpenAI calls the split between `app-server` and `exec-server` experimental, so each time the shared Codex is about to start, this looks whether it still holds. A result is not kept: what `codex` on PATH leads to can change without its looking any different. It is done with that very program, real sandboxes, a stand-in for the model and no sign-in. Were a command to run in the brain instead of the hands, it would run beside the login.
 
 const cli = fileURLToPath(new URL('../../cli/index.js', import.meta.url))
 const MODEL = 'gpt-6.2-sol'
@@ -31,7 +31,8 @@ function pair(folder: string): Promise<[Socket, Socket]> {
 }
 
 // Null when it holds, else what did not.
-export async function checkSplit(env: NodeJS.ProcessEnv): Promise<string | null> {
+export async function checkSplit(given: NodeJS.ProcessEnv): Promise<string | null> {
+  const env = withoutKeys(given)
   const root = mkdtempSync(join(tmpdir(), 'vajra-codex-check-'))
   chmodSync(root, 0o700)
   const work = join(root, 'work')

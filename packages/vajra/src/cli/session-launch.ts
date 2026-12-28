@@ -125,6 +125,8 @@ export interface SessionLaunchOptions {
   lockAgentSettings?: boolean
   // With it: a helper of the main agent's own kind, which gets nothing of that agent's folders.
   agentApart?: boolean
+  // The one session that gets the sign-in for Codex helpers.
+  codexForHelpers?: boolean
   // The login a helper gets, already read by whoever starts it. The session never reads the user's own file.
   agentLogin?: string
   // Where an imported policy came from, for the startup line only (never read, never part of what a resolution is reused for).
@@ -619,21 +621,26 @@ export function placesAlong(path: string): string[] {
 }
 
 // Vajra's settings and records are out of view in the default places. XDG_CONFIG_HOME, XDG_STATE_HOME or a PATH entry beside them can put them in a folder an agent gets, so every session is checked, by its finished mounts.
-export function refuseOwnPlaces(bwrapArgs: readonly string[], projectRoot: string, create: readonly string[], env: NodeJS.ProcessEnv = process.env): void {
+export function refuseOwnPlaces(bwrapArgs: readonly string[], projectRoot: string, create: readonly string[], env: NodeJS.ProcessEnv = process.env, forHelpers = false): void {
   const holds = (folder: string, path: string): boolean => folder === '/' || path === folder || path.startsWith(`${folder}/`)
   // The file, not its folder: records and what stands in for an agent's folder may be kept beside it.
   const settings = join(realPathAnywhere(dirname(userConfigPath(env))), basename(userConfigPath(env)))
   // Records inside the project are refused before a launch is prepared (stateInsideProject).
   const service = realPathAnywhere(serviceFolder(env))
-  // The shared Codex of the helpers is started with its home in there, and gets that alone, not what is beside it.
-  const forService = env.CODEX_HOME === helperCodexHome(env)
-  const records = ownRecords(env).map(realPathAnywhere).flatMap(place => (forService && place === service ? readdirSync(service).filter(name => name !== 'home').map(name => join(service, name)) : [place])).filter(place => !holds(projectRoot, place))
+  const signIn = realPathAnywhere(helperCodexHome(env))
+  const all = [...new Set([...ownRecords(env).map(realPathAnywhere), service])]
+  // The state folder in a project is refused earlier; this is the other way round.
+  if (all.some(place => holds(place, projectRoot))) throw new Error(`the project ${displaySafe(projectRoot)} is one of Vajra's own folders, with its records or sign-ins, so no session starts there`)
+  // Said below for the sign-in, more strictly.
+  const records = all.filter(place => place !== service && !holds(projectRoot, place))
   const refuse = (what: string, through: string, fix: string): never => { throw new Error(`this session ${what} through ${displaySafe(through)}, so it does not start. Set ${fix} to a folder that no agent gets, or take away the PATH entry or grant that opens this one`) }
   const along = { settings: placesAlong(userConfigPath(env)), records: placesAlong(dirname(activityRoot(env))) }
   const end = bwrapArgs.indexOf('--')
   for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
     if (flag !== '--bind' && flag !== '--ro-bind') continue
     const source = realPathAnywhere(bwrapArgs[index + 1] as string)
+    // The sign-in for Codex helpers and the socket beside it: not a part of that folder either, however it comes in, but for the one session that is that Codex.
+    if (!holds(projectRoot, service) && (holds(source, service) || holds(service, source)) && !(forHelpers && source === signIn)) refuse('could reach the sign-in kept for Codex helpers', source, 'XDG_STATE_HOME')
     // Reading is enough here: a control socket answers whoever can open it.
     if (records.some(place => holds(source, place) || (flag === '--bind' && holds(place, source))) || (flag === '--bind' && source !== projectRoot && along.records.some(place => holds(source, place)))) refuse(`could reach Vajra's records and control sockets in ${displaySafe(dirname(records[0] as string))}`, source, 'XDG_STATE_HOME')
     // The project itself is mounted whole and is never writable as a whole; each part that is has a mount of its own.
@@ -1357,7 +1364,7 @@ export function prepareLaunch(projectRoot: string, bwrapPath: string, resume: st
     // Everything the agent keeps on this machine, not only its home: a program linked into its cache would open that.
     const agentState = isolatedProfiles.flatMap(profile => profile.write({ home, env: rawShellEnv })).map(realPathAnywhere)
     refuseReach(options.keepOut ?? [], args, pinnedSettings, [...helperHomes.map(mount => mount.host), ...agentState], options.keepUnchanged ?? [])
-    refuseOwnPlaces(args, projectRoot, policy.create)
+    refuseOwnPlaces(args, projectRoot, policy.create, process.env, options.codexForHelpers === true)
   } catch (error) {
     closeSettingsFds()
     createdCgroup?.cleanup()

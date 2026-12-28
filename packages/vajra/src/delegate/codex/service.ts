@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { connect, createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,7 +34,7 @@ function readAsk(line: string): Ask | null {
   return { kind, id: text(id), model: text(model), prompt: text(prompt), cwd: text(cwd) }
 }
 
-// Changes whenever another program would be started.
+// Another one here means that Codex was updated, and that the shared one is of the old version.
 function programKey(env: NodeJS.ProcessEnv): string | null {
   const found = executablesOnPath('codex', env.PATH ?? '')[0]
   if (found === undefined) return null
@@ -53,7 +53,6 @@ export async function runService(env: NodeJS.ProcessEnv = process.env, idleMs = 
   writeFileSync(log, '', { mode: 0o600 })
   const note = (text: string): void => { try { if (statSync(log).size < 1024 * 1024) writeFileSync(log, `${new Date().toISOString()} ${safe(text)}\n`, { flag: 'a' }) } catch { /* only a note */ } }
   const home = helperCodexHome(env)
-  const checkedFile = join(folder, 'checked')
 
   let brain: Brain | null = null
   let key: string | null = null
@@ -73,13 +72,10 @@ export async function runService(env: NodeJS.ProcessEnv = process.env, idleMs = 
     if (brain?.busy === true && !brain.usedUp) throw new Error('Codex was updated while helpers are using it; try again when they have finished')
     if (brain?.busy === true) throw new Error('the shared Codex has to start again first; try again when the running helpers have finished')
     await retire()
-    if ((existsSync(checkedFile) ? readFileSync(checkedFile, 'utf-8') : '') !== now) {
-      const wrong = await checkSplit(env)
-      if (wrong !== null) {
-        note(`the check of ${now} failed: ${wrong}`)
-        throw new Error(`this version of Codex cannot be used for helpers safely (${wrong.split('\n')[0]}); update Vajra, or use a Codex version that works with it`)
-      }
-      writeFileSync(checkedFile, now, { mode: 0o600 })
+    const wrong = await checkSplit(env)
+    if (wrong !== null) {
+      note(`the check of ${now} failed: ${wrong}`)
+      throw new Error(`this version of Codex cannot be used for helpers safely (${wrong.split('\n')[0]}); update Vajra, or use a Codex version that works with it`)
     }
     brain = await Brain.start({ home, env })
     key = now
@@ -174,9 +170,9 @@ const dial = (path: string): Promise<Socket | null> => new Promise(done => {
 })
 
 // Starts the service when it is not there. Two that start at once settle it by the lock.
-export async function reachService(env: NodeJS.ProcessEnv, start = true): Promise<Socket | null> {
+export async function reachService(env: NodeJS.ProcessEnv, start = true, signal?: AbortSignal): Promise<Socket | null> {
   privateFolder(serviceFolder(env))
-  for (let tries = 0; tries * 100 < REACH_MS; tries += 1) {
+  for (let tries = 0; tries * 100 < REACH_MS && signal?.aborted !== true; tries += 1) {
     const socket = await dial(socketOf(env))
     if (socket !== null || !start) return socket
     if (tries % 10 === 0) spawn(process.execPath, [cli, 'codex-service'], { cwd: '/', env, stdio: 'ignore', detached: true }).unref()
@@ -189,7 +185,8 @@ export async function reachService(env: NodeJS.ProcessEnv, start = true): Promis
 export async function stopService(env: NodeJS.ProcessEnv): Promise<void> {
   const socket = await reachService(env, false)
   if (socket === null) return
-  await new Promise<void>(done => { socket.on('close', () => done()); socket.write('{"kind":"stop"}\n'); socket.resume() })
+  // One that does not answer is not waited for: it finds no sign-in or a new one at its next start.
+  await new Promise<void>(done => { setTimeout(() => socket.destroy(), 5000).unref(); socket.on('close', () => done()); socket.write('{"kind":"stop"}\n'); socket.resume() })
   // It has let go of its socket before it has ended Codex.
   const lock = (): boolean => { try { const db = new (sqlite().DatabaseSync)(join(serviceFolder(env), 'lock.db')); try { db.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE'); return true } finally { db.close() } } catch { return false } }
   for (let tries = 0; tries < 200 && !lock(); tries += 1) await new Promise(done => setTimeout(done, 100))
@@ -205,8 +202,8 @@ export interface SharedRun {
 
 export class SharedRefused extends Error {}
 
-export async function startShared(env: NodeJS.ProcessEnv, id: string, work: { model: string; prompt: string; cwd: string }, event: (line: string) => void): Promise<SharedRun> {
-  const socket = await reachService(env)
+export async function startShared(env: NodeJS.ProcessEnv, id: string, work: { model: string; prompt: string; cwd: string }, event: (line: string) => void, signal?: AbortSignal): Promise<SharedRun> {
+  const socket = await reachService(env, true, signal)
   if (socket === null) throw new SharedRefused('the shared Codex could not be started')
   let ready = (): void => {}
   let refused = (_error: Error): void => {}
@@ -221,6 +218,9 @@ export async function startShared(env: NodeJS.ProcessEnv, id: string, work: { mo
     else if (typeof value.failed === 'string') ended(safe(value.failed))
   }, () => socket.destroy())
   socket.on('error', () => {})
+  // Closing it is how the service hears of a stop, at whatever point.
+  signal?.addEventListener('abort', () => { socket.destroy() }, { once: true })
+  if (signal?.aborted === true) socket.destroy()
   socket.on('close', () => { refused(new SharedRefused('the shared Codex went away')); ended('the shared Codex went away') })
   socket.write(`${JSON.stringify({ kind: 'run', id, ...work })}\n`)
   await begun

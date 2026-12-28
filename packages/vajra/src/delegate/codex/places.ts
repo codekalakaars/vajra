@@ -25,6 +25,9 @@ export function privateFolder(path: string): string {
   return path
 }
 
+// Codex takes a key or another setting from these, and neither the shared one nor a helper of it is to have the user's.
+export const withoutKeys = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([name]) => !/^(OPENAI|CODEX)_/.test(name)))
+
 export function signedIn(home: string): boolean {
   try { return lstatSync(join(home, 'auth.json')).isFile() } catch { return false }
 }
