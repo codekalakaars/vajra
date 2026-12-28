@@ -317,7 +317,8 @@ async function main() {
     const size = async () => {
       type(terminal, 'clear; stty size\r')
       await sleep(700)
-      return /^(\d+) (\d+)$/m.exec(await screen())?.slice(1).map(Number)
+      // The wait above lets "clear" take the last answer away; a busy machine may need longer for the new one.
+      return (await until(async () => /^(\d+) (\d+)$/m.exec(await screen()) ?? undefined, found => found !== undefined))?.slice(1).map(Number)
     }
     running.window.setSize(1500, 800)
     await sleep(800)
