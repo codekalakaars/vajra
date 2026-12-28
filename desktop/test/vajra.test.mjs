@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { checkProject, checkSavedProject, choicesFolder, findExecutable, findPrograms, findUsable, holdProject, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
+import { dirname, join } from 'node:path'
+import { checkProject, checkSavedProject, choicesFolder, findExecutable, findPrograms, findUsable, grantedPlaces, holdProject, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
 
 const root = mkdtempSync(join(tmpdir(), 'vajra-desktop-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -128,6 +128,20 @@ test('a vajra from a project is passed over', async () => {
   program(join(other, 'node'))
   assert.equal((await findUsable({ PATH: other, SHELL: '/bin/false' })).programs.vajra, theirs)
   assert.equal((await findUsable({ PATH: other, SHELL: '/bin/false' }, [other])).programs, null)
+})
+
+test('what the configuration lets agents write is found, so no program is taken from there', () => {
+  const home = realpathSync(folder('home'))
+  const config = folder('home', '.config', 'vajra')
+  assert.deepEqual(grantedPlaces({}, home), [])
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ version: 1, default: { grants: { read: ['/r'], write: ['~/bin', '~', '/', 'relative', 3] } }, agents: { codex: { grants: { write: ['/opt/x'] } }, claude: {} } }))
+  assert.deepEqual(grantedPlaces({}, home), [join(home, 'bin'), '/opt/x'])
+  const tool = program(join(folder('home', 'bin'), 'codex'))
+  assert.equal(findExecutable('codex', dirname(tool)), tool)
+  assert.equal(findExecutable('codex', dirname(tool), grantedPlaces({}, home)), null)
+  assert.deepEqual(grantedPlaces({ XDG_CONFIG_HOME: '/none' }, home), [])
+  writeFileSync(join(config, 'config.json'), '{')
+  assert.deepEqual(grantedPlaces({}, home), [])
 })
 
 test('a held project stays that folder, whatever takes its place', () => {

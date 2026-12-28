@@ -341,9 +341,9 @@
     const row = make('div', 'row')
     const about = make('div', 'about')
     about.append(make('div', 'name', setting.label), make('div', setting.risk === null ? 'sub' : 'sub new', setting.risk ?? setting.about))
-    for (const one of setting.apart) about.append(make('div', one.risk === null ? 'sub' : 'sub new', `${one.agents.join(', ')}: ${word(one.value)}, from ${one.agents.length === 1 ? 'its' : 'their'} own configuration.${one.risk === null ? '' : ` ${one.risk}`}`))
-    const options = [['', `As usual (${word(setting.inherited)})`], ...setting.values.map(value => [value, word(value)])]
-    row.append(sign(setting.risk === null && setting.apart.every(one => one.risk === null) ? 'ok' : 'new'), about, choice(`project-${setting.name}`, setting.label, options, setting.own ?? '', wanted => bridge.setupSetting(setting.name, wanted === '' ? null : wanted)))
+    if (setting.own === null) for (const one of setting.usual) about.append(make('div', one.risk === null ? 'sub' : 'sub new', `${one.agents.join(', ')}: ${word(one.value)}, from ${one.agents.length === 1 ? 'its' : 'their'} own configuration.${one.risk === null ? '' : ` ${one.risk}`}`))
+    const options = [['', `As usual (${[word(setting.inherited), ...setting.usual.map(one => `${one.agents.join(', ')}: ${word(one.value)}`)].join('; ')})`], ...setting.values.map(value => [value, word(value)])]
+    row.append(sign(setting.risk === null && (setting.own !== null || setting.usual.every(one => one.risk === null)) ? 'ok' : 'new'), about, choice(`project-${setting.name}`, setting.label, options, setting.own ?? '', wanted => bridge.setupSetting(setting.name, wanted === '' ? null : wanted)))
     item.append(row)
     return item
   }
@@ -358,16 +358,16 @@
 
     const files = make('section', '')
     const heading = make('div', 'heading')
-    const all = button('Allow all', 'Let agents edit everything listed', () => bridge.setupAll('edit', entries.map(one => one.path)))
+    // Deeper folders and what is gone stand with the folders; the many files at the top are folded.
+    const shown = entries.filter(one => one.folder || one.missing || one.access === 'edit')
+    const rest = entries.filter(one => !shown.includes(one))
+    const all = button('Allow all', 'Let agents edit everything listed', () => bridge.setupAll('edit', (filesOpen ? entries : shown).map(one => one.path)))
     const none = button('Allow none', 'Let agents edit nothing', () => bridge.setupAll('read'))
     all.id = 'allow-all'
     none.id = 'allow-none'
     all.className = none.className = 'plain'
     heading.append(make('h2', '', 'What agents may change'), all, none)
     const list = make('div', '')
-    // Deeper folders and what is gone stand with the folders; the many files at the top are folded.
-    const shown = entries.filter(one => one.folder || one.missing || one.access === 'edit')
-    const rest = entries.filter(one => !shown.includes(one))
     list.append(...shown.map(entryRow))
     if (failed) list.append(make('p', 'new', 'Vajra could not search this project for secrets, so nothing can be chosen and no session starts here. Run “vajra init --json” in its folder to see why.'))
     else if (loading) list.append(make('p', 'quiet', 'Looking for secrets to hide…'))

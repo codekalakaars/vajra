@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { agentRules, commandFor, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readProviders, readRules, readVersion, riskOf, shownProgram, withAgents, withLatest } from '../dist/main/tools.js'
+import { agentRules, commandFor, installed, isAction, isDefault, isOlder, isTool, joinPaths, latestVersion, npmPrefix, readDefaults, readProviders, readRules, readVersion, riskOf, riskOfChange, shownProgram, withAgents, withLatest } from '../dist/main/tools.js'
 
 function setUp(t) {
   const root = mkdtempSync(join(tmpdir(), 'vd-tools-'))
@@ -289,7 +289,12 @@ test('an agent whose own section or preset differs from the defaults is named', 
   const row = (name, value, own = null) => ({ name, label: name, about: '', values: [], value, risk: null, own, inherited: value })
   const rules = [{ name: 'Claude Code', rules: review }, { name: 'Codex', rules: review }, { name: 'Shell', rules: readRules(shown('balanced', 'filtered')) }]
   const rows = withAgents([row('env', 'filtered'), row('network', 'restricted'), row('env', 'filtered', 'filtered')], rules)
-  assert.deepEqual(rows.map(one => one.apart.map(two => [two.agents, two.value, two.risk !== null])), [[[['Claude Code', 'Codex'], 'passthrough', true]], [], []])
+  assert.deepEqual(rows.map(one => one.usual.map(two => [two.agents, two.value, two.risk !== null])), [[[['Claude Code', 'Codex'], 'passthrough', true]], [], [[['Claude Code', 'Codex'], 'passthrough', true]]])
+  // Taking the project's own "filtered" away loosens it for those two.
+  assert.match(riskOfChange(rows[2], null), /^Claude Code, Codex: .*secrets included/)
+  assert.deepEqual([riskOfChange(rows[0], null), riskOfChange(rows[1], null), riskOfChange(rows[2], 'filtered')], [null, null, null])
+  assert.match(riskOfChange(rows[0], 'passthrough'), /secrets included/)
+  assert.match(riskOfChange({ ...row('env', 'passthrough', 'filtered'), value: 'filtered', inherited: 'passthrough', usual: [] }, null), /secrets included/)
   const vajra = program(join(root, 'vajra'), 'echo "preset: $4 (source: x)"')
   assert.deepEqual([(await agentRules(vajra, {}, root, 'shell')).preset, (await agentRules(vajra, {}, root, 'codex')).preset], ['default', 'codex'])
   assert.equal(await agentRules(program(join(root, 'bad'), 'echo "preset: review"; exit 125'), {}, root, 'codex'), null)

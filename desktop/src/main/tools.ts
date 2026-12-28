@@ -492,19 +492,26 @@ export async function agentRules(vajra: string, env: Record<string, string>, at:
   return code === 0 ? readRules(stdout) : null
 }
 
-/** A project's setting, with the agents that get something else because of their own section. */
-export interface ProjectSetting extends ProjectDefaultRow { apart: { agents: string[]; value: string; risk: string | null }[] }
+/** A project's setting. `usual` are the agents that get something else than `inherited` when the project has no value of its own, because of their own section. */
+export interface ProjectSetting extends ProjectDefaultRow { usual: { agents: string[]; value: string; risk: string | null }[] }
 
 export function withAgents(rows: readonly ProjectDefaultRow[], rules: readonly { name: string; rules: AgentRules }[]): ProjectSetting[] {
   return rows.map(row => {
-    const apart = new Map<string, string[]>()
-    // The project's own value counts for every agent.
-    if (row.own === null) for (const one of rules) {
+    const usual = new Map<string, string[]>()
+    for (const one of rules) {
       const value = one.rules.values[row.name]
-      if (value !== undefined && value !== row.value) apart.set(value, [...apart.get(value) ?? [], one.name])
+      if (value !== undefined && value !== row.inherited) usual.set(value, [...usual.get(value) ?? [], one.name])
     }
-    return { ...row, apart: [...apart].map(([value, agents]) => ({ agents, value, risk: riskOf(row.name, value) })) }
+    return { ...row, usual: [...usual].map(([value, agents]) => ({ agents, value, risk: riskOf(row.name, value) })) }
   })
+}
+
+/** What is given up by a change, for the person to agree to first: null when nothing is. Going back to the usual value can loosen it for some agents only. */
+export function riskOfChange(row: ProjectSetting, value: string | null): string | null {
+  if (value !== null) return value === row.value && row.own !== null ? null : riskOf(row.name, value)
+  if (row.own === null) return null
+  const all = row.inherited === row.own ? null : riskOf(row.name, row.inherited)
+  return [...(all === null ? [] : [all]), ...row.usual.filter(one => one.risk !== null && one.value !== row.own).map(one => `${one.agents.join(', ')}: ${one.risk}`)].join('\n') || null
 }
 
 // These three work in the folder they are started in, not at a path that may lead elsewhere by then.

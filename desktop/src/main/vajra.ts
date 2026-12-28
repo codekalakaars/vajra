@@ -221,6 +221,21 @@ export function choicesFolder(env: NodeJS.ProcessEnv, home: string): string {
   return join(base, 'vajra', 'desktop')
 }
 
+/** What the person's own configuration lets agents write outside their project. A file Vajra cannot read starts no session, so it grants nothing. */
+export function grantedPlaces(env: NodeJS.ProcessEnv, home: string): string[] {
+  const base = env.XDG_CONFIG_HOME !== undefined && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, '.config')
+  try {
+    const config = JSON.parse(readFileSync(join(base, 'vajra', 'config.json'), 'utf-8')) as { default?: unknown; agents?: Record<string, unknown> }
+    return [config.default, ...Object.values(config.agents ?? {})]
+      .flatMap(section => (section as { grants?: { write?: unknown } } | undefined)?.grants?.write ?? [])
+      .filter((place): place is string => typeof place === 'string')
+      .map(place => place === '~' || place.startsWith('~/') ? join(home, place.slice(1)) : place)
+      .filter(place => isAbsolute(place) && !isInside(home, place))
+  } catch {
+    return []
+  }
+}
+
 /** A project's folder itself, whatever its path leads to later. */
 export interface HeldProject {
   /** Leads to that folder until it is released, also for a program the app starts. */

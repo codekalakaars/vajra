@@ -14,10 +14,10 @@ import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type ProjectRow } from './projects.js'
 import { spawnPty } from './pty.js'
 import { Sessions } from './sessions.js'
-import { agentRules, commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
+import { agentRules, commandFor, decideUpdate, defaults, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, riskOfChange, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { busyPorts, gitAbove, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
-import { AGENTS, checkProject, checkSavedProject, holdProject, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
+import { AGENTS, checkProject, checkSavedProject, grantedPlaces, holdProject, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
@@ -491,9 +491,8 @@ export async function startApp(host: AppHost) {
     if (programs === null || project === null || typeof name !== 'string' || !(value === null || isDefault(name, value))) return
     const row = asked?.path === project ? asked.settings?.find(one => one.name === name) : undefined
     if (row === undefined) return
-    const wanted = value === null ? row.inherited : value as string
-    const risk = riskOf(row.name, wanted)
-    if (risk !== null && wanted !== row.value && !await host.confirm(window, `In ${basename(project)}: ${risk}`, 'Change it')) return
+    const risk = riskOfChange(row, value as string | null)
+    if (risk !== null && !await host.confirm(window, `In ${basename(project)}: ${risk}`, 'Change it')) return
     try {
       const { at, release } = holdProject(project)
       try {
@@ -643,7 +642,8 @@ export async function startApp(host: AppHost) {
       if (rules === null) throw new Error('Vajra could not read its configuration, so nothing was started. "vajra config validate" in a terminal says why.')
       // The setup page shows these as hidden, and only the balanced preset hides them by itself.
       const hideToo = rules.preset !== 'balanced'
-      const hidden = setup.edit.length === 0 && !hideToo ? [] : readHiddenNames(await proposal(programs.vajra, env, folder.at))
+      // Asked every time: 0.0.3 itself starts with nothing hidden when its search fails.
+      const hidden = readHiddenNames(await proposal(programs.vajra, env, folder.at))
       if (hidden === null) throw new Error('This project could not be searched for secrets to hide, so nothing was started. "vajra init --json" in a terminal, in its folder, says why.')
       if (closed) return null
       const key = await sessions.startWith(programs.vajra, launchArgs(agent, setupFlags(folder.at, setup, commit, hidden, hideToo)), folder.at, env, made => addTerminal(made, agentTitle(agent), project))
@@ -791,8 +791,8 @@ export async function startApp(host: AppHost) {
     publish()
   }
 
-  /** Where agents work or worked: a program from there may be the agent's own, so the app runs none of them outside the sandbox. The home folder is left out, since everything of the person's is in it. */
-  const agentFolders = (): string[] => [...new Set([...projects.paths, ...watched.flatMap(one => one.project ?? []), ...[...terminals.values()].flatMap(one => one.project ?? [])])].filter(folder => !isInside(homedir(), folder))
+  /** Where agents work or worked, and what else they may write: a program from there may be the agent's own, so the app runs none of them outside the sandbox. The home folder is left out, since everything of the person's is in it. */
+  const agentFolders = (): string[] => [...new Set([...projects.paths, ...watched.flatMap(one => one.project ?? []), ...[...terminals.values()].flatMap(one => one.project ?? []), ...grantedPlaces(host.env, homedir())])].filter(folder => !isInside(homedir(), folder))
   const toolEnv = (): Record<string, string> => {
     const env = sessionEnv(host.env, usable.programs, null, host.appRoot)
     return { ...env, PATH: safePath(env.PATH ?? '', agentFolders()) }

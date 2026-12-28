@@ -109,7 +109,7 @@ session from a terminal. It appears in the app's dashboard like any other.
 - **Vajra and agents**: the version of `vajra`, Claude Code, Codex and OpenCode on this
   machine, whether npm lists a newer one, and buttons to install, update and sign in.
   Each button shows its command and the program behind it first. A program inside a
-  folder that agents work in is never used, and counts as not installed. Installing and updating run outside the
+  folder that agents work in, or may write by your configuration, is never used, and counts as not installed. Installing and updating run outside the
   sandbox, with their progress and result beside the tool. **Show details** shows
   what the command printed, and **Try again** retries a failure. Signing in runs in a
   tab of its own. A copy npm, pnpm, bun, yarn, Volta, Homebrew or mise installed is

@@ -287,6 +287,20 @@ async function main() {
     const review = await until(home, text => /Set up shop/.test(text) && /Passthrough, from/.test(text))
     check('an agent with rules of its own is named', /Shell.*Codex: Passthrough, from their own configuration\. .*secrets included/.test(review ?? ''), String(review).slice(-900))
     await shot('setup-review')
+    await pick('project-env', 'filtered')
+    await until(() => value('project-env'), one => one === 'filtered')
+    asked.length = 0
+    answer = false
+    await pick('project-env', '')
+    await until(() => asked.length, count => count > 0, 5000)
+    await sleep(600)
+    check('going back to the usual asks when it loosens one, and a no keeps it', /Codex: .*secrets included/.test(asked.join()) && await value('project-env') === 'filtered', asked.join())
+    answer = true
+    await click('allow-none')
+    await until(() => running.state().setup.edit.join(), text => text === '', 5000)
+    await click('allow-all')
+    await until(() => running.state().setup.edit.join(), text => text !== '', 5000)
+    check('Allow all leaves the folded files alone', running.state().setup.edit.every(one => one.endsWith('/')) && running.state().setup.edit.includes('src/'), running.state().setup.edit.join())
     await click('setup-done')
     const five = await open('home-start-shell')
     const env5 = await five.do('cat .env server/.env')

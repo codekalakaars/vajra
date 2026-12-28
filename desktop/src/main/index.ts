@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from './app.js'
 import { OpenedProjects } from './projects.js'
 import { joinPaths } from './tools.js'
-import { choicesFolder, findUsable, loginShellPath } from './vajra.js'
+import { choicesFolder, findUsable, grantedPlaces, loginShellPath } from './vajra.js'
 
 try {
   prepare()
@@ -24,8 +24,8 @@ if (!app.requestSingleInstanceLock()) {
     // Started from the applications menu, the app has none of what a shell's own files add to PATH.
     const env = { ...process.env, PATH: joinPaths(process.env.PATH ?? '', await loginShellPath(process.env)) }
     const dataDir = choicesFolder(env, homedir())
-    // Not from a project: an agent there could have made it.
-    const find = () => findUsable(env, new OpenedProjects(join(dataDir, 'projects.json')).paths)
+    // Not from where agents may write: one of them could have made it.
+    const find = () => findUsable(env, [...new OpenedProjects(join(dataDir, 'projects.json')).paths, ...grantedPlaces(env, homedir())])
     const running = await startApp({
       ...await find(),
       find,
