@@ -307,14 +307,15 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
           }
           return adapter.keeps === undefined || adapter.keeps(event)
         }
+        const deadline = Date.now() + request.minutes * (options.minuteMs ?? 60_000)
         let take: ((line: string) => void) | null = null
         const early: string[] = []
         let shared: SharedRun | null = null
         if (shares) {
-          // Getting it ready may take as long as the run itself may.
+          // Getting it ready is part of the time the run was given.
           const wait = new AbortController()
           let late = false
-          const limit = setTimeout(() => { late = true; wait.abort() }, request.minutes * (options.minuteMs ?? 60_000))
+          const limit = setTimeout(() => { late = true; wait.abort() }, deadline - Date.now())
           terminate = () => { wait.abort() }
           if (stopped) wait.abort()
           try {
@@ -333,7 +334,7 @@ export function createRunner(options: RunnerOptions): (job: { id: string; reques
         const ran = await session([
           'run', '--headless', '--stop-with-parent', '--no-config-grants', '--lock-agent-settings', ...(sameKind || shares ? ['--agent-apart'] : []), ...(login === null ? [] : ['--agent-login-fd', '3']), ...[options.project, ...(options.keepOut ?? []).filter(path => !readable.has(path)), ...kept.keepOut].flatMap(path => ['--keep-out', path]), ...kept.unchanged.flatMap(path => ['--keep-unchanged', path]), '--project', work, '--policy', policy, '--agent', request.agent, '--name', `helper-${id}`,
           '--', ...(shares ? HANDS_COMMAND : adapter.command(request.model, taskFile)),
-        ], request.minutes * (options.minuteMs ?? 60_000), login, { line }, shares ? NO_CODEX_KEYS(places.env) : {}, shared === null ? null : { run: shared, feed: to => { take = to; for (const text of early.splice(0)) to(text) } })
+        ], Math.max(0, deadline - Date.now()), login, { line }, shares ? NO_CODEX_KEYS(places.env) : {}, shared === null ? null : { run: shared, feed: to => { take = to; for (const text of early.splice(0)) to(text) } })
         shared?.stop()
         // Said at once when the session is gone: its end is the end of the run.
         const unfinished = shared === null ? null : await shared.done

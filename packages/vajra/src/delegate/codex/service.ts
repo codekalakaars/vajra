@@ -77,6 +77,8 @@ export async function runService(env: NodeJS.ProcessEnv = process.env, idleMs = 
       note(`the check of ${now} failed: ${wrong}`)
       throw new Error(`this version of Codex cannot be used for helpers safely (${wrong.split('\n')[0]}); update Vajra, or use a Codex version that works with it`)
     }
+    // Everyone may have been stopped during the check. The sign-in is not used for nobody.
+    if (runs.size === 0) throw new Error('no helper waits for the shared Codex any more')
     brain = await Brain.start({ home, env })
     key = now
     const mine = brain

@@ -282,9 +282,11 @@ test('the defaults shown are the ones for every project, and only known values a
 
 test('an agent whose own section or preset differs from the defaults is named', async t => {
   const { root, program } = setUp(t)
-  const shown = (preset, env) => `config: x\npreset: ${preset} (source: default)\ntracing: exec (source: built-in)\nnetwork.mode: restricted (built-in default) (source: built-in)\nenv.mode: ${env} (source: built-in)\noverload.enabled: false (source: claude)\n`
+  const shown = (preset, env) => `config: x\npreset: ${preset} (source: default)\ntracing: exec (source: built-in)\nclipboardImages: off (source: built-in)\nnetwork.mode: restricted (built-in default) (source: built-in)\nenv.mode: ${env} (source: built-in)\noverload.enabled: false (source: claude)\n`
   const review = readRules(shown('review', 'passthrough'))
-  assert.deepEqual(review, { preset: 'review', values: { network: 'restricted', env: 'passthrough', tracing: 'exec', overloadGuard: 'off' } })
+  assert.deepEqual(review, { preset: 'review', values: { network: 'restricted', env: 'passthrough', clipboardImages: 'off', tracing: 'exec', overloadGuard: 'off' } })
+  assert.equal(readRules('preset: review (source: x)\n'), null, 'half an answer is none')
+  assert.equal(readRules(shown('review', 'something-new')), null)
   assert.equal(readRules('vajra: refusing'), null)
   const row = (name, value, own = null) => ({ name, label: name, about: '', values: [], value, risk: null, own, inherited: value })
   const rules = [{ name: 'Claude Code', rules: review }, { name: 'Codex', rules: review }, { name: 'Shell', rules: readRules(shown('balanced', 'filtered')) }]
@@ -295,7 +297,7 @@ test('an agent whose own section or preset differs from the defaults is named', 
   assert.deepEqual([riskOfChange(rows[0], null), riskOfChange(rows[1], null), riskOfChange(rows[2], 'filtered')], [null, null, null])
   assert.match(riskOfChange(rows[0], 'passthrough'), /secrets included/)
   assert.match(riskOfChange({ ...row('env', 'passthrough', 'filtered'), value: 'filtered', inherited: 'passthrough', usual: [] }, null), /secrets included/)
-  const vajra = program(join(root, 'vajra'), 'echo "preset: $4 (source: x)"')
+  const vajra = program(join(root, 'vajra'), `cat <<END\n${shown('$4', 'filtered')}END`)
   assert.deepEqual([(await agentRules(vajra, {}, root, 'shell')).preset, (await agentRules(vajra, {}, root, 'codex')).preset], ['default', 'codex'])
   assert.equal(await agentRules(program(join(root, 'bad'), 'echo "preset: review"; exit 125'), {}, root, 'codex'), null)
 })

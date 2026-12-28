@@ -162,6 +162,23 @@ test('a stop or the time limit also ends a helper whose shared Codex never gets 
   assert.ok(Date.now() - began < 5000)
 })
 
+test('starting the shared Codex is part of a helper\'s time, and nothing is started for one that was stopped', options, async t => {
+  const f = fixture(t)
+  // The try-out is the one that runs without the sign-in; it is made slow.
+  writeFileSync(join(f.bin, 'codex'), `#!/bin/sh\ncase " $* " in *" app-server -c "*) sleep 2;; esac\nexec ${quote(process.execPath)} "$(dirname "$0")/codex.mjs" "$@"\n`, { mode: 0o755 })
+  const stopped = f.helper('x')
+  await delay(1000)
+  stopped.stop()
+  assert.equal((await stopped.done).kind, 'stopped')
+  await delay(4000)
+  assert.equal(existsSync(join(f.brain, 'seen')), false, 'the sign-in was not used')
+  // The start takes over two seconds and the task four: either alone fits into five, both do not.
+  const began = Date.now()
+  const late = await f.helper('sleep 4; echo done', { minutes: 5 / 60 }).done
+  assert.equal(late.kind, 'limit', late.message)
+  assert.ok(Date.now() - began < 7000)
+})
+
 test('a stopped helper and one out of time end alone, and what they did is not handed on', options, async t => {
   const f = fixture(t)
   const lasting = f.helper('sleep 6; echo LASTED', { folder: 'b/' })

@@ -492,7 +492,9 @@ export function readRules(output: string): AgentRules | null {
   if (preset === undefined) return null
   const enabled = line('overload.enabled')
   const found = { network: line('network.mode'), env: line('env.mode'), clipboardImages: line('clipboardImages'), tracing: line('tracing'), overloadGuard: enabled === 'true' ? 'on' : enabled === 'false' ? 'off' : undefined }
-  return { preset, values: Object.fromEntries(Object.entries(found).filter(([name, value]) => isDefault(name, value))) }
+  // One that is missing or not understood could be the looser one.
+  if (!Object.entries(found).every(([name, value]) => isDefault(name, value))) return null
+  return { preset, values: found as Partial<Record<DefaultName, string>> }
 }
 
 /** `at` is the project's folder. A plain shell follows the default section. */

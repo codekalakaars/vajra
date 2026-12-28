@@ -639,10 +639,10 @@ export function refuseOwnPlaces(bwrapArgs: readonly string[], projectRoot: strin
   for (const [index, flag] of bwrapArgs.slice(0, end < 0 ? undefined : end).entries()) {
     if (flag !== '--bind' && flag !== '--ro-bind') continue
     const source = realPathAnywhere(bwrapArgs[index + 1] as string)
-    // The sign-in for Codex helpers and the socket beside it: not a part of that folder either, however it comes in, but for the one session that is that Codex.
-    if (!holds(projectRoot, service) && (holds(source, service) || holds(service, source)) && !(forHelpers && source === signIn)) refuse('could reach the sign-in kept for Codex helpers', source, 'XDG_STATE_HOME')
     // Reading is enough here: a control socket answers whoever can open it.
     if (records.some(place => holds(source, place) || (flag === '--bind' && holds(place, source))) || (flag === '--bind' && source !== projectRoot && along.records.some(place => holds(source, place)))) refuse(`could reach Vajra's records and control sockets in ${displaySafe(dirname(records[0] as string))}`, source, 'XDG_STATE_HOME')
+    // The sign-in for Codex helpers and the socket beside it: not a part of that folder either, however it comes in, but for the one session that is that Codex.
+    if (!holds(projectRoot, service) && (holds(source, service) || holds(service, source)) && !(forHelpers && source === signIn)) refuse('could reach the sign-in kept for Codex helpers', source, 'XDG_STATE_HOME')
     // The project itself is mounted whole and is never writable as a whole; each part that is has a mount of its own.
     if (flag === '--bind' && source !== projectRoot && along.settings.some(place => holds(source, place))) refuse(`could change Vajra's settings in ${displaySafe(settings)}`, source, 'XDG_CONFIG_HOME')
   }
