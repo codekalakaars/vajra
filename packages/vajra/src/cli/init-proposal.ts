@@ -1,5 +1,5 @@
 import { MAX_PROTECTED_NAMES } from '../view/plan.js'
-import { lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
+import { accessSync, constants, lstatSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ECOSYSTEMS } from '../ecosystems/index.js'
 import { AGENTS } from '../guard/agents.js'
@@ -47,6 +47,11 @@ function entryIsRealFile(entry: Dirent, absPath: string): boolean {
   return isRealFile(absPath)
 }
 
+function couldOpen(folder: string): boolean {
+  try { if (lstatSync(folder).uid === process.getuid?.()) return true } catch { return false }
+  try { accessSync(folder, constants.X_OK); return true } catch { return false }
+}
+
 function ecosystemsDetectedAt(absDir: string) {
   let entries: Dirent[]
   try { entries = readdirSync(absDir, { withFileTypes: true }) } catch { return [] }
@@ -84,8 +89,21 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
   const dirs = new Set(rootEntries.filter(entry => entryIsDirectory(entry, join(root, entry.name))).map(entry => entry.name))
 
   const secrets: string[] = []
+  const closed = new Set<string>()
   const findSecrets = (folder: string, rel: string): void => {
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(folder, { withFileTypes: true })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      // Gone since its parent was listed.
+      if (rel !== '' && code === 'ENOENT') return
+      if (rel === '' || (code !== 'EACCES' && code !== 'EPERM')) throw error
+      // What is in it is unknown, so it is hidden like a secret where the agent could still get in: by opening it up as its owner, or by a name it knows. An agent can make such a folder itself, and the scan ending there would show every secret of the next session.
+      if (couldOpen(folder)) { closed.add(`${rel}/`); secrets.push(`${rel}/`) }
+      return
+    }
+    for (const entry of entries) {
       const name = entry.name
       const path = rel ? `${rel}/${name}` : name
       if (name === '.git' || name === 'node_modules' || name === 'target') continue
@@ -109,7 +127,7 @@ export function detectProject(root: string, options: { agentPresets?: readonly s
   const uniqueSecrets = [...new Set(secrets)]
   for (const secret of uniqueSecrets) {
     paths[secret] = { read: false }
-    reasons.set(secret, 'Possible secret; hidden from the confined shell.')
+    reasons.set(secret, closed.has(secret) ? 'Cannot be looked into for secrets; hidden from the confined shell.' : 'Possible secret; hidden from the confined shell.')
   }
   const withoutSlash = (secret: string): string => secret.replace(/\/$/, '')
   const rootSecretList = uniqueSecrets.filter(secret => !withoutSlash(secret).includes('/')).sort()

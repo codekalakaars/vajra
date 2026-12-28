@@ -360,13 +360,14 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   let ecosystems: InitProposal | null = options.detected?.proposal ?? null
   let detectionDone = options.detected?.done ?? false
   let detectedPresets: (string | undefined)[] | null = options.detected?.presets ?? (detectionDone ? (ecosystems?.detectedEcosystems.map(found => found.preset) ?? []) : null)
+  let detectionError: unknown = null
   const fullDetection = (): InitProposal | null => {
     if (!detectionDone) {
       detectionDone = true
       try {
         ecosystems = timingMeasure('detect-project', () => detectProject(projectRoot, { agentPresets }))
         detectedPresets = ecosystems.detectedEcosystems.map(found => found.preset)
-      } catch {   ecosystems = null; detectedPresets = [] }
+      } catch (error) { detectionError = error; ecosystems = null; detectedPresets = [] }
     }
     return ecosystems
   }
@@ -383,10 +384,16 @@ export function loadLaunchPolicy(projectRoot: string, options: LaunchPolicyOptio
   const cliNetwork = options.networkMode === 'open' ? { mode: 'open' } : undefined
   const standardRestricted = (): Record<string, unknown> => (userNetwork?.mode === 'restricted' ? userNetwork : defaultNet()) as unknown as Record<string, unknown>
 
+  // Without the scan nothing would be hidden and the environment passed on whole, so there is no falling back.
+  const balanced = (): Record<string, unknown> => {
+    const proposal = fullDetection()
+    if (proposal === null) throw new Error(`vajra: the project could not be searched for secrets to hide${detectionError === null ? '' : ` (${detectionError instanceof Error ? detectionError.message : String(detectionError)})`}; refusing to start`)
+    return proposal.policy as unknown as Record<string, unknown>
+  }
   // The standing policy: what this session has apart from anything typed for one run. It starts from the chosen policy (or the preset) and fills only the keys that policy leaves out from the configuration and the built-in defaults; a key it states is never changed.
   const standing: Record<string, unknown> = hasSessionPolicy
     ? clonePlain(given)
-    : clonePlain(effectivePreset === 'balanced' ? (fullDetection()?.policy ?? { version: 1 }) : { version: 1 })
+    : clonePlain(effectivePreset === 'balanced' ? balanced() : { version: 1 })
   // Validated as the loader would, so a refused rule stops here with its own message, and the parsed pieces below start from what was written.
   const written = loadProjectPolicy(projectRoot, {}, new Set(), standing)
   let overloadGuardNote: string | null = null

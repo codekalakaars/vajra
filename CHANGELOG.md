@@ -37,6 +37,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A folder that cannot be read no longer uncovers secrets.** With one in the project,
+  the search for secrets failed and the session started with nothing hidden and the
+  whole environment. Now such a folder is hidden itself, and if the search fails for
+  another reason Vajra refuses to start.
 - **A project with thousands of files at its top starts.** Over about 3,000 it failed
   with an error of bubblewrap. New files then need a folder opened with `--allow-edit`.
 - **`--deny-read` works on a folder at the top of a project.** In a project without a

@@ -90,6 +90,10 @@ There is no implicit checkout file and no sticky trust.
 | `delete` | Remove what is directly in it (not the folder) | Not allowed alone |
 | `create` | Make new files and folders directly in it, and change or remove **only those** made this session | Not for files |
 
+**What the default policy hides.** Files that look like secrets, and any folder that
+cannot be read to look for them, when the agent could still open it. If the project
+cannot be searched, the session does not start.
+
 **`create`** is for "add files, but do not touch the existing ones". Use
 `"default": { "create": true }` for the project root. `write` already includes
 it.
