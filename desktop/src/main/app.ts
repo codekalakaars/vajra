@@ -19,7 +19,7 @@ import { Sessions } from './sessions.js'
 import { agentRules, commandFor, decideUpdate, defaults, helperSignIn, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, riskOfChange, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { busyPorts, gitAbove, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
-import { AGENTS, checkProject, checkSavedProject, grantedPlaces, holdProject, inTheWay, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
+import { AGENTS, changeable, checkProject, checkSavedProject, grantedPlaces, holdProject, inTheWay, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
@@ -453,7 +453,7 @@ export async function startApp(host: AppHost) {
     try {
       const { at, release } = holdProject(project)
       try {
-        checkSavedProject(project, programs, host.appRoot, host.dataDir, host.self?.file)
+        checkSavedProject(project, programs, host.appRoot, host.dataDir, ownFiles())
         const env = projectEnv(project)
         // Those not offered here too: a setting of the project counts for them on the command line.
         const [proposed, settings, ...rules] = await Promise.all([proposal(programs.vajra, env, at), projectDefaults(programs.vajra, env, at), ...AGENTS.map(agent => agentRules(programs.vajra, env, at, agent))])
@@ -551,7 +551,7 @@ export async function startApp(host: AppHost) {
   async function pickProject(programs: Programs): Promise<string | null> {
     const folder = await host.chooseFolder(window)
     if (folder === null || closed) return null
-    const project = checkProject(folder, programs, host.appRoot, host.dataDir, host.self?.file)
+    const project = checkProject(folder, programs, host.appRoot, host.dataDir, ownFiles())
     saved(projects.open(project))
     current = project
     return project
@@ -656,8 +656,7 @@ export async function startApp(host: AppHost) {
       if (project === null) return null
       const folder = holdProject(project)
       release = folder.release
-      if (self !== null && grantedPlaces(host.env, homedir()).some(place => isInside(self.file, place))) throw new Error(inTheWay(self.file))
-      checkSavedProject(project, programs, host.appRoot, host.dataDir, host.self?.file)
+      checkSavedProject(project, programs, host.appRoot, host.dataDir, ownFiles())
       if (!projects.paths.includes(project)) saved(projects.open(project))
       const chosen = projects.setup(project)
       // The first session here has them; another one runs beside it without.
@@ -666,6 +665,8 @@ export async function startApp(host: AppHost) {
       if (busy.length > 0 && !beside) host.tell(window, `Something else on this machine uses port ${busy.join(' and ')}, so this session starts without it.`)
       const setup = { ...chosen, publish: chosen.publish.filter(port => !busy.includes(port)) }
       const env = projectEnv(project)
+      const exposed = await changeable(programs.vajra, env, emptyFolder, ownFiles())
+      if (exposed !== null) throw new Error(inTheWay(exposed))
       const rules = await agentRules(programs.vajra, env, folder.at, agent)
       if (rules === null) throw new Error('Vajra could not read its configuration, so nothing was started. "vajra config validate" in a terminal says why.')
       // The setup page shows these as hidden, and only the balanced preset hides them by itself.
@@ -832,6 +833,11 @@ export async function startApp(host: AppHost) {
   async function restartToUpdate(): Promise<void> {
     if (self === null || updater?.state.status !== 'ready') return
     await leave('Restart', () => self.restart())
+  }
+
+  /** What no session may change: the AppImage, and the menu entry that starts it. */
+  function ownFiles(): string[] {
+    return self === null ? [] : [self.file, ...(menu === 'ours' || menu === 'moved' ? [self.menu.entry] : [])]
   }
 
   function changeMenu(add: boolean): void {

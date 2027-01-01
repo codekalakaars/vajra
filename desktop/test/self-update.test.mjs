@@ -1,11 +1,12 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isNewer, readRelease, runningAppImage, SelfUpdater } from '../dist/main/self-update.js'
-import { makeKey, newPassphrase, signRelease } from '../scripts/release-update.mjs'
+import { freshStart, isNewer, readRelease, runningAppImage, SelfUpdater } from '../dist/main/self-update.js'
+import { makeKey, newPassphrase, readArchive, signRelease } from '../scripts/release-update.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'vajra-self-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -258,21 +259,60 @@ test('what the release script signs is what the app accepts', async () => {
   const image = join(folder, 'Vajra-Desktop-1.2.0-x86_64.AppImage')
   writeFileSync(image, fresh)
   const signer = join(folder, 'signer')
-  const words = 'twelve letters'
-  assert.throws(() => makeKey(signer, 'too short', settings), /at least 12/)
+  const words = 'sixteen letters or more'
+  assert.throws(() => makeKey(signer, 'twelve chars', settings), /at least 16/)
   makeKey(signer, words, settings)
   assert.equal(statSync(signer).mode & 0o777, 0o600)
-  assert.match(readFileSync(signer, 'utf-8'), /ENCRYPTED/)
+  const kept = readFileSync(signer, 'utf-8')
+  assert.equal(JSON.parse(kept).kdf.N >= 2 ** 17, true)
+  assert.doesNotMatch(kept, /PRIVATE/)
   assert.throws(() => makeKey(signer, words, settings), /EEXIST/)
   const { feed, keys } = JSON.parse(readFileSync(settings, 'utf-8'))
   assert.equal(feed, 'https://example.invalid/latest.json')
   assert.equal(keys.length, 1)
-  await assert.rejects(signRelease(image, signer, 'the wrong words', settings), /cannot be opened/)
-  const latest = readFileSync(await signRelease(image, signer, words, settings), 'utf-8')
+  const inside = (change = {}) => async () => ({ name: 'vajra-desktop', version: '1.2.0', keys, ...change })
+  const signIt = (secret = words, look = inside()) => signRelease(image, signer, secret, settings, look)
+  await assert.rejects(signIt('the wrong words'), /cannot be opened/)
+  writeFileSync(signer, kept.replace(/"data": "./, found => found.endsWith('A') ? `${found.slice(0, -1)}B` : `${found.slice(0, -1)}A`))
+  await assert.rejects(signIt(), /cannot be opened/)
+  writeFileSync(signer, kept)
+  // An old build under a new name, another program, and a build that could take no later update.
+  await assert.rejects(signIt(words, inside({ version: '1.1.0' })), /is version 1\.1\.0/)
+  await assert.rejects(signIt(words, inside({ name: 'other' })), /is not the Vajra app/)
+  await assert.rejects(signIt(words, inside({ keys: [] })), /does not have the key/)
+  await assert.rejects(signRelease(image, signer, words, settings), /is not an AppImage/)
+  assert.equal(existsSync(join(folder, 'latest.json')), false)
+  const latest = readFileSync(await signIt(), 'utf-8')
   assert.deepEqual(readRelease(latest, keys), { version: '1.2.0', url: 'https://github.com/codekalakaars/vajra/releases/download/desktop-v1.2.0/Vajra-Desktop-1.2.0-x86_64.AppImage', size: fresh.length, sha512: good.sha512 })
   // Signed with a key the app does not have.
   writeFileSync(settings, JSON.stringify({ feed, keys: [stranger.known] }))
-  await assert.rejects(signRelease(image, signer, words, settings), /would refuse it/)
+  await assert.rejects(signIt(words, inside({ keys: [...keys, stranger.known] })), /would refuse it/)
   assert.equal(existsSync(join(folder, 'latest.json')), false)
   await assert.rejects(newPassphrase(async question => question.startsWith('New') ? words : 'something else'), /differ/)
+})
+
+test('a file is read out of the app\'s archive', () => {
+  const content = Buffer.from('{"version":"1.2.0"}')
+  const header = Buffer.from(JSON.stringify({ files: { 'a.txt': { size: 3, offset: '0' }, dist: { files: { 'x.json': { size: content.length, offset: '3' } } } } }))
+  const padded = Buffer.concat([header, Buffer.alloc((4 - header.length % 4) % 4)])
+  const sizes = Buffer.alloc(16)
+  for (const [at, value] of [[0, 4], [4, padded.length + 8], [8, padded.length + 4], [12, header.length]]) sizes.writeUInt32LE(value, at)
+  const archive = Buffer.concat([sizes, padded, Buffer.from('abc'), content])
+  assert.equal(readArchive(archive, 'dist/x.json').toString(), content.toString())
+  assert.equal(readArchive(archive, 'a.txt').toString(), 'abc')
+  assert.throws(() => readArchive(archive, 'dist/missing'), /has no dist\/missing/)
+})
+
+test('a fresh start holds none of this program\'s open files', () => {
+  const folder = mkdtempSync(join(root, 'start-'))
+  const program = join(folder, 'a "strange" $name')
+  writeFileSync(program, '#!/bin/sh\nls -l /proc/$$/fd > "${0%/*}/open"\n')
+  chmodSync(program, 0o755)
+  // Enough open files to reach two digits, as an AppImage's own pipe can have.
+  const stdio = ['ignore', 'ignore', 'ignore', ...Array(20).fill('pipe')]
+  spawnSync(...freshStart(program), { stdio })
+  // The shell that runs the script has files of its own open, but no pipe.
+  const open = readFileSync(join(folder, 'open'), 'utf-8')
+  assert.match(open, / 1 -> /)
+  assert.doesNotMatch(open, /pipe:|socket:/)
 })

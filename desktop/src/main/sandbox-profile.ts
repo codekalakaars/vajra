@@ -9,14 +9,18 @@ profile vajra-desktop-appimage /tmp/.mount_*/AppRun flags=(unconfined) {
   userns,
 }
 `
-/** Run by root with the profile as its argument, so root reads no file another program could change. */
+/**
+ * Run by root with the profile as its argument, so root reads no file another program could change. It is
+ * loaded from a new file, which takes the place of an earlier one only then. AppArmor skips names with a dot.
+ */
 export const INSTALL = `set -e
 umask 022
-printf '%s' "$1" > ${PROFILE_PATH}
-if ! apparmor_parser -r ${PROFILE_PATH}; then
-  rm -f ${PROFILE_PATH}
-  exit 1
-fi`
+new=$(mktemp /etc/apparmor.d/.vajra-XXXXXXXX)
+trap 'rm -f "$new"' EXIT
+printf '%s' "$1" > "$new"
+chmod 644 "$new"
+apparmor_parser -r "$new"
+mv -f "$new" ${PROFILE_PATH}`
 
 export const BY_HAND = `sudo tee ${PROFILE_PATH} > /dev/null <<'EOF'
 ${PROFILE}EOF

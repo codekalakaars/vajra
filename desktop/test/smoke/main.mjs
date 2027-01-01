@@ -631,7 +631,7 @@ async function main() {
       writeFileSync(configFile, JSON.stringify({ ...before, default: { ...before.default, grants: { write: [dirname(appFile)] } } }))
       const saidBefore = messages.length
       const exposed = await running.newSession('shell')
-      check('no session starts that could change the app itself', exposed === null && /agents could change there/.test(messages.slice(saidBefore).join()), messages.slice(saidBefore).join())
+      check('no session starts that could change the app itself', exposed === null && /Agents could change this app/.test(messages.slice(saidBefore).join()), messages.slice(saidBefore).join())
       writeFileSync(configFile, config)
     }
 

@@ -2,7 +2,7 @@
 // modes, and their files checked: installed with a file others could change, any program on the machine
 // could change the app.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -72,6 +72,7 @@ function main() {
     copyFileSync(made, kept)
     chmodSync(kept, 0o755)
     process.stdout.write(`${kept}\n`)
+    if ((statSync(kept).mode & 0o022) !== 0) process.stdout.write('Others on this machine could change that copy, because its drive keeps no Unix permissions. To use it here, copy it to your home folder first.\n')
   } finally {
     rmSync(work, { recursive: true, force: true })
   }

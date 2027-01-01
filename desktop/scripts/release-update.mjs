@@ -2,7 +2,8 @@
 //   node scripts/release-update.mjs key <file>              a new key; its public half goes to update.json
 //   node scripts/release-update.mjs sign <AppImage> <file>  writes latest.json beside the AppImage
 // The app must be built first: a release is read back with the app's own code.
-import { createHash, createPrivateKey, generateKeyPairSync, sign as signBytes } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, scryptSync, sign as signBytes } from 'node:crypto'
 import { createReadStream, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -11,12 +12,34 @@ import { fileURLToPath } from 'node:url'
 
 const UPDATE_FILE = fileURLToPath(new URL('../update.json', import.meta.url))
 const DOWNLOADS = 'https://github.com/codekalakaars/vajra/releases/download'
-const MIN_PASSPHRASE = 12
+const MIN_PASSPHRASE = 16
+/** Slow on purpose: about half a second and 256 MiB for each guess at the passphrase. OpenSSL's own encrypted files take far less. */
+const KDF = { name: 'scrypt', N: 2 ** 18, r: 8, p: 1 }
 
 function readSettings(updateFile) {
   const settings = JSON.parse(readFileSync(updateFile, 'utf-8'))
   if (!Array.isArray(settings?.keys)) throw new Error(`${updateFile} has no list of keys`)
   return settings
+}
+
+function cipherKey(passphrase, { N, r, p }, salt) {
+  return scryptSync(passphrase.normalize(), salt, 32, { N, r, p, maxmem: 512 * 1024 * 1024 })
+}
+
+function lock(secret, passphrase) {
+  const [salt, iv] = [randomBytes(16), randomBytes(12)]
+  const cipher = createCipheriv('aes-256-gcm', cipherKey(passphrase, KDF, salt), iv)
+  const data = Buffer.concat([cipher.update(secret), cipher.final()])
+  const text = Object.fromEntries(Object.entries({ salt, iv, tag: cipher.getAuthTag(), data }).map(([name, bytes]) => [name, bytes.toString('base64')]))
+  return `${JSON.stringify({ about: 'Signs updates of Vajra Desktop. Encrypted with a passphrase.', kdf: KDF, cipher: 'aes-256-gcm', ...text }, null, 2)}\n`
+}
+
+function unlock(text, passphrase) {
+  const { kdf, ...rest } = JSON.parse(text)
+  const [salt, iv, tag, data] = ['salt', 'iv', 'tag', 'data'].map(name => Buffer.from(rest[name], 'base64'))
+  const decipher = createDecipheriv('aes-256-gcm', cipherKey(passphrase, kdf, salt), iv, { authTagLength: 16 })
+  decipher.setAuthTag(tag)
+  return Buffer.concat([decipher.update(data), decipher.final()])
 }
 
 /** Makes a signing pair and returns the public half. The private half is only ever written encrypted. */
@@ -25,10 +48,10 @@ export function makeKey(file, passphrase, updateFile = UPDATE_FILE) {
   const settings = readSettings(updateFile)
   const pair = generateKeyPairSync('ed25519', {
     publicKeyEncoding: { type: 'spki', format: 'der' },
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase },
+    privateKeyEncoding: { type: 'pkcs8', format: 'der' },
   })
   const key = pair.publicKey.toString('base64')
-  writeFileSync(file, pair.privateKey, { mode: 0o600, flag: 'wx', flush: true })
+  writeFileSync(file, lock(pair.privateKey, passphrase), { mode: 0o600, flag: 'wx', flush: true })
   try {
     writeFileSync(updateFile, `${JSON.stringify({ ...settings, keys: [...settings.keys, key] }, null, 2)}\n`)
   } catch (error) {
@@ -39,10 +62,10 @@ export function makeKey(file, passphrase, updateFile = UPDATE_FILE) {
 }
 
 function openKey(file, passphrase) {
-  const pem = readFileSync(file, 'utf-8')
+  const text = readFileSync(file, 'utf-8')
   let key
   try {
-    key = createPrivateKey({ key: pem, passphrase })
+    key = createPrivateKey({ key: unlock(text, passphrase), type: 'pkcs8', format: 'der' })
   } catch {
     throw new Error(`${file} cannot be opened: the passphrase is wrong, or it is not a signing key`)
   }
@@ -60,14 +83,43 @@ async function measure(file) {
   return { size, sha512: hash.digest('hex') }
 }
 
+/** One file out of an asar archive, the form Electron apps are packed in. */
+export function readArchive(archive, path) {
+  const start = 8 + archive.readUInt32LE(4)
+  const header = JSON.parse(archive.subarray(16, 16 + archive.readUInt32LE(12)).toString())
+  const found = path.split('/').reduce((folder, name) => folder?.files?.[name], header)
+  if (typeof found?.offset !== 'string') throw new Error(`the app has no ${path}`)
+  const from = start + Number(found.offset)
+  return archive.subarray(from, from + found.size)
+}
+
+/** What an AppImage really is, whatever its name says. It is started only to ask where its contents begin. */
+async function lookInside(appImage) {
+  let archive
+  try {
+    const offset = execFileSync(appImage, ['--appimage-offset'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    archive = execFileSync('unsquashfs', ['-cat', '-o', offset, appImage, 'resources/app.asar'], { maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    throw new Error(`${basename(appImage)} is not an AppImage that can be read (this needs unsquashfs)`)
+  }
+  const { name, version } = JSON.parse(readArchive(archive, 'package.json').toString())
+  return { name, version, keys: JSON.parse(readArchive(archive, 'dist/update.json').toString()).keys }
+}
+
 /** Writes latest.json beside the AppImage and returns its path. It is kept only when the app would accept it. */
-export async function signRelease(appImage, file, passphrase, updateFile = UPDATE_FILE) {
+export async function signRelease(appImage, file, passphrase, updateFile = UPDATE_FILE, look = lookInside) {
   const { readRelease, SIGNED_PREFIX } = await import('../dist/main/self-update.js')
   const name = basename(appImage)
   const version = /^Vajra-Desktop-(\d+\.\d+\.\d+)-x86_64\.AppImage$/.exec(name)?.[1]
   if (version === undefined) throw new Error(`${name} is not named Vajra-Desktop-X.Y.Z-x86_64.AppImage`)
   const key = openKey(file, passphrase)
   const { size, sha512 } = await measure(appImage)
+  const inside = await look(appImage)
+  if (inside.name !== 'vajra-desktop') throw new Error(`${name} is not the Vajra app`)
+  if (inside.version !== version) throw new Error(`${name} is version ${inside.version} inside: build it again`)
+  // Without this, whoever takes the update could take no other after it.
+  const known = createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64')
+  if (!inside.keys.includes(known)) throw new Error(`${name} does not have the key it would be signed with: build it again`)
   const url = `${DOWNLOADS}/desktop-v${version}/${name}`
   const release = JSON.stringify({ product: 'vajra-desktop', arch: 'x64', version, url, size, sha512 })
   const signature = signBytes(null, Buffer.from(SIGNED_PREFIX + release), key).toString('base64')
@@ -75,7 +127,8 @@ export async function signRelease(appImage, file, passphrase, updateFile = UPDAT
   try {
     writeFileSync(latest, `${JSON.stringify({ release, signature }, null, 2)}\n`)
     const read = readRelease(readFileSync(latest, 'utf-8'), readSettings(updateFile).keys)
-    if (read.version !== version || read.url !== url || read.size !== size || read.sha512 !== sha512) throw new Error('it reads back differently')
+    const now = await measure(appImage)
+    if (read.version !== version || read.url !== url || read.size !== now.size || read.sha512 !== now.sha512) throw new Error('it reads back differently')
   } catch (error) {
     rmSync(latest, { force: true })
     throw new Error(`latest.json is not kept, the app would refuse it: ${error.message}`)

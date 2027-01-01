@@ -193,7 +193,7 @@ export function codeFolders(vajra: string): string[] {
 }
 
 /** The folder a session works in, resolved, or an error in words for the person. */
-export function checkProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string, appFile?: string | null): string {
+export function checkProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string, appFiles: readonly string[] = []): string {
   if (!isAbsolute(folder)) throw new Error('The folder must be a full path.')
   let project: string
   try {
@@ -211,7 +211,7 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
   if (dataDir !== undefined && (isInside(dataDir, project) || isInside(project, dataDir))) {
     throw new Error(`That folder holds what this app remembers of your projects (${dataDir}), so an agent there could give itself more. Pick another folder.`)
   }
-  if (appFile != null && isInside(appFile, project)) throw new Error(inTheWay(appFile))
+  for (const file of appFiles) if (isInside(file, project)) throw new Error(inTheWay(file))
   // An agent that could write here could change what the app itself runs.
   if (appRoot !== undefined && (isInside(appRoot, project) || isInside(project, appRoot))) {
     throw new Error(`That folder overlaps this app (${appRoot}), so an agent there could change it. Pick another folder, or start that session from a terminal.`)
@@ -219,9 +219,26 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
   return project
 }
 
-/** For the one file an AppImage is, and which it replaces when it updates. */
-export function inTheWay(appFile: string): string {
-  return `This app is a file that agents could change there (${appFile}). Move it to a folder no agent works in, such as ~/Applications, and start it again.`
+/** For the one file an AppImage is, and its entry in the applications menu, which names the file to start. */
+export function inTheWay(file: string): string {
+  const change = file.endsWith('.desktop') ? 'Remove it from the applications menu in the settings first.' : 'Move it to a folder no agent works in, such as ~/Applications, and start it again.'
+  return `Agents could change this app there (${file}). ${change}`
+}
+
+/**
+ * The first of the app's own `files` that a session of any agent could change, by Vajra's own answer: what an
+ * agent may write comes from its profile too, not only from the person's configuration. Every agent counts,
+ * since one may start another as its helper. Without a clear no, it is yes.
+ */
+export async function changeable(vajra: string, env: Record<string, string>, at: string, files: readonly string[]): Promise<string | null> {
+  const refused = (operation: string, path: string): Promise<boolean> => new Promise(done => {
+    const child = execFile(vajra, ['why', path, '--op', operation, '--agent', 'all'], { env, cwd: at, timeout: 15_000 }, (error, stdout) => {
+      done(error?.code === 1 && / refused$/m.test(String(stdout)))
+    })
+    child.stdin?.end()
+  })
+  const answers = await Promise.all(files.map(async file => (await Promise.all([refused('write', file), refused('create', dirname(file))])).every(Boolean)))
+  return files.find((_file, index) => !answers[index]) ?? null
 }
 
 /** Where the app keeps its own choices: beside Vajra's records, which no session may reach whatever it is granted. */
@@ -272,8 +289,8 @@ export function holdProject(project: string): HeldProject {
  * A folder chosen earlier, checked again. It was saved with every link resolved, so one that now leads
  * elsewhere was changed since, maybe by an agent working in a folder above it.
  */
-export function checkSavedProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string, appFile?: string | null): string {
-  const project = checkProject(folder, programs, appRoot, dataDir, appFile)
+export function checkSavedProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string, appFiles: readonly string[] = []): string {
+  const project = checkProject(folder, programs, appRoot, dataDir, appFiles)
   if (project !== folder) throw new Error(`${folder} is now a link to ${project}. If you want to work there, use "Open project" and pick it.`)
   return project
 }

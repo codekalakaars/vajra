@@ -31,14 +31,14 @@ test('the menu place follows XDG_DATA_HOME when it is absolute, else the home fo
 })
 
 test('the entry has the keys in order and quotes the path as the spec says', () => {
-  const file = '/tmp/a b"c$d`e\\f%g'
+  const file = '/tmp/a b"c$d`e\\fg'
   assert.equal(entryText(file), [
     '[Desktop Entry]',
     'Type=Application',
     'Name=Vajra',
     'Comment=Confined AI agent terminals and the Vajra dashboard',
-    'Exec="/tmp/a b\\\\"c\\\\$d\\\\`e\\\\\\\\f%%g"',
-    'TryExec=/tmp/a b"c$d`e\\\\f%g',
+    'Exec="/tmp/a b\\\\"c\\\\$d\\\\`e\\\\\\\\fg"',
+    'TryExec=/tmp/a b"c$d`e\\\\fg',
     'Icon=vajra-desktop',
     'Terminal=false',
     'Categories=Development;',
@@ -48,8 +48,8 @@ test('the entry has the keys in order and quotes the path as the spec says', () 
   ].join('\n'))
 })
 
-test('a relative path and a path with a control character are refused', () => {
-  for (const file of ['vajra.AppImage', '/tmp/a\u0007b', '/tmp/a\nb', '/tmp/a\u007fb']) {
+test('a relative path and a path with a control character or a percent sign, which desktops read differently, are refused', () => {
+  for (const file of ['vajra.AppImage', '/tmp/a\u0007b', '/tmp/a\nb', '/tmp/a\u007fb', '/tmp/a%fb', '/tmp/a % b']) {
     assert.throws(() => entryText(file), { message: 'That path cannot be put in a menu entry.' }, JSON.stringify(file))
   }
 })

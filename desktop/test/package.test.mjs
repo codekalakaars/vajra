@@ -1,7 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { needed, PROFILE, PROFILE_PATH } from '../dist/main/sandbox-profile.js'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { INSTALL, needed, PROFILE, PROFILE_PATH } from '../dist/main/sandbox-profile.js'
 import { modeProblems } from '../scripts/package.mjs'
 
 test('a package whose files others could change is refused', () => {
@@ -23,4 +27,29 @@ test('the setup says what is really in the way', () => {
   assert.equal(needed(machine({ [PROFILE_PATH]: PROFILE })), 'installed')
   assert.equal(needed(machine({ '/proc/sys/user/max_user_namespaces': '0\n' })), 'namespaces-off')
   assert.equal(needed(machine({ '/proc/sys/kernel/unprivileged_userns_clone': '0\n', [PROFILE_PATH]: PROFILE })), 'namespaces-off')
+})
+
+test('a profile that cannot be installed leaves what was there before', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vajra-profile-'))
+  try {
+    const [etc, bin] = ['etc', 'bin'].map(name => { mkdirSync(join(root, name)); return join(root, name) })
+    const script = INSTALL.replaceAll('/etc/apparmor.d', etc)
+    const parser = body => { writeFileSync(join(bin, 'apparmor_parser'), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, 'apparmor_parser'), 0o755) }
+    const install = () => spawnSync('/bin/sh', ['-c', script, 'sh', PROFILE], { env: { PATH: `${bin}:/usr/bin:/bin` } }).status
+    const file = join(etc, 'vajra-desktop-appimage')
+    parser('exit 1')
+    assert.notEqual(install(), 0)
+    assert.deepEqual(readdirSync(etc), [])
+    writeFileSync(file, 'an earlier one')
+    assert.notEqual(install(), 0)
+    assert.equal(readFileSync(file, 'utf-8'), 'an earlier one')
+    assert.deepEqual(readdirSync(etc), ['vajra-desktop-appimage'])
+    parser('exit 0')
+    assert.equal(install(), 0)
+    assert.equal(readFileSync(file, 'utf-8'), PROFILE)
+    assert.equal(statSync(file).mode & 0o777, 0o644)
+    assert.deepEqual(readdirSync(etc), ['vajra-desktop-appimage'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

@@ -22,8 +22,9 @@ export function menuPlace(env: NodeJS.ProcessEnv, home: string): MenuPlace {
   }
 }
 
+/** A percent sign is written twice in an entry, and GNOME then does not find the program, so there is no right way to write one. */
 function checkPath(file: string): void {
-  if (!isAbsolute(file) || /[\u0000-\u001f\u007f]/.test(file)) throw new Error(BAD_PATH)
+  if (!isAbsolute(file) || /[\u0000-\u001f\u007f%]/.test(file)) throw new Error(BAD_PATH)
 }
 
 /** The general string escaping of the Desktop Entry spec, for the characters a path can hold. */
@@ -35,7 +36,6 @@ function quoteExec(file: string): string {
   let quoted = ''
   for (const ch of file) {
     if (ch === '"' || ch === '`' || ch === '$' || ch === '\\') quoted += `\\${ch}`
-    else if (ch === '%') quoted += '%%'
     else quoted += ch
   }
   return `"${escapeValue(quoted)}"`

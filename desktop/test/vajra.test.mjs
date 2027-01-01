@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { checkProject, checkSavedProject, choicesFolder, findExecutable, findPrograms, findUsable, grantedPlaces, holdProject, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
+import { changeable, checkProject, checkSavedProject, choicesFolder, findExecutable, findPrograms, findUsable, grantedPlaces, holdProject, launchArgs, programsFrom, safePath, sessionEnv, versionProblem } from '../dist/main/vajra.js'
 
 const root = mkdtempSync(join(tmpdir(), 'vajra-desktop-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -122,8 +122,9 @@ test('a folder that overlaps the app itself is refused', () => {
   // An AppImage is one file, and replaces itself when it updates.
   const file = join(folder('downloads'), 'Vajra.AppImage')
   writeFileSync(file, '')
-  assert.throws(() => checkProject(folder('downloads'), { vajra, node }, app, undefined, file), /agents could change there/)
-  assert.equal(checkProject(folder('beside'), { vajra, node }, app, undefined, file), folder('beside'))
+  assert.throws(() => checkProject(folder('downloads'), { vajra, node }, app, undefined, [file]), /Agents could change this app/)
+  assert.throws(() => checkProject(folder('downloads'), { vajra, node }, app, undefined, ['/elsewhere', file]), /Agents could change this app/)
+  assert.equal(checkProject(folder('beside'), { vajra, node }, app, undefined, [file]), folder('beside'))
   assert.equal(checkProject(project, { vajra, node }, app), project)
 })
 
@@ -177,4 +178,18 @@ test('a folder is resolved, and one holding Vajra itself is refused', () => {
   assert.throws(() => checkProject(join(root, 'nothing'), { vajra, node }))
   assert.throws(() => checkProject(vajra, { vajra, node }))
   assert.throws(() => checkProject(root, { vajra, node }), /inside this project/)
+})
+
+test('Vajra itself is asked whether a session could change the app, and no answer counts as yes', async () => {
+  const at = folder('asked')
+  const says = (name, body) => { const file = join(at, name); writeFileSync(file, `#!/bin/sh\n${body}\n`); chmodSync(file, 0o755); return file }
+  const own = ['/apps/Vajra.AppImage']
+  const ask = file => changeable(file, { PATH: '/usr/bin:/bin' }, at, own)
+  assert.equal(await ask(says('no', 'printf "%s: write refused\\n" "$2"; exit 1')), null)
+  assert.equal(await ask(says('yes', 'exit 0')), own[0])
+  assert.equal(await ask(says('broken', 'exit 125')), own[0])
+  assert.equal(await ask(says('silent', 'exit 1')), own[0])
+  assert.equal(await ask(join(at, 'missing')), own[0])
+  // The file is replaced as well as written to.
+  assert.equal(await ask(says('folder', 'case "$*" in *create*) exit 0;; esac; printf "x refused\\n"; exit 1')), own[0])
 })

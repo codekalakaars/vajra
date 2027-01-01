@@ -179,8 +179,10 @@ folder that was checked, even if its path leads elsewhere a moment later.
 As with the dashboard in a browser, other programs running as you, outside
 Vajra, can still act as you.
 
-The app will not work in a folder that holds its own file, nor start a session that
-your configuration lets write there.
+The app will not work in a folder that holds its own file or its entry in the
+applications menu. Before each session it starts, it asks Vajra whether any agent could
+change one of them, and starts nothing if so. A session you start from a terminal is not
+checked for this.
 
 ## Build the package
 
@@ -190,9 +192,10 @@ npm run package
 
 It writes `dist-packages/Vajra-Desktop-<version>-x86_64.AppImage`, and
 `npm run package -- deb` a Debian package. The build sets every file's mode itself and
-refuses to leave a package with a file others could change, because a checkout on a
-drive without Unix permissions would otherwise install one. It needs `unsquashfs`
-(`squashfs-tools`).
+refuses to leave a package with a file in it that others could change, because a checkout
+on a drive without Unix permissions would otherwise install one. On such a drive the
+package itself stays open to others, and the build says so: copy it to your home folder
+before you use it. It needs `unsquashfs` (`squashfs-tools`).
 
 The AppImage starts through `assets/AppRun`, not electron-builder's own launcher, which
 turns the window engine's sandbox off where it is restricted.
@@ -201,7 +204,8 @@ turns the window engine's sandbox off where it is restricted.
 
 Once, make the pair that signs updates. Keep the private file and its passphrase safe
 and backed up, away from any folder an agent can read: whoever has both can give every
-user of the app a new version, and without it no installed copy can be updated.
+user of the app a new version, and without it no installed copy can be updated. Use a
+passphrase made by a password manager.
 
 ```bash
 node scripts/release-update.mjs key <file for the private half>   # adds the public half to update.json; commit that
@@ -209,15 +213,16 @@ node scripts/release-update.mjs key <file for the private half>   # adds the pub
 
 A build from before that says it does not update itself. For each release:
 
-1. Raise `version` in `package.json` and `package-lock.json`, run the checks below, and `npm run package`.
-2. `node scripts/release-update.mjs sign dist-packages/Vajra-Desktop-X.Y.Z-x86_64.AppImage <private file>` writes `latest.json` beside it.
-3. Put the AppImage on a GitHub release tagged `desktop-vX.Y.Z`, not marked as the latest release: that is the command line's.
-4. Copy `latest.json` to `site/public/desktop/latest.json` and merge it to `main`. Installed copies then find it, so do this last.
+1. Raise `version` in `package.json` and `package-lock.json`, run `npm test` and `npm run smoke`, then `npm run package`.
+2. Check that very file with `test/smoke/packaged.mjs` (below), and start it once by hand.
+3. `node scripts/release-update.mjs sign dist-packages/Vajra-Desktop-X.Y.Z-x86_64.AppImage <private file>` writes `latest.json` beside it. It looks inside the file, and refuses one of another version or without the key.
+4. Put the AppImage on a GitHub release tagged `desktop-vX.Y.Z`, not marked as the latest release: that is the command line's.
+5. Copy `latest.json` to `site/public/desktop/latest.json` and merge it to `main`. Installed copies then find it, so do this last.
 
 ## Test it
 
 ```bash
 npm test                                             # no window
 VAJRA_DESKTOP_VAJRA=$(command -v vajra) npm run smoke  # real window and sandbox, no display needed
-VAJRA_DESKTOP_VAJRA=$(command -v vajra) node test/smoke/packaged.mjs dist-packages/*.AppImage   # the built package, not installed; a .deb too
+VAJRA_DESKTOP_VAJRA=$(command -v vajra) node test/smoke/packaged.mjs dist-packages/Vajra-Desktop-X.Y.Z-x86_64.AppImage   # the built package; a .deb too, not installed
 ```

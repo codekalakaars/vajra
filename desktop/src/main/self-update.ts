@@ -2,7 +2,7 @@
 // with the app, and the file on disk is replaced in one step, only by exactly the bytes that were signed.
 
 import { createHash, createPublicKey, verify } from 'node:crypto'
-import { constants, lstatSync, realpathSync, renameSync, unlinkSync, type BigIntStats } from 'node:fs'
+import { constants, existsSync, lstatSync, realpathSync, renameSync, unlinkSync, type BigIntStats } from 'node:fs'
 import { open, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
@@ -29,6 +29,16 @@ export function runningAppImage(vars: Readonly<Record<string, string | undefined
   } catch {
     return null
   }
+}
+
+/**
+ * The command that starts `file` holding none of this program's open files. Among them is the pipe that keeps
+ * this AppImage mounted for as long as anything has it open. Only bash can close numbers above 9.
+ */
+export function freshStart(file: string): [string, string[]] {
+  const bash = existsSync('/bin/bash')
+  const close = `for at in /proc/$$/fd/*; do fd=\${at##*/}; if [ "$fd" -gt 2 ]${bash ? '' : ' && [ "$fd" -lt 10 ]'}; then eval "exec $fd>&-"; fi; done`
+  return [bash ? '/bin/bash' : '/bin/sh', ['-c', `${close}; exec "$0"`, file]]
 }
 
 export interface Release { version: string; url: string; size: number; sha512: string }

@@ -13,7 +13,7 @@ function install(): Promise<string | null> {
     const child = spawn('/usr/bin/pkexec', ['/bin/sh', '-c', INSTALL, 'sh', PROFILE], { cwd: '/', stdio: 'ignore' })
     child.on('error', () => done('This system has no pkexec to ask for your password. Copy the commands and run them in a terminal instead.'))
     // 126 and 127: the password box was closed, or refused.
-    child.on('exit', code => done(code === 0 ? null : code === 126 || code === 127 ? '' : 'AppArmor did not accept the profile, so nothing was changed.'))
+    child.on('exit', code => done(code === 0 ? null : code === 126 || code === 127 ? '' : 'The profile could not be installed. What was there before was kept. Copy the commands and run them in a terminal to see why.'))
   })
 }
 

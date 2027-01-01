@@ -7,21 +7,18 @@ import { fileURLToPath } from 'node:url'
 import { prepare, startApp, type SelfHost } from './app.js'
 import { menuPlace } from './menu-entry.js'
 import { OpenedProjects } from './projects.js'
-import { runningAppImage } from './self-update.js'
+import { freshStart, runningAppImage } from './self-update.js'
 import { setupSandbox } from './setup-sandbox.js'
 import { joinPaths } from './tools.js'
 import { choicesFolder, findUsable, grantedPlaces, loginShellPath } from './vajra.js'
 
 const appImage = app.isPackaged ? runningAppImage(process.env, process.execPath) : null
 
-/**
- * The AppImage as a program of its own: what this start of it left in the environment is not passed on. Nor
- * is the pipe that keeps this one mounted while anything holds it, one of the first files it opened.
- */
+/** The AppImage as a program of its own: what this start of it left in the environment is not passed on. */
 function startAgain(file: string): void {
   app.releaseSingleInstanceLock()
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD'].includes(name)))
-  spawn('/bin/sh', ['-c', 'exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$0"', file], { cwd: homedir(), env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
+  spawn(...freshStart(file), { cwd: homedir(), env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref()
 }
 
 function selfHost(file: string): SelfHost {
