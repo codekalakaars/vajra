@@ -14,7 +14,7 @@ import { addMenuEntry, menuState, removeMenuEntry, type MenuPlace } from './menu
 import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type ProjectRow } from './projects.js'
 import { spawnPty } from './pty.js'
-import { SelfUpdater, type SelfUpdateState } from './self-update.js'
+import { SelfUpdater, type SelfUpdateState, type Trust } from './self-update.js'
 import { Sessions } from './sessions.js'
 import { agentRules, commandFor, decideUpdate, defaults, helperSignIn, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, riskOfChange, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { busyPorts, gitAbove, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
@@ -73,8 +73,8 @@ export interface SelfHost {
   version: string
   file: string
   feed: string
-  /** Whose signature an update needs. With none, the app does not update itself. */
-  keys: readonly string[]
+  /** What an update needs to be believed. With an empty list of keys, the app does not update itself. */
+  trust: Trust
   get?: typeof fetch
   menu: MenuPlace
   icon: string
@@ -159,7 +159,7 @@ export interface BarState {
   checking: boolean
   offline: boolean
   /** The app itself. `own` is null when it was not started from an AppImage. */
-  self: { version: string; own: { signed: boolean; update: SelfUpdateState; automatic: boolean; menu: 'none' | 'ours' | 'other' } | null }
+  self: { version: string; own: { updates: boolean; update: SelfUpdateState; automatic: boolean; menu: 'none' | 'ours' | 'other' } | null }
 }
 
 function webPreferences(extra: Electron.WebPreferences): Electron.WebPreferences {
@@ -218,7 +218,7 @@ export async function startApp(host: AppHost) {
   let hidden = readHidden()
   let automatic = readPrefs().automatic !== false
   const self = host.self ?? null
-  const updater = self === null || self.keys.length === 0 ? null : new SelfUpdater({ version: self.version, file: self.file, feed: self.feed, keys: self.keys, ...(self.get === undefined ? {} : { get: self.get }), changed: () => publish() })
+  const updater = self === null || self.trust.length === 0 ? null : new SelfUpdater({ version: self.version, file: self.file, feed: self.feed, trust: self.trust, ...(self.get === undefined ? {} : { get: self.get }), changed: () => publish() })
   let menu = self === null ? 'other' as const : menuState(self.menu, self.file)
   let selected: number | null = null
   /** Beside a terminal. */
@@ -350,7 +350,7 @@ export async function startApp(host: AppHost) {
       vajraInUse: usable.programs?.vajra ?? null,
       checking,
       offline,
-      self: { version: self?.version ?? app.getVersion(), own: self === null ? null : { signed: updater !== null, update: updater?.state ?? { status: 'idle' }, automatic, menu: menu === 'moved' ? 'ours' : menu } },
+      self: { version: self?.version ?? app.getVersion(), own: self === null ? null : { updates: updater !== null, update: updater?.state ?? { status: 'idle' }, automatic, menu: menu === 'moved' ? 'ours' : menu } },
     }
   }
 

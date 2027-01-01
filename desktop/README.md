@@ -43,9 +43,11 @@ The AppImage updates itself. Shortly after it starts and every six hours it asks
 `vajra.sh` which version is newest, sending nothing about you or your projects,
 downloads a newer one from GitHub and puts it in place of its own file. Your sessions
 keep running; the next start, or **Restart to update** on the bar, uses the new
-version. An update is only taken when it is signed by Vajra's release key, whose public
-half is in the app, and is newer than what you have. The file must be in a folder you
-can write.
+version. An update is only taken when it is newer than what you have, comes from Vajra's
+own releases on GitHub, and has the SHA-512 checksum `vajra.sh` lists for it. Updates are
+not signed yet: the checksum catches a damaged or swapped download, but not someone who
+controls both Vajra's website and its GitHub account. The file must be in a folder you can
+write.
 
 Turn it off with **Update automatically** in **Settings → This app**. The app then only
 says when there is a newer version, and you choose when to download it.
@@ -202,22 +204,35 @@ turns the window engine's sandbox off where it is restricted.
 
 ## Release an update
 
-Once, make the pair that signs updates. Keep the private file and its passphrase safe
-and backed up, away from any folder an agent can read: whoever has both can give every
-user of the app a new version, and without it no installed copy can be updated. Use a
-passphrase made by a password manager.
+For each release:
+
+1. Raise `version` in `package.json` and `package-lock.json`, run `npm test` and `npm run smoke`, then `npm run package`.
+2. Check that very file with `test/smoke/packaged.mjs` (below), and start it once by hand.
+3. `node scripts/release-update.mjs checksum dist-packages/Vajra-Desktop-X.Y.Z-x86_64.AppImage` writes `latest.json` beside it. It looks inside the file, and refuses one of another version.
+4. Put the AppImage on a GitHub release tagged `desktop-vX.Y.Z`, not marked as the latest release: that is the command line's.
+5. Copy `latest.json` to `site/public/desktop/latest.json` and merge it to `main`. Installed copies then find it, so do this last.
+
+The website only ever holds `latest.json`; the AppImage is too large for it.
+
+### Sign updates, later
+
+With a key in `update.json`, a build takes only signed updates. Copies from before it
+still take the first signed version, so nobody has to install again.
+
+Make two pairs: one for every release, and one kept offline that replaces it if it is
+lost or stolen. Each has its own passphrase, made by a password manager. Keep the private
+files away from any folder an agent can read: whoever has one and its passphrase, and can
+change `latest.json`, can give every user of the app a new version.
 
 ```bash
 node scripts/release-update.mjs key <file for the private half>   # adds the public half to update.json; commit that
 ```
 
-A build from before that says it does not update itself. For each release:
-
-1. Raise `version` in `package.json` and `package-lock.json`, run `npm test` and `npm run smoke`, then `npm run package`.
-2. Check that very file with `test/smoke/packaged.mjs` (below), and start it once by hand.
-3. `node scripts/release-update.mjs sign dist-packages/Vajra-Desktop-X.Y.Z-x86_64.AppImage <private file>` writes `latest.json` beside it. It looks inside the file, and refuses one of another version or without the key.
-4. Put the AppImage on a GitHub release tagged `desktop-vX.Y.Z`, not marked as the latest release: that is the command line's.
-5. Copy `latest.json` to `site/public/desktop/latest.json` and merge it to `main`. Installed copies then find it, so do this last.
+From then on step 3 is `node scripts/release-update.mjs sign <AppImage> <private file>`,
+and `checksum` refuses. If the everyday key is stolen: secure the website and GitHub, make
+a new pair, take the stolen key out of `update.json`, and release a new version signed
+with the offline key. Without an offline key every copy has to be installed again by hand
+once the only key is lost.
 
 ## Test it
 

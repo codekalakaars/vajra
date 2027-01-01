@@ -1,5 +1,6 @@
-// Updates the app's own AppImage. What is published is believed only with a signature of a key that came
-// with the app, and the file on disk is replaced in one step, only by exactly the bytes that were signed.
+// Updates the app's own AppImage. What is published is believed with a signature of a key that came with the
+// app or, in a build without keys that says so, when it names a file among Vajra's own releases on GitHub.
+// The file on disk is replaced in one step, only by exactly the bytes that were published.
 
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { constants, existsSync, lstatSync, realpathSync, renameSync, unlinkSync, type BigIntStats } from 'node:fs'
@@ -41,6 +42,24 @@ export function freshStart(file: string): [string, string[]] {
   return [bash ? '/bin/bash' : '/bin/sh', ['-c', `${close}; exec "$0"`, file]]
 }
 
+/** Where Vajra's releases are. Without a signature, a false update takes control of both this place and the feed. */
+export const DOWNLOADS = 'https://github.com/codekalakaars/vajra/releases/download'
+
+/** The one place the AppImage of a version is published. */
+export function downloadOf(version: string): string {
+  return `${DOWNLOADS}/desktop-v${version}/Vajra-Desktop-${version}-x86_64.AppImage`
+}
+
+/** The keys that may sign an update, or 'checksum': no signature, but only a file of Vajra's own releases. */
+export type Trust = readonly string[] | 'checksum'
+
+/** From update.json. A key always wins, and a list that is merely empty or missing trusts nobody. */
+export function trustOf(settings: { check?: unknown; keys?: unknown }): Trust {
+  const { check, keys } = settings
+  if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string')) return []
+  return keys.length === 0 && check === 'checksum' ? 'checksum' : keys
+}
+
 export interface Release { version: string; url: string; size: number; sha512: string }
 
 function parseObject(text: string): Record<string, unknown> | null {
@@ -65,23 +84,27 @@ function isHttps(url: string): boolean {
   return /^https:\/\//i.test(url) && URL.canParse(url)
 }
 
-/** Reads the published file. Nothing in the release text is looked at before its signature is good. */
-export function readRelease(text: string, keys: readonly string[]): Release {
+/** Reads the published file. With keys, nothing in the release text is looked at before its signature is good. */
+export function readRelease(text: string, trust: Trust): Release {
   const file = parseObject(text)
-  if (file === null || typeof file.release !== 'string' || typeof file.signature !== 'string') throw new Error('The update information cannot be read.')
+  if (file === null || typeof file.release !== 'string') throw new Error('The update information cannot be read.')
   const signed = Buffer.from(file.release)
-  const data = Buffer.concat([Buffer.from(SIGNED_PREFIX), signed])
-  const signature = Buffer.from(file.signature, 'base64')
-  if (!keys.some(key => signedBy(key, data, signature))) throw new Error('The update information is not signed by the makers of Vajra, so it was not used.')
+  if (trust !== 'checksum') {
+    if (typeof file.signature !== 'string') throw new Error('The update information is not signed by the makers of Vajra, so it was not used.')
+    const data = Buffer.concat([Buffer.from(SIGNED_PREFIX), signed])
+    const signature = Buffer.from(file.signature, 'base64')
+    if (!trust.some(key => signedBy(key, data, signature))) throw new Error('The update information is not signed by the makers of Vajra, so it was not used.')
+  }
 
   // From the bytes that were signed, not from the text they were made of.
   const release = parseObject(signed.toString())
-  if (release === null) throw new Error('The signed update information cannot be read.')
+  if (release === null) throw new Error('The update information cannot be read.')
   const { product, arch, version, url, size, sha512 } = release
   if (product !== 'vajra-desktop') throw new Error('The published update is for another program.')
   if (arch !== 'x64') throw new Error('The published update is for another kind of computer.')
   if (typeof version !== 'string' || !VERSION.test(version)) throw new Error('The published update has no usable version number.')
   if (typeof url !== 'string' || !isHttps(url)) throw new Error('The published update has no secure download address.')
+  if (trust === 'checksum' && url !== downloadOf(version)) throw new Error('The published update is not among the releases of Vajra, so it was not used.')
   if (typeof size !== 'number' || !Number.isInteger(size) || size < 1 || size > SIZE_LIMIT) throw new Error('The published update has no usable size.')
   if (typeof sha512 !== 'string' || !/^[0-9a-f]{128}$/.test(sha512)) throw new Error('The published update has no usable checksum.')
   return { version, url, size, sha512 }
@@ -112,7 +135,7 @@ export interface SelfUpdaterOptions {
   /** The AppImage, as `runningAppImage` gives it. */
   file: string
   feed: string
-  keys: readonly string[]
+  trust: Trust
   get?: typeof fetch
   changed(): void
   stallMs?: number
@@ -257,7 +280,7 @@ export class SelfUpdater {
   }
 
   private async published(stop: AbortSignal): Promise<Release | null> {
-    const { feed, keys } = this.options
+    const { feed, trust } = this.options
     if (!isHttps(feed)) throw new Error('The address for updates is not secure.')
     const { host } = new URL(feed)
     const limit = new Limit(stop, FEED_MS, `${host} did not answer in time.`)
@@ -272,7 +295,7 @@ export class SelfUpdater {
         if (size > FEED_LIMIT) throw new Error('The update information is too long.')
         parts.push(bytes)
       })
-      return readRelease(Buffer.concat(parts).toString(), keys)
+      return readRelease(Buffer.concat(parts).toString(), trust)
     } finally {
       limit.end()
     }

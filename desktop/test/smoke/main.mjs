@@ -149,7 +149,7 @@ async function main() {
   let published = null
   const restarts = []
   const self = {
-    version: '1.0.0', file: appFile, feed: 'https://example.invalid/latest.json', keys: [signer.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')],
+    version: '1.0.0', file: appFile, feed: 'https://example.invalid/latest.json', trust: [signer.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')],
     menu: { entry: join(root, 'share', 'applications', 'vajra-desktop.desktop'), icon: join(root, 'share', 'icons', 'vajra-desktop.png') }, icon: fileURLToPath(new URL('../../assets/icon.png', import.meta.url)),
     get: async url => Object.defineProperty(String(url).endsWith('.json') ? new Response(published ?? '', { status: published === null ? 404 : 200 }) : new Response(newVersion), 'url', { value: String(url) }),
     restart: () => { restarts.push(readFileSync(appFile).equals(newVersion)) },

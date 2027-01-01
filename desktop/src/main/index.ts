@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { prepare, startApp, type SelfHost } from './app.js'
 import { menuPlace } from './menu-entry.js'
 import { OpenedProjects } from './projects.js'
-import { freshStart, runningAppImage } from './self-update.js'
+import { freshStart, runningAppImage, trustOf } from './self-update.js'
 import { setupSandbox } from './setup-sandbox.js'
 import { joinPaths } from './tools.js'
 import { choicesFolder, findUsable, grantedPlaces, loginShellPath } from './vajra.js'
@@ -22,8 +22,8 @@ function startAgain(file: string): void {
 }
 
 function selfHost(file: string): SelfHost {
-  const { feed, keys } = JSON.parse(readFileSync(fileURLToPath(new URL('../update.json', import.meta.url)), 'utf-8')) as { feed: string; keys: string[] }
-  return { version: app.getVersion(), file, feed, keys, menu: menuPlace(process.env, homedir()), icon: fileURLToPath(new URL('../icon.png', import.meta.url)), restart: () => startAgain(file) }
+  const settings = JSON.parse(readFileSync(fileURLToPath(new URL('../update.json', import.meta.url)), 'utf-8')) as { feed: string; check?: unknown; keys?: unknown }
+  return { version: app.getVersion(), file, feed: settings.feed, trust: trustOf(settings), menu: menuPlace(process.env, homedir()), icon: fileURLToPath(new URL('../icon.png', import.meta.url)), restart: () => startAgain(file) }
 }
 
 // From assets/AppRun, when the window engine's sandbox cannot work here. No page is loaded in this mode.

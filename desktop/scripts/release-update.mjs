@@ -1,6 +1,7 @@
-// Run by the maintainer, by hand: makes the key that signs updates, and signs a release with it.
+// Run by the maintainer, by hand: writes what installed copies read to find a release, signed once there is a key.
+//   node scripts/release-update.mjs checksum <AppImage>     writes latest.json beside the AppImage, without a signature
 //   node scripts/release-update.mjs key <file>              a new key; its public half goes to update.json
-//   node scripts/release-update.mjs sign <AppImage> <file>  writes latest.json beside the AppImage
+//   node scripts/release-update.mjs sign <AppImage> <file>  writes latest.json beside the AppImage, signed
 // The app must be built first: a release is read back with the app's own code.
 import { execFileSync } from 'node:child_process'
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, scryptSync, sign as signBytes } from 'node:crypto'
@@ -11,7 +12,6 @@ import { Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
 const UPDATE_FILE = fileURLToPath(new URL('../update.json', import.meta.url))
-const DOWNLOADS = 'https://github.com/codekalakaars/vajra/releases/download'
 const MIN_PASSPHRASE = 16
 /** Slow on purpose: about half a second and 256 MiB for each guess at the passphrase. OpenSSL's own encrypted files take far less. */
 const KDF = { name: 'scrypt', N: 2 ** 18, r: 8, p: 1 }
@@ -45,7 +45,8 @@ function unlock(text, passphrase) {
 /** Makes a signing pair and returns the public half. The private half is only ever written encrypted. */
 export function makeKey(file, passphrase, updateFile = UPDATE_FILE) {
   if ([...passphrase].length < MIN_PASSPHRASE) throw new Error(`the passphrase needs at least ${MIN_PASSPHRASE} characters`)
-  const settings = readSettings(updateFile)
+  // With a key, the app no longer takes an update that is not signed.
+  const { check: _, ...settings } = readSettings(updateFile)
   const pair = generateKeyPairSync('ed25519', {
     publicKeyEncoding: { type: 'spki', format: 'der' },
     privateKeyEncoding: { type: 'pkcs8', format: 'der' },
@@ -112,30 +113,26 @@ async function lookInside(appImage) {
     throw new Error(`${basename(appImage)} is not an AppImage that can be read (this needs unsquashfs)`)
   }
   const { name, version } = JSON.parse(readArchive(archive, 'package.json').toString())
-  return { name, version, keys: JSON.parse(readArchive(archive, 'dist/update.json').toString()).keys }
+  return { name, version, update: JSON.parse(readArchive(archive, 'dist/update.json').toString()) }
 }
 
 /** Writes latest.json beside the AppImage and returns its path. It is kept only when the app would accept it. */
-export async function signRelease(appImage, file, passphrase, updateFile = UPDATE_FILE, look = lookInside) {
-  const { readRelease, SIGNED_PREFIX } = await import('../dist/main/self-update.js')
+async function writeLatest(appImage, updateFile, look, check, signed) {
+  const { downloadOf, readRelease, trustOf } = await import('../dist/main/self-update.js')
   const name = basename(appImage)
   const version = /^Vajra-Desktop-(\d+\.\d+\.\d+)-x86_64\.AppImage$/.exec(name)?.[1]
   if (version === undefined) throw new Error(`${name} is not named Vajra-Desktop-X.Y.Z-x86_64.AppImage`)
-  const key = openKey(file, passphrase)
   const { size, sha512 } = await measure(appImage)
   const inside = await look(appImage)
   if (inside.name !== 'vajra-desktop') throw new Error(`${name} is not the Vajra app`)
   if (inside.version !== version) throw new Error(`${name} is version ${inside.version} inside: build it again`)
-  // Without this, whoever takes the update could take no other after it.
-  const known = createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64')
-  if (!Array.isArray(inside.keys) || !inside.keys.includes(known)) throw new Error(`${name} does not have the key it would be signed with: build it again`)
-  const url = `${DOWNLOADS}/desktop-v${version}/${name}`
+  check(name, trustOf(inside.update))
+  const url = downloadOf(version)
   const release = JSON.stringify({ product: 'vajra-desktop', arch: 'x64', version, url, size, sha512 })
-  const signature = signBytes(null, Buffer.from(SIGNED_PREFIX + release), key).toString('base64')
   const latest = join(dirname(appImage), 'latest.json')
   try {
-    writeFileSync(latest, `${JSON.stringify({ release, signature }, null, 2)}\n`)
-    const read = readRelease(readFileSync(latest, 'utf-8'), readSettings(updateFile).keys)
+    writeFileSync(latest, `${JSON.stringify({ release, ...signed(release) }, null, 2)}\n`)
+    const read = readRelease(readFileSync(latest, 'utf-8'), trustOf(readSettings(updateFile)))
     const now = await measure(appImage)
     if (read.version !== version || read.url !== url || read.size !== now.size || read.sha512 !== now.sha512) throw new Error('it reads back differently')
   } catch (error) {
@@ -143,6 +140,23 @@ export async function signRelease(appImage, file, passphrase, updateFile = UPDAT
     throw new Error(`latest.json is not kept, the app would refuse it: ${error.message}`)
   }
   return latest
+}
+
+export async function signRelease(appImage, file, passphrase, updateFile = UPDATE_FILE, look = lookInside) {
+  const { SIGNED_PREFIX } = await import('../dist/main/self-update.js')
+  const key = openKey(file, passphrase)
+  const known = createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64')
+  return writeLatest(appImage, updateFile, look, (name, trust) => {
+    // Without this, whoever takes the update could take no other after it.
+    if (trust === 'checksum' || !trust.includes(known)) throw new Error(`${name} does not have the key it would be signed with: build it again`)
+  }, release => ({ signature: signBytes(null, Buffer.from(SIGNED_PREFIX + release), key).toString('base64') }))
+}
+
+/** For as long as there is no key. A build with one must be signed: copies that have it refuse anything else. */
+export async function publishChecksum(appImage, updateFile = UPDATE_FILE, look = lookInside) {
+  return writeLatest(appImage, updateFile, look, (name, trust) => {
+    if (trust !== 'checksum') throw new Error(`${name} only takes signed updates: use sign`)
+  }, () => ({}))
 }
 
 /** Asks for a line on the terminal without showing what is typed. */
@@ -175,10 +189,12 @@ async function main([command, ...args]) {
   if (command === 'key' && args.length === 1) {
     const key = makeKey(args[0], await newPassphrase())
     process.stdout.write(`The private key is in ${args[0]}. Keep it and its passphrase out of every repository.\nAdded to update.json: ${key}\n`)
+  } else if (command === 'checksum' && args.length === 1) {
+    process.stdout.write(`${await publishChecksum(args[0])}\n`)
   } else if (command === 'sign' && args.length === 2) {
     process.stdout.write(`${await signRelease(args[0], args[1], await askHidden('Passphrase: '))}\n`)
   } else {
-    throw new Error('usage: release-update.mjs key <file> | sign <AppImage> <file>')
+    throw new Error('usage: release-update.mjs checksum <AppImage> | key <file> | sign <AppImage> <file>')
   }
 }
 

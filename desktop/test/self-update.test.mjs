@@ -5,8 +5,8 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { freshStart, isNewer, readRelease, runningAppImage, SelfUpdater } from '../dist/main/self-update.js'
-import { makeKey, newPassphrase, readArchive, signRelease } from '../scripts/release-update.mjs'
+import { downloadOf, freshStart, isNewer, readRelease, runningAppImage, SelfUpdater, trustOf } from '../dist/main/self-update.js'
+import { makeKey, newPassphrase, publishChecksum, readArchive, signRelease } from '../scripts/release-update.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'vajra-self-'))
 after(() => rmSync(root, { recursive: true, force: true }))
@@ -55,6 +55,27 @@ test('a signed release that does not fit this app is refused', () => {
   for (const text of ['null', '[]', 'x']) assert.throws(() => readRelease(publish(text), [ours.known]), Error, text)
 })
 
+test('without keys, only a file of Vajra\'s own releases is believed', () => {
+  const unsigned = (change = {}) => JSON.stringify({ release: JSON.stringify({ ...good, url: downloadOf('1.2.0'), ...change }) })
+  const read = { version: '1.2.0', url: 'https://github.com/codekalakaars/vajra/releases/download/desktop-v1.2.0/Vajra-Desktop-1.2.0-x86_64.AppImage', size: good.size, sha512: good.sha512 }
+  assert.deepEqual(readRelease(unsigned(), 'checksum'), read)
+  // The first version with a key is published signed, and has to reach the copies from before it.
+  assert.deepEqual(readRelease(publish({ ...good, url: read.url }), 'checksum'), read)
+  for (const url of [
+    good.url, downloadOf('1.1.0'), `${read.url}?x`, `${read.url}#x`, read.url.replace('github.com', 'github.com.example.invalid'), read.url.replace('github.com', 'github.com@example.invalid'),
+    read.url.replace('codekalakaars', 'someone'), read.url.replace('desktop-v1.2.0/', 'desktop-v1.2.0/../../../../../someone/vajra/releases/download/v1/'), read.url.replace('https', 'http'),
+  ]) assert.throws(() => readRelease(unsigned({ url }), 'checksum'), /not among the releases|no secure/, url)
+  for (const change of [{ product: 'vajra' }, { arch: 'arm64' }, { version: '1.2.0/../x' }, { size: 0 }, { sha512: '' }]) assert.throws(() => readRelease(unsigned(change), 'checksum'), Error, JSON.stringify(change))
+  assert.throws(() => readRelease(unsigned(), [ours.known]), /not signed/)
+  assert.throws(() => readRelease(unsigned(), []), /not signed/)
+})
+
+test('a build trusts a checksum only when it says so and has no key', () => {
+  assert.equal(trustOf({ check: 'checksum', keys: [] }), 'checksum')
+  assert.deepEqual(trustOf({ check: 'checksum', keys: [ours.known] }), [ours.known])
+  for (const settings of [{}, { keys: [] }, { check: 'checksum' }, { check: 'checksum', keys: 'x' }, { check: 'checksum', keys: [1] }, { check: true, keys: [] }]) assert.deepEqual(trustOf(settings), [], JSON.stringify(settings))
+})
+
 test('versions are ranked as numbers', () => {
   for (const [a, b] of [['0.0.10', '0.0.9'], ['0.1.0', '0.0.99'], ['2.0.0', '1.9.9']]) {
     assert.equal(isNewer(a, b), true)
@@ -65,7 +86,7 @@ test('versions are ranked as numbers', () => {
 })
 
 /** An app in a folder of its own, and a stand-in for the network. */
-function app({ feed = publish(), body = fresh, status = 200, finalUrl, version = '1.1.0', stallMs, answer } = {}) {
+function app({ feed = publish(), body = fresh, status = 200, finalUrl, version = '1.1.0', stallMs, answer, trust = [ours.known] } = {}) {
   const folder = mkdtempSync(join(root, 'app-'))
   const file = join(folder, 'Vajra.AppImage')
   writeFileSync(file, OLD)
@@ -75,7 +96,7 @@ function app({ feed = publish(), body = fresh, status = 200, finalUrl, version =
   const net = { feed, status, body }
   const reply = (content, url, code = 200) => Object.defineProperty(new Response(content, { status: code }), 'url', { value: url })
   const updater = new SelfUpdater({
-    version, file, feed: 'https://example.invalid/latest.json', keys: [ours.known], stallMs,
+    version, file, feed: 'https://example.invalid/latest.json', trust, stallMs,
     changed: () => seen.push(updater.state),
     get: async (url, options) => {
       asked.push([url, options.redirect])
@@ -108,6 +129,23 @@ test('a newer version is put in place of the file, once', async () => {
   one.net.status = 500
   await one.updater.check(true)
   assert.deepEqual(one.updater.state, { status: 'ready', version: '1.2.0' })
+})
+
+test('without keys, an update is still only taken when it is the published file', async () => {
+  const feed = JSON.stringify({ release: JSON.stringify({ ...good, url: downloadOf('1.2.0') }) })
+  const one = app({ trust: 'checksum', feed })
+  await one.updater.check(true)
+  assert.deepEqual(one.updater.state, { status: 'ready', version: '1.2.0' })
+  assert.equal(readFileSync(one.file).equals(fresh), true)
+  const other = app({ trust: 'checksum', feed, body: Buffer.alloc(fresh.length, 'x') })
+  await other.updater.check(true)
+  assert.match(other.updater.state.reason, /not the published file/)
+  other.unchanged()
+  const elsewhere = app({ trust: 'checksum', feed: JSON.stringify({ release: JSON.stringify(good) }) })
+  await elsewhere.updater.check(true)
+  assert.match(elsewhere.updater.state.reason, /not among the releases/)
+  assert.equal(elsewhere.asked.length, 1)
+  elsewhere.unchanged()
 })
 
 test('the new file keeps the old one\'s mode, but nobody else may write it', async () => {
@@ -270,7 +308,7 @@ test('what the release script signs is what the app accepts', async () => {
   const { feed, keys } = JSON.parse(readFileSync(settings, 'utf-8'))
   assert.equal(feed, 'https://example.invalid/latest.json')
   assert.equal(keys.length, 1)
-  const inside = (change = {}) => async () => ({ name: 'vajra-desktop', version: '1.2.0', keys, ...change })
+  const inside = (change = {}) => async () => ({ name: 'vajra-desktop', version: '1.2.0', update: { feed, keys }, ...change })
   const signIt = (secret = words, look = inside()) => signRelease(image, signer, secret, settings, look)
   await assert.rejects(signIt('the wrong words'), /cannot be opened/)
   writeFileSync(signer, kept.replace(/"data": "./, found => found.endsWith('A') ? `${found.slice(0, -1)}B` : `${found.slice(0, -1)}A`))
@@ -279,8 +317,8 @@ test('what the release script signs is what the app accepts', async () => {
   // An old build under a new name, another program, and a build that could take no later update.
   await assert.rejects(signIt(words, inside({ version: '1.1.0' })), /is version 1\.1\.0/)
   await assert.rejects(signIt(words, inside({ name: 'other' })), /is not the Vajra app/)
-  await assert.rejects(signIt(words, inside({ keys: [] })), /does not have the key/)
-  await assert.rejects(signIt(words, inside({ keys: keys[0] })), /does not have the key/)
+  await assert.rejects(signIt(words, inside({ update: { check: 'checksum', keys: [] } })), /does not have the key/)
+  await assert.rejects(signIt(words, inside({ update: { keys: keys[0] } })), /does not have the key/)
   await assert.rejects(signRelease(image, signer, words, settings), /is not an AppImage/)
   // It is only read: what is signed may be anything until it was looked at.
   const ran = join(folder, 'ran')
@@ -294,9 +332,30 @@ test('what the release script signs is what the app accepts', async () => {
   assert.deepEqual(readRelease(latest, keys), { version: '1.2.0', url: 'https://github.com/codekalakaars/vajra/releases/download/desktop-v1.2.0/Vajra-Desktop-1.2.0-x86_64.AppImage', size: fresh.length, sha512: good.sha512 })
   // Signed with a key the app does not have.
   writeFileSync(settings, JSON.stringify({ feed, keys: [stranger.known] }))
-  await assert.rejects(signIt(words, inside({ keys: [...keys, stranger.known] })), /would refuse it/)
+  await assert.rejects(signIt(words, inside({ update: { keys: [...keys, stranger.known] } })), /would refuse it/)
   assert.equal(existsSync(join(folder, 'latest.json')), false)
   await assert.rejects(newPassphrase(async question => question.startsWith('New') ? words : 'something else'), /differ/)
+})
+
+test('without a key the release script writes a checksum, and the first key ends that', async () => {
+  const folder = mkdtempSync(join(root, 'plain-'))
+  const settings = join(folder, 'update.json')
+  const plain = { feed: 'https://example.invalid/latest.json', check: 'checksum', keys: [] }
+  writeFileSync(settings, JSON.stringify(plain))
+  const image = join(folder, 'Vajra-Desktop-1.2.0-x86_64.AppImage')
+  writeFileSync(image, fresh)
+  const inside = (update = plain, version = '1.2.0') => async () => ({ name: 'vajra-desktop', version, update })
+  await assert.rejects(publishChecksum(image, settings, inside(plain, '1.1.0')), /is version 1\.1\.0/)
+  await assert.rejects(publishChecksum(image, settings, inside({ ...plain, keys: [ours.known] })), /use sign/)
+  await assert.rejects(publishChecksum(image, settings, inside({ ...plain, check: undefined })), /use sign/)
+  const latest = readFileSync(await publishChecksum(image, settings, inside()), 'utf-8')
+  assert.deepEqual(readRelease(latest, 'checksum'), { version: '1.2.0', url: downloadOf('1.2.0'), size: fresh.length, sha512: good.sha512 })
+  makeKey(join(folder, 'signer'), 'sixteen letters or more', settings)
+  const after = JSON.parse(readFileSync(settings, 'utf-8'))
+  assert.deepEqual(Object.keys(after), ['feed', 'keys'])
+  await assert.rejects(publishChecksum(image, settings, inside(after)), /use sign/)
+  const signed = readFileSync(await signRelease(image, join(folder, 'signer'), 'sixteen letters or more', settings, inside(after)), 'utf-8')
+  for (const trust of ['checksum', after.keys]) assert.equal(readRelease(signed, trust).version, '1.2.0')
 })
 
 test('a file is read out of the app\'s archive', () => {

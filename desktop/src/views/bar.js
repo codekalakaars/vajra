@@ -205,7 +205,7 @@
     }
     const name = `Vajra Desktop ${version}`
     if (own === null) return [row('', name, 'Updated the way it was installed')]
-    if (!own.signed) return [row('', name, 'This build does not update itself'), ...menuRow(row, own.menu)]
+    if (!own.updates) return [row('', name, 'This build does not update itself'), ...menuRow(row, own.menu)]
     const { update } = own
     const actions = []
     if (update.status === 'available' || update.status === 'failed') actions.push(button(update.status === 'failed' ? 'Try again' : 'Download', 'Download the update', () => bridge.self('download')))
