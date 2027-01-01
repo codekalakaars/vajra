@@ -4,7 +4,7 @@
 // The app must be built first: a release is read back with the app's own code.
 import { execFileSync } from 'node:child_process'
 import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, scryptSync, sign as signBytes } from 'node:crypto'
-import { createReadStream, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, createReadStream, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
@@ -93,12 +93,21 @@ export function readArchive(archive, path) {
   return archive.subarray(from, from + found.size)
 }
 
-/** What an AppImage really is, whatever its name says. It is started only to ask where its contents begin. */
+/** Where the contents of an AppImage begin: after the program at its start, whose own header says how long it is. */
+function contentsOf(appImage) {
+  const head = Buffer.alloc(64)
+  const file = openSync(appImage, 'r')
+  try { readSync(file, head, 0, 64, 0) } finally { closeSync(file) }
+  // A 64-bit little-endian program, with the mark of a type 2 AppImage.
+  if (head.readUInt32BE(0) !== 0x7f454c46 || head[4] !== 2 || head[5] !== 1 || head.toString('latin1', 8, 11) !== 'AI\x02') throw new Error('no AppImage')
+  return Number(head.readBigUInt64LE(40)) + head.readUInt16LE(58) * head.readUInt16LE(60)
+}
+
+/** What an AppImage really is, whatever its name says. It is only read, never started: nothing is known of it yet. */
 async function lookInside(appImage) {
   let archive
   try {
-    const offset = execFileSync(appImage, ['--appimage-offset'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
-    archive = execFileSync('unsquashfs', ['-cat', '-o', offset, appImage, 'resources/app.asar'], { maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+    archive = execFileSync('unsquashfs', ['-cat', '-o', String(contentsOf(appImage)), appImage, 'resources/app.asar'], { maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
   } catch {
     throw new Error(`${basename(appImage)} is not an AppImage that can be read (this needs unsquashfs)`)
   }
@@ -119,7 +128,7 @@ export async function signRelease(appImage, file, passphrase, updateFile = UPDAT
   if (inside.version !== version) throw new Error(`${name} is version ${inside.version} inside: build it again`)
   // Without this, whoever takes the update could take no other after it.
   const known = createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64')
-  if (!inside.keys.includes(known)) throw new Error(`${name} does not have the key it would be signed with: build it again`)
+  if (!Array.isArray(inside.keys) || !inside.keys.includes(known)) throw new Error(`${name} does not have the key it would be signed with: build it again`)
   const url = `${DOWNLOADS}/desktop-v${version}/${name}`
   const release = JSON.stringify({ product: 'vajra-desktop', arch: 'x64', version, url, size, sha512 })
   const signature = signBytes(null, Buffer.from(SIGNED_PREFIX + release), key).toString('base64')

@@ -221,23 +221,26 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
 
 /** For the one file an AppImage is, and its entry in the applications menu, which names the file to start. */
 export function inTheWay(file: string): string {
-  const change = file.endsWith('.desktop') ? 'Remove it from the applications menu in the settings first.' : 'Move it to a folder no agent works in, such as ~/Applications, and start it again.'
-  return `Agents could change this app there (${file}). ${change}`
+  return file.endsWith('.desktop')
+    ? `Agents could change this app's entry in the applications menu there (${file}). Work in another folder, or take away what lets agents write there.`
+    : `Agents could change this app there (${file}). Move it to a folder no agent works in, such as ~/Applications, and start it again.`
 }
 
 /**
  * The first of the app's own `files` that a session of any agent could change, by Vajra's own answer: what an
  * agent may write comes from its profile too, not only from the person's configuration. Every agent counts,
- * since one may start another as its helper. Without a clear no, it is yes.
+ * since one may start another as its helper, and each is asked about alone, since what the person allowed one
+ * of them is left out of the answer for several. Without a clear no, it is yes.
  */
 export async function changeable(vajra: string, env: Record<string, string>, at: string, files: readonly string[]): Promise<string | null> {
-  const refused = (operation: string, path: string): Promise<boolean> => new Promise(done => {
-    const child = execFile(vajra, ['why', path, '--op', operation, '--agent', 'all'], { env, cwd: at, timeout: 15_000 }, (error, stdout) => {
+  const refused = (agent: string, operation: string, path: string): Promise<boolean> => new Promise(done => {
+    const child = execFile(vajra, ['why', path, '--op', operation, '--agent', agent], { env, cwd: at, timeout: 15_000 }, (error, stdout) => {
       done(error?.code === 1 && / refused$/m.test(String(stdout)))
     })
     child.stdin?.end()
   })
-  const answers = await Promise.all(files.map(async file => (await Promise.all([refused('write', file), refused('create', dirname(file))])).every(Boolean)))
+  const sessions = AGENTS.map(agent => agent === 'shell' ? 'none' : agent)
+  const answers = await Promise.all(files.map(async file => (await Promise.all(sessions.flatMap(agent => [refused(agent, 'write', file), refused(agent, 'create', dirname(file))]))).every(Boolean)))
   return files.find((_file, index) => !answers[index]) ?? null
 }
 

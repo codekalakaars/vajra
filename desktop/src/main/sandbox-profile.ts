@@ -22,9 +22,9 @@ chmod 644 "$new"
 apparmor_parser -r "$new"
 mv -f "$new" ${PROFILE_PATH}`
 
-export const BY_HAND = `sudo tee ${PROFILE_PATH} > /dev/null <<'EOF'
-${PROFILE}EOF
-sudo apparmor_parser -r ${PROFILE_PATH}
+const quoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`
+/** The same for a terminal, so that it keeps an earlier profile too when it fails. */
+export const BY_HAND = `sudo /bin/sh -c ${quoted(INSTALL)} sh ${quoted(PROFILE)}
 `
 
 export type Need = 'profile' | 'installed' | 'namespaces-off'

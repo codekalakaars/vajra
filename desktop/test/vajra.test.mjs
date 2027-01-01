@@ -190,6 +190,8 @@ test('Vajra itself is asked whether a session could change the app, and no answe
   assert.equal(await ask(says('broken', 'exit 125')), own[0])
   assert.equal(await ask(says('silent', 'exit 1')), own[0])
   assert.equal(await ask(join(at, 'missing')), own[0])
+  // What the person allowed one agent counts for that one only, and is not in the answer for all of them.
+  for (const agent of ['claude', 'opencode', 'codex', 'none']) assert.equal(await ask(says(agent, `case "$*" in *"--agent ${agent}") exit 0;; esac; printf "x refused\\n"; exit 1`)), own[0], agent)
   // The file is replaced as well as written to.
   assert.equal(await ask(says('folder', 'case "$*" in *create*) exit 0;; esac; printf "x refused\\n"; exit 1')), own[0])
 })

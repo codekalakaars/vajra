@@ -509,6 +509,7 @@ async function main() {
     check('an agent can be left out of them', without === 'Shell|Claude Code|OpenCode' && /codex/.test(readFileSync(join(root, 'data', 'vajra', 'bar.json'), 'utf-8')), without)
     const selfText = () => run(bar.webContents, 'document.getElementById("self").innerText')
     check('the app shows its own version and that nothing newer is out', /Vajra Desktop 1\.0\.0\s*Up to date/.test(await until(selfText, text => /Up to date/.test(text), 5000)), await selfText())
+    check('the place of its menu entry is kept from agents before there is one', await run(bar.webContents, 'document.querySelector(\'[aria-label="Add to the applications menu"]\') !== null') === true && running.ownFiles().join() === [appFile, self.menu.entry].join())
     await click('[aria-label="Add to the applications menu"]')
     const entry = await until(async () => readFileSync(self.menu.entry, 'utf-8'), text => text.includes(appFile), 5000)
     check('it adds itself to the applications menu', String(entry).includes(`Exec="${appFile}"`) && await until(selfText, text => /Vajra is in it/.test(text), 5000) !== undefined, String(entry))
@@ -623,12 +624,12 @@ async function main() {
     const apart = await until(async () => { await running.poll(); return running.state() }, one => one.others.some(row => row.path === project), 10_000)
     check('a project taken off the list keeps its history', apart.current === null && apart.projects.length === 0 && apart.others.find(row => row.path === project)?.sessions.length === 2)
 
-    // The person's own configuration lets every session write where the app's file is.
+    // The person's own configuration lets one agent write where the app's file is, and any session may start that one as a helper.
     {
       const configFile = join(root, 'config', 'vajra', 'config.json')
       const config = readFileSync(configFile, 'utf-8')
       const before = JSON.parse(config)
-      writeFileSync(configFile, JSON.stringify({ ...before, default: { ...before.default, grants: { write: [dirname(appFile)] } } }))
+      writeFileSync(configFile, JSON.stringify({ ...before, agents: { ...before.agents, codex: { ...before.agents?.codex, grants: { write: [dirname(appFile)] } } } }))
       const saidBefore = messages.length
       const exposed = await running.newSession('shell')
       check('no session starts that could change the app itself', exposed === null && /Agents could change this app/.test(messages.slice(saidBefore).join()), messages.slice(saidBefore).join())

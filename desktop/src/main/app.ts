@@ -835,9 +835,9 @@ export async function startApp(host: AppHost) {
     await leave('Restart', () => self.restart())
   }
 
-  /** What no session may change: the AppImage, and the menu entry that starts it. */
+  /** What no session may change: the AppImage, and the menu entry that starts it, also before there is one, since it can be added while sessions run. */
   function ownFiles(): string[] {
-    return self === null ? [] : [self.file, ...(menu === 'ours' || menu === 'moved' ? [self.menu.entry] : [])]
+    return self === null ? [] : [self.file, self.menu.entry]
   }
 
   function changeMenu(add: boolean): void {
@@ -1311,5 +1311,5 @@ export async function startApp(host: AppHost) {
   if (menu === 'moved') changeMenu(true)
   void poll()
 
-  return { window, bar, dashboard, terminals, sessions, newSession, openProject, closeSession, select, poll, state, shutdown, reloadPages, restartDashboard, paste, address: () => address }
+  return { window, bar, dashboard, terminals, sessions, newSession, openProject, closeSession, select, poll, state, shutdown, reloadPages, restartDashboard, paste, ownFiles, address: () => address }
 }
