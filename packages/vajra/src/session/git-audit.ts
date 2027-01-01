@@ -121,7 +121,7 @@ export function inspectCurrentGitState(project: string, knownModules: ReadonlySe
     if (existsSync(apply)) findings.push({ kind: 'warning', path: apply, detail: 'rebase-apply state exists', remedy: `git -C ${quote(project)} rebase --abort` })
   }
   for (const module of modules) {
-    if (!knownModules.has(module) && !declaredModulePath(project, module)) findings.push({ kind: 'warning', path: module, detail: `new undeclared Git module directory\n${describeContents(join(module, 'config'))}\n${describeContents(join(module, 'hooks'))}`, remedy: holdsRepository(module) ? 'inspect this Git metadata before running Git commands; delete it only if no submodule of yours is in it' : `rm -rf -- ${quote(module)}` })
+    if (!knownModules.has(module) && !declaredModulePath(project, module)) findings.push({ kind: 'warning', path: module, detail: `new undeclared Git module directory\n${describeContents(join(module, 'config'))}\n${describeContents(join(module, 'hooks'))}`, remedy: INSPECT_MODULE })
   }
   return findings
 }
@@ -289,19 +289,10 @@ function findModuleDirs(gitDirs: readonly string[]): string[] {
   return [...found].sort()
 }
 
-const isRepository = (dir: string): boolean => existsSync(join(dir, 'HEAD')) && existsSync(join(dir, 'objects'))
+// Never a command that deletes: what looks planted can hold commits that are nowhere else, also when part of the repository is damaged or missing.
+const INSPECT_MODULE = 'inspect this Git metadata before running Git commands; delete it only if no submodule of yours is in it'
 
-// Whether a repository is in this folder, or is it. Deleting one can lose commits that are nowhere else, so that is never advised, also where the folder itself looks planted.
-function holdsRepository(dir: string): boolean {
-  const open = [dir]
-  for (let looked = 0; open.length > 0; looked++) {
-    const next = open.pop() as string
-    // Too much to look through, or something that cannot be looked into: then nobody can say that it holds none.
-    if (looked > 20_000 || isRepository(next)) return true
-    try { for (const entry of readdirSync(next, { withFileTypes: true })) if (entry.isDirectory()) open.push(join(next, entry.name)) } catch { return true }
-  }
-  return false
-}
+const isRepository = (dir: string): boolean => existsSync(join(dir, 'HEAD')) && existsSync(join(dir, 'objects'))
 
 function isOnTheWay(dir: string, depth = 0): boolean {
   // One that cannot be read is judged itself: it must not end the search for the others.

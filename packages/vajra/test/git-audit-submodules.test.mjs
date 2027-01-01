@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -57,7 +57,7 @@ test('submodules in folders called like a part of a repository are no reason to 
   assert.deepEqual(auditGitStateAgainstPrevious(project, null), [])
 })
 
-test('the advice never deletes a folder with another repository in it', t => {
+test('the advice is never to delete right away, whatever the folder looks like', t => {
   const { root, project, modules, library, git } = fixture(t)
   // Something beside submodules makes the folder above them look like a repository.
   writeFileSync(join(modules, 'src/config'), '[core]\n')
@@ -65,6 +65,14 @@ test('the advice never deletes a folder with another repository in it', t => {
   assert.equal(found.path, join(modules, 'src'))
   assert.match(found.remedy, /^inspect/)
   rmSync(join(modules, 'src/config'))
+  // One that lost its HEAD still holds its commits.
+  renameSync(join(modules, 'plain/HEAD'), join(modules, 'plain/HEAD.saved'))
+  rmSync(join(project, '.gitmodules'))
+  const damaged = auditGitStateAgainstPrevious(project, null)
+  assert.ok(paths(damaged).includes(join(modules, 'plain')))
+  for (const { remedy } of damaged) assert.match(remedy, /^inspect/)
+  renameSync(join(modules, 'plain/HEAD.saved'), join(modules, 'plain/HEAD'))
+  git(project, 'checkout', '-q', '--', '.gitmodules')
   // A submodule of a submodule, and the submodules of a linked worktree.
   git(library, 'submodule', 'add', '-q', library, 'inner/one'); git(library, 'commit', '-qm', 'two')
   git(project, 'submodule', 'add', '-q', library, 'outer')
@@ -72,11 +80,4 @@ test('the advice never deletes a folder with another repository in it', t => {
   git(project, 'worktree', 'add', '-q', join(root, 'tree'))
   git(join(root, 'tree'), 'submodule', 'update', '--init', '--recursive', '-q')
   for (const at of [project, join(root, 'tree')]) for (const { path, remedy } of auditGitStateAgainstPrevious(at, null)) assert.doesNotMatch(remedy, /rm -rf/, path)
-})
-
-test('a planted repository with nothing of value in it may still be deleted', t => {
-  const { project, modules } = fixture(t)
-  mkdirSync(join(modules, 'evil/hooks'), { recursive: true })
-  writeFileSync(join(modules, 'evil/hooks/post-checkout'), '#!/bin/sh\n')
-  assert.match(auditGitStateAgainstPrevious(project, null)[0].remedy, /^rm -rf -- /)
 })

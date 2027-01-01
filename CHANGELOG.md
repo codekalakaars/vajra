@@ -79,8 +79,8 @@ earlier, so please upgrade. If you used 0.0.3, these things behave differently:
   hidden secret there, the session refused to start.
 - **A submodule kept in a folder no longer looks like a planted repository.** For one at
   `src/lib`, the check of Git's own files advised deleting `.git/modules/src`, and
-  the submodule's history with it. It no longer advises deleting a folder with any
-  repository in it.
+  the submodule's history with it. It now says what to look at and never
+  gives a command that deletes.
 - A path that exists but cannot be executed ends `vajra run` with 126, as documented,
   and no longer says it was not found. The messages of `bugreport`, `undo` and `trust`
   no longer name options or steps that do not exist.
