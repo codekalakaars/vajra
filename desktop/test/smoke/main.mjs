@@ -7,8 +7,8 @@ import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { createSocket } from 'node:dgram'
 import { createServer } from 'node:net'
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepare, startApp } from '../../dist/main/app.js'
 import { findExecutable, findUsable } from '../../dist/main/vajra.js'
@@ -634,9 +634,26 @@ async function main() {
       const exposed = await running.newSession('shell')
       check('no session starts that could change the app itself', exposed === null && /Agents could change this app/.test(messages.slice(saidBefore).join()), messages.slice(saidBefore).join())
       writeFileSync(configFile, config)
+
+      // Each project has a folder for its tools' caches, which only its own sessions may write.
+      const cache = join(env.HOME, '.cache', 'vajra', 'projects', `${basename(project)}-${createHash('sha256').update(realpathSync(project)).digest('hex').slice(0, 12)}`)
+      const inCache = join(cache, 'Vajra-Desktop.AppImage')
+      const hadCache = existsSync(cache)
+      writeFileSync(inCache, '')
+      self.file = inCache
+      const saidThen = messages.length
+      const cached = await running.newSession('shell')
+      check('nor one that could change it in this project alone', hadCache && cached === null && /Agents could change this app/.test(messages.slice(saidThen).join()), `${hadCache} ${messages.slice(saidThen).join()}`)
+      self.file = appFile
+      rmSync(inCache)
+      if (cached !== null) await running.closeSession(cached, false)
+
+      // Left like this for the session below: to read the app's file is not to change it.
+      writeFileSync(configFile, JSON.stringify({ ...before, default: { ...before.default, grants: { ...before.default?.grants, read: [...(before.default?.grants?.read ?? []), dirname(appFile)] } } }))
     }
 
-    await running.newSession('shell')
+    const readable = await running.newSession('shell')
+    check('one that may only read it does start', readable !== null, messages.at(-1))
     const second = [...running.terminals.keys()][0]
     const secondPid = running.sessions.pid(second)
     await until(() => run(running.terminals.get(second).view.webContents, 'window.vajraScreen()'), text => /[$#>] ?$/m.test(text))

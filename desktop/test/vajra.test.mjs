@@ -185,13 +185,19 @@ test('Vajra itself is asked whether a session could change the app, and no answe
   const says = (name, body) => { const file = join(at, name); writeFileSync(file, `#!/bin/sh\n${body}\n`); chmodSync(file, 0o755); return file }
   const own = ['/apps/Vajra.AppImage']
   const ask = file => changeable(file, { PATH: '/usr/bin:/bin' }, at, own)
-  assert.equal(await ask(says('no', 'printf "%s: write refused\\n" "$2"; exit 1')), null)
+  // --json, the path, --op and what follows it, as the app asks.
+  const no = (more = '') => `printf '{"operation":"%s","allowed":false${more}}' "$5"; exit 1`
+  assert.equal(await ask(says('no', no())), null)
+  assert.equal(await ask(says('readonly', no(',"visible":true,"readable":true'))), null)
+  assert.equal(await ask(says('unsure', no(',"uncertain":true'))), own[0])
+  assert.equal(await ask(says('another', `printf '{"operation":"read","allowed":false}'; exit 1`)), own[0])
+  assert.equal(await ask(says('odd', `printf '{"operation":"%s","allowed":true}' "$5"; exit 1`)), own[0])
   assert.equal(await ask(says('yes', 'exit 0')), own[0])
   assert.equal(await ask(says('broken', 'exit 125')), own[0])
   assert.equal(await ask(says('silent', 'exit 1')), own[0])
   assert.equal(await ask(join(at, 'missing')), own[0])
   // What the person allowed one agent counts for that one only, and is not in the answer for all of them.
-  for (const agent of ['claude', 'opencode', 'codex', 'none']) assert.equal(await ask(says(agent, `case "$*" in *"--agent ${agent}") exit 0;; esac; printf "x refused\\n"; exit 1`)), own[0], agent)
+  for (const agent of ['claude', 'opencode', 'codex', 'none']) assert.equal(await ask(says(agent, `case "$*" in *"--agent ${agent}") exit 0;; esac; ${no()}`)), own[0], agent)
   // The file is replaced as well as written to.
-  assert.equal(await ask(says('folder', 'case "$*" in *create*) exit 0;; esac; printf "x refused\\n"; exit 1')), own[0])
+  assert.equal(await ask(says('folder', `case "$*" in *create*) exit 0;; esac; ${no()}`)), own[0])
 })

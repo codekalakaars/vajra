@@ -226,16 +226,26 @@ export function inTheWay(file: string): string {
     : `Agents could change this app there (${file}). Move it to a folder no agent works in, such as ~/Applications, and start it again.`
 }
 
+function saysNo(answer: string, operation: string): boolean {
+  try {
+    const said = JSON.parse(answer) as { operation?: unknown; allowed?: unknown; uncertain?: unknown } | null
+    return said?.allowed === false && said.operation === operation && said.uncertain !== true
+  } catch {
+    return false
+  }
+}
+
 /**
  * The first of the app's own `files` that a session of any agent could change, by Vajra's own answer: what an
  * agent may write comes from its profile too, not only from the person's configuration. Every agent counts,
  * since one may start another as its helper, and each is asked about alone, since what the person allowed one
- * of them is left out of the answer for several. Without a clear no, it is yes.
+ * of them is left out of the answer for several. `at` is the project, which its sessions may write more for than
+ * others. Without a clear no, it is yes.
  */
 export async function changeable(vajra: string, env: Record<string, string>, at: string, files: readonly string[]): Promise<string | null> {
   const refused = (agent: string, operation: string, path: string): Promise<boolean> => new Promise(done => {
-    const child = execFile(vajra, ['why', path, '--op', operation, '--agent', agent], { env, cwd: at, timeout: 15_000 }, (error, stdout) => {
-      done(error?.code === 1 && / refused$/m.test(String(stdout)))
+    const child = execFile(vajra, ['why', '--json', path, '--op', operation, '--agent', agent], { env, cwd: at, timeout: 15_000 }, (error, stdout) => {
+      done(error?.code === 1 && saysNo(String(stdout), operation))
     })
     child.stdin?.end()
   })

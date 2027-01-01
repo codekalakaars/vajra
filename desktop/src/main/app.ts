@@ -665,7 +665,7 @@ export async function startApp(host: AppHost) {
       if (busy.length > 0 && !beside) host.tell(window, `Something else on this machine uses port ${busy.join(' and ')}, so this session starts without it.`)
       const setup = { ...chosen, publish: chosen.publish.filter(port => !busy.includes(port)) }
       const env = projectEnv(project)
-      const exposed = await changeable(programs.vajra, env, emptyFolder, ownFiles())
+      const exposed = await changeable(programs.vajra, env, folder.at, ownFiles())
       if (exposed !== null) throw new Error(inTheWay(exposed))
       const rules = await agentRules(programs.vajra, env, folder.at, agent)
       if (rules === null) throw new Error('Vajra could not read its configuration, so nothing was started. "vajra config validate" in a terminal says why.')

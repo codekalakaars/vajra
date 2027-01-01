@@ -217,7 +217,8 @@ The website only ever holds `latest.json`; the AppImage is too large for it.
 ### Sign updates, later
 
 With a key in `update.json`, a build takes only signed updates. Copies from before it
-still take the first signed version, so nobody has to install again.
+still take the first signed version, so nobody has to install again. Each one insists on
+signatures from the moment it is restarted into that version.
 
 Make two pairs: one for every release, and one kept offline that replaces it if it is
 lost or stolen. Each has its own passphrase, made by a password manager. Keep the private
