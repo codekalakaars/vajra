@@ -624,6 +624,15 @@ async function main() {
     const apart = await until(async () => { await running.poll(); return running.state() }, one => one.others.some(row => row.path === project), 10_000)
     check('a project taken off the list keeps its history', apart.current === null && apart.projects.length === 0 && apart.others.find(row => row.path === project)?.sessions.length === 2)
 
+    {
+      const [askedBefore, tabs] = [asked.length, running.terminals.size]
+      answer = false
+      await run(bar.webContents, 'window.vajraBar.tool("codex", "helper-login")')
+      const question = await until(async () => asked[askedBefore], one => one !== undefined, 5000)
+      answer = true
+      check('setting up Codex helpers says what one signs in to and what for, and does nothing on no', /^Set up Codex helpers\?[^]*sign in to ChatGPT once[^]*Your own Codex sign-in stays as it is[^]*vajra helper-login/.test(question ?? '') && running.terminals.size === tabs, question)
+    }
+
     // The person's own configuration lets one agent write where the app's file is, and any session may start that one as a helper.
     {
       const configFile = join(root, 'config', 'vajra', 'config.json')
