@@ -79,10 +79,14 @@ opencode run hi; echo "direct $?"`, `echo two >> src/a.txt\nprintf '%s\\n' '{"ty
 })
 
 test('the end of the session ends its helper', options, async t => {
-  const f = fixture(t, `printf '%s' '${JSON.stringify(request)}' | vajra-delegate start -; sleep 1.5`, `trap '' TERM INT HUP; echo up > "$HOME/.local/share/opencode/up"; while :; do date +%N > "$HOME/.local/share/opencode/tick"; sleep 0.05; done`)
-  const { code, err } = await f.run(['--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
-  assert.equal(code, 0, err)
+  const f = fixture(t, `printf '%s' '${JSON.stringify(request)}' | vajra-delegate start -; n=0; while [ ! -e "$HOME/.claude/end" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done`, `trap '' TERM INT HUP; echo up > "$HOME/.local/share/opencode/up"; while :; do date +%N > "$HOME/.local/share/opencode/tick"; sleep 0.05; done`)
   const tick = () => { try { return readFileSync(join(f.home, '.local/share/opencode/tick'), 'utf-8') } catch { return null } }
+  const session = f.run(['--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
+  // The session ends only once the helper runs, however long a busy machine takes to start it.
+  for (let i = 0; i < 400 && tick() === null; i++) await new Promise(resolve => setTimeout(resolve, 50))
+  writeFileSync(join(f.home, '.claude/end'), '')
+  const { code, err } = await session
+  assert.equal(code, 0, err)
   const first = tick()
   assert.ok(first !== null, 'the helper had started')
   await new Promise(resolve => setTimeout(resolve, 400))
