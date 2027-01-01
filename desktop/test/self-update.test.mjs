@@ -1,0 +1,278 @@
+import { after, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { isNewer, readRelease, runningAppImage, SelfUpdater } from '../dist/main/self-update.js'
+import { makeKey, newPassphrase, signRelease } from '../scripts/release-update.mjs'
+
+const root = mkdtempSync(join(tmpdir(), 'vajra-self-'))
+after(() => rmSync(root, { recursive: true, force: true }))
+
+const pair = () => {
+  const made = generateKeyPairSync('ed25519')
+  return { secret: made.privateKey, known: made.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }
+}
+const ours = pair()
+const stranger = pair()
+const OLD = 'the old version'
+const fresh = Buffer.alloc(300_000, 'new version ')
+const good = { product: 'vajra-desktop', arch: 'x64', version: '1.2.0', url: 'https://example.invalid/new', size: fresh.length, sha512: createHash('sha512').update(fresh).digest('hex') }
+const publish = (release = good, { by = ours.secret, prefix = 'vajra-desktop update v1\n', changed } = {}) => {
+  const text = typeof release === 'string' ? release : JSON.stringify(release)
+  return JSON.stringify({ release: changed ?? text, signature: sign(null, Buffer.from(prefix + text), by).toString('base64') })
+}
+
+test('only a release signed by a known key is read', () => {
+  assert.deepEqual(readRelease(publish(), [stranger.known, ours.known]), { version: '1.2.0', url: good.url, size: good.size, sha512: good.sha512 })
+  const { signature } = JSON.parse(publish())
+  for (const [name, text, keys] of [
+    ['a stranger', publish(good, { by: stranger.secret }), [ours.known]],
+    ['no key at all', publish(), []],
+    ['a broken key', publish(), ['', 'AAAA', 'not base64 !']],
+    ['text changed after signing', publish(good, { changed: JSON.stringify({ ...good, version: '9.0.0' }) }), [ours.known]],
+    ['a space added after signing', publish(good, { changed: `${JSON.stringify(good)} ` }), [ours.known]],
+    ['a signature made for something else', publish(good, { prefix: '' }), [ours.known]],
+    ['no signature', JSON.stringify({ release: JSON.stringify(good) }), [ours.known]],
+    ['an empty signature', JSON.stringify({ release: JSON.stringify(good), signature: '' }), [ours.known]],
+    ['a release that is no text', JSON.stringify({ release: good, signature }), [ours.known]],
+    ['nothing', '', [ours.known]],
+    ['a web page', '<!doctype html>', [ours.known]],
+    ['null', 'null', [ours.known]],
+  ]) assert.throws(() => readRelease(text, keys), /not signed|cannot be read/, name)
+})
+
+test('a signed release that does not fit this app is refused', () => {
+  for (const change of [
+    { product: 'vajra' }, { product: undefined }, { arch: 'arm64' },
+    { version: '1.2' }, { version: '1.2.0-beta' }, { version: 'v1.2.0' }, { version: '01.2.0' }, { version: 2 }, { version: ' 1.2.0' },
+    { url: 'http://example.invalid/new' }, { url: 'file:///etc/passwd' }, { url: 'https://' }, { url: null },
+    { size: 0 }, { size: -1 }, { size: 1.5 }, { size: '300000' }, { size: 401 * 1024 * 1024 },
+    { sha512: good.sha512.toUpperCase() }, { sha512: good.sha512.slice(1) }, { sha512: '' }, { sha512: null },
+  ]) assert.throws(() => readRelease(publish({ ...good, ...change }), [ours.known]), Error, JSON.stringify(change))
+  for (const text of ['null', '[]', 'x']) assert.throws(() => readRelease(publish(text), [ours.known]), Error, text)
+})
+
+test('versions are ranked as numbers', () => {
+  for (const [a, b] of [['0.0.10', '0.0.9'], ['0.1.0', '0.0.99'], ['2.0.0', '1.9.9']]) {
+    assert.equal(isNewer(a, b), true)
+    assert.equal(isNewer(b, a), false)
+  }
+  assert.equal(isNewer('1.0.0', '1.0.0'), false)
+  assert.equal(isNewer('2.0.0-x', '1.0.0'), false)
+})
+
+/** An app in a folder of its own, and a stand-in for the network. */
+function app({ feed = publish(), body = fresh, status = 200, finalUrl, version = '1.1.0', stallMs, answer } = {}) {
+  const folder = mkdtempSync(join(root, 'app-'))
+  const file = join(folder, 'Vajra.AppImage')
+  writeFileSync(file, OLD)
+  chmodSync(file, 0o755)
+  const seen = []
+  const asked = []
+  const net = { feed, status, body }
+  const reply = (content, url, code = 200) => Object.defineProperty(new Response(content, { status: code }), 'url', { value: url })
+  const updater = new SelfUpdater({
+    version, file, feed: 'https://example.invalid/latest.json', keys: [ours.known], stallMs,
+    changed: () => seen.push(updater.state),
+    get: async (url, options) => {
+      asked.push([url, options.redirect])
+      if (url.endsWith('.json')) return reply(net.feed, url, net.status)
+      return answer === undefined ? reply(net.body, finalUrl ?? url) : answer(options, reply)
+    },
+  })
+  return {
+    folder, file, updater, seen, asked, net,
+    unchanged(name) {
+      assert.equal(readFileSync(file, 'utf-8'), OLD, name)
+      assert.deepEqual(readdirSync(folder), ['Vajra.AppImage'], name)
+    },
+  }
+}
+
+test('a newer version is put in place of the file, once', async () => {
+  const one = app()
+  await one.updater.check(true)
+  assert.deepEqual(one.updater.state, { status: 'ready', version: '1.2.0' })
+  assert.equal(readFileSync(one.file).equals(fresh), true)
+  assert.deepEqual(readdirSync(one.folder), ['Vajra.AppImage'])
+  assert.deepEqual(one.asked, [['https://example.invalid/latest.json', 'error'], [good.url, 'follow']])
+  const percents = one.seen.filter(state => state.status === 'downloading').map(state => state.percent)
+  assert.deepEqual(percents, [...new Set(percents)].sort((a, b) => a - b))
+  await one.updater.check(true)
+  assert.equal(one.asked.length, 3)
+  assert.equal(one.updater.state.status, 'ready')
+  // A check that fails afterwards does not take the restart away.
+  one.net.status = 500
+  await one.updater.check(true)
+  assert.deepEqual(one.updater.state, { status: 'ready', version: '1.2.0' })
+})
+
+test('the new file keeps the old one\'s mode, but nobody else may write it', async () => {
+  for (const [before, wanted] of [[0o755, 0o755], [0o700, 0o700], [0o777, 0o755], [0o775, 0o755], [0o4755, 0o755]]) {
+    const one = app()
+    chmodSync(one.file, before)
+    await one.updater.check(true)
+    assert.equal(one.updater.state.status, 'ready')
+    assert.equal(statSync(one.file).mode & 0o7777, wanted, before.toString(8))
+  }
+})
+
+test('the same version, an older one and none published change nothing', async () => {
+  for (const options of [{ version: '1.2.0' }, { version: '1.10.0' }, { status: 404 }]) {
+    const one = app(options)
+    await one.updater.check(true)
+    assert.deepEqual(one.updater.state, { status: 'current' })
+    assert.equal(one.asked.length, 1)
+    one.unchanged(JSON.stringify(options))
+  }
+})
+
+test('without leave to download, it only says there is one', async () => {
+  const one = app()
+  await one.updater.check(false)
+  assert.deepEqual(one.updater.state, { status: 'available', version: '1.2.0' })
+  one.unchanged()
+  // A second question joins the first, and its wish to download counts.
+  await Promise.all([one.updater.check(false), one.updater.check(true)])
+  assert.equal(one.updater.state.status, 'ready')
+  assert.equal(one.asked.length, 3)
+})
+
+test('anything but exactly the signed bytes is thrown away', async () => {
+  const other = Buffer.from(fresh)
+  other[1000] ^= 1
+  for (const [name, options, reason] of [
+    ['signed by a stranger', { feed: publish(good, { by: stranger.secret }) }, /not signed/],
+    ['a feed without end', { feed: 'x'.repeat(70_000) }, /too long/],
+    ['a server error', { status: 500 }, /error 500/],
+    ['one byte changed', { body: other }, /not the published file/],
+    ['too long', { body: Buffer.concat([fresh, Buffer.from('x')]) }, /longer/],
+    ['too short', { body: fresh.subarray(1) }, /shorter/],
+    ['nothing', { body: null }, /shorter/],
+    ['sent on to http', { finalUrl: 'http://example.invalid/new' }, /not secure/],
+    ['a server error for the file', { answer: (_options, reply) => reply(fresh, good.url, 503) }, /error 503/],
+    ['no connection', { answer: () => { throw new TypeError('fetch failed') } }, /Could not reach/],
+  ]) {
+    const one = app(options)
+    await one.updater.check(true)
+    assert.equal(one.updater.state.status, 'failed', name)
+    assert.match(one.updater.state.reason, reason, name)
+    one.unchanged(name)
+  }
+})
+
+/** Sends a little and then nothing, until it is given up. */
+const silent = (options, reply) => reply(new ReadableStream({ start: stream => { stream.enqueue(fresh.subarray(0, 1000)) } }), good.url)
+const downloading = one => new Promise(done => {
+  const look = setInterval(() => { if (existsSync(join(one.folder, '.Vajra.AppImage.update'))) { clearInterval(look); done() } }, 5)
+})
+
+test('a download that stops arriving is given up', { timeout: 10_000 }, async () => {
+  const one = app({ answer: silent, stallMs: 200 })
+  await one.updater.check(true)
+  assert.match(one.updater.state.reason, /stopped arriving/)
+  one.unchanged()
+})
+
+test('stopping waits until the partial file is gone, and a later check starts anew', { timeout: 10_000 }, async () => {
+  let hold = true
+  const one = app({ answer: (options, reply) => hold ? silent(options, reply) : reply(fresh, good.url) })
+  void one.updater.check(true)
+  await downloading(one)
+  await one.updater.stop()
+  one.unchanged()
+  hold = false
+  await one.updater.check(true)
+  assert.equal(one.updater.state.status, 'ready')
+})
+
+test('a link or an old partial file in the way is replaced, never followed', async () => {
+  for (const place of [(partial, target) => symlinkSync(target, partial), partial => writeFileSync(partial, 'left over')]) {
+    const one = app()
+    const target = join(mkdtempSync(join(root, 'target-')), 'file')
+    writeFileSync(target, 'not to be touched')
+    place(join(one.folder, '.Vajra.AppImage.update'), target)
+    await one.updater.check(true)
+    assert.equal(one.updater.state.status, 'ready')
+    assert.equal(readFileSync(target, 'utf-8'), 'not to be touched')
+    assert.equal(readFileSync(one.file).equals(fresh), true)
+  }
+})
+
+test('an AppImage changed since the app started is left alone', { timeout: 10_000 }, async () => {
+  const early = app()
+  writeFileSync(early.file, 'written over by someone')
+  await early.updater.check(true)
+  assert.match(early.updater.state.reason, /changed while Vajra was running/)
+  assert.equal(readFileSync(early.file, 'utf-8'), 'written over by someone')
+
+  let send
+  const late = app({ answer: (_options, reply) => reply(new ReadableStream({ start: stream => { send = () => { stream.enqueue(fresh); stream.close() } } }), good.url) })
+  const done = late.updater.check(true)
+  await downloading(late)
+  writeFileSync(join(late.folder, 'other'), 'another version')
+  renameSync(join(late.folder, 'other'), late.file)
+  while (send === undefined) await new Promise(next => setTimeout(next, 5))
+  send()
+  await done
+  assert.match(late.updater.state.reason, /changed while Vajra was running/)
+  assert.equal(readFileSync(late.file, 'utf-8'), 'another version')
+  assert.deepEqual(readdirSync(late.folder), ['Vajra.AppImage'])
+})
+
+test('a folder that cannot be written is named before anything is downloaded', { skip: process.getuid() === 0 }, async () => {
+  const one = app()
+  chmodSync(one.folder, 0o555)
+  try {
+    await one.updater.check(true)
+    assert.match(one.updater.state.reason, /cannot write in/)
+    assert.equal(one.updater.state.reason.includes(one.folder), true)
+    assert.equal(one.asked.length, 1)
+    one.unchanged()
+  } finally {
+    chmodSync(one.folder, 0o755)
+  }
+})
+
+test('only the AppImage this program runs from counts as its own', () => {
+  const folder = mkdtempSync(join(root, 'run-'))
+  const [mount, theirs] = ['mount', 'theirs'].map(name => { mkdirSync(join(folder, name)); return join(folder, name) })
+  const image = join(folder, 'Vajra.AppImage')
+  writeFileSync(image, '')
+  symlinkSync(image, join(folder, 'link'))
+  const program = join(mount, 'vajra-desktop')
+  writeFileSync(program, '')
+  assert.equal(runningAppImage({ APPIMAGE: image, APPDIR: mount }, program), image)
+  assert.equal(runningAppImage({ APPIMAGE: join(folder, 'link'), APPDIR: mount }, program), image)
+  // Started from a terminal inside another AppImage.
+  assert.equal(runningAppImage({ APPIMAGE: image, APPDIR: theirs }, program), null)
+  for (const vars of [{}, { APPIMAGE: image }, { APPDIR: mount }, { APPIMAGE: 'Vajra.AppImage', APPDIR: mount }, { APPIMAGE: folder, APPDIR: mount }, { APPIMAGE: join(folder, 'gone'), APPDIR: mount }]) assert.equal(runningAppImage(vars, program), null, JSON.stringify(vars))
+})
+
+test('what the release script signs is what the app accepts', async () => {
+  const folder = mkdtempSync(join(root, 'sign-'))
+  const settings = join(folder, 'update.json')
+  writeFileSync(settings, '{"feed": "https://example.invalid/latest.json", "keys": []}')
+  const image = join(folder, 'Vajra-Desktop-1.2.0-x86_64.AppImage')
+  writeFileSync(image, fresh)
+  const signer = join(folder, 'signer')
+  const words = 'twelve letters'
+  assert.throws(() => makeKey(signer, 'too short', settings), /at least 12/)
+  makeKey(signer, words, settings)
+  assert.equal(statSync(signer).mode & 0o777, 0o600)
+  assert.match(readFileSync(signer, 'utf-8'), /ENCRYPTED/)
+  assert.throws(() => makeKey(signer, words, settings), /EEXIST/)
+  const { feed, keys } = JSON.parse(readFileSync(settings, 'utf-8'))
+  assert.equal(feed, 'https://example.invalid/latest.json')
+  assert.equal(keys.length, 1)
+  await assert.rejects(signRelease(image, signer, 'the wrong words', settings), /cannot be opened/)
+  const latest = readFileSync(await signRelease(image, signer, words, settings), 'utf-8')
+  assert.deepEqual(readRelease(latest, keys), { version: '1.2.0', url: 'https://github.com/codekalakaars/vajra/releases/download/desktop-v1.2.0/Vajra-Desktop-1.2.0-x86_64.AppImage', size: fresh.length, sha512: good.sha512 })
+  // Signed with a key the app does not have.
+  writeFileSync(settings, JSON.stringify({ feed, keys: [stranger.known] }))
+  await assert.rejects(signRelease(image, signer, words, settings), /would refuse it/)
+  assert.equal(existsSync(join(folder, 'latest.json')), false)
+  await assert.rejects(newPassphrase(async question => question.startsWith('New') ? words : 'something else'), /differ/)
+})

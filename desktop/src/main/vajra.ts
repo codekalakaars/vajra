@@ -65,12 +65,15 @@ export function safePath(path: string, keepOut: readonly string[]): string {
     .join(delimiter)
 }
 
+/** What an AppImage's own start leaves in the environment. */
+const APPIMAGE_NAMES = new Set(['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD'])
+
 /** `project` is null for the dashboard, which works in no project: its PATH keeps the person's own tools. */
 export function sessionEnv(env: NodeJS.ProcessEnv, programs: Pick<Programs, 'node'> | null, project: string | null, appRoot: string): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [name, value] of Object.entries(env)) {
     // What the app's own runtime and `npm start` added is no part of the person's session.
-    if (value === undefined || /^(ELECTRON_|npm_|VAJRA_DESKTOP_)/.test(name)) continue
+    if (value === undefined || /^(ELECTRON_|npm_|VAJRA_DESKTOP_)/.test(name) || APPIMAGE_NAMES.has(name)) continue
     out[name] = value
   }
   const path = safePath(env.PATH ?? '', project === null ? [appRoot] : [project, appRoot])
@@ -190,7 +193,7 @@ export function codeFolders(vajra: string): string[] {
 }
 
 /** The folder a session works in, resolved, or an error in words for the person. */
-export function checkProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string): string {
+export function checkProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string, appFile?: string | null): string {
   if (!isAbsolute(folder)) throw new Error('The folder must be a full path.')
   let project: string
   try {
@@ -208,11 +211,17 @@ export function checkProject(folder: string, programs: Programs, appRoot?: strin
   if (dataDir !== undefined && (isInside(dataDir, project) || isInside(project, dataDir))) {
     throw new Error(`That folder holds what this app remembers of your projects (${dataDir}), so an agent there could give itself more. Pick another folder.`)
   }
+  if (appFile != null && isInside(appFile, project)) throw new Error(inTheWay(appFile))
   // An agent that could write here could change what the app itself runs.
   if (appRoot !== undefined && (isInside(appRoot, project) || isInside(project, appRoot))) {
     throw new Error(`That folder overlaps this app (${appRoot}), so an agent there could change it. Pick another folder, or start that session from a terminal.`)
   }
   return project
+}
+
+/** For the one file an AppImage is, and which it replaces when it updates. */
+export function inTheWay(appFile: string): string {
+  return `This app is a file that agents could change there (${appFile}). Move it to a folder no agent works in, such as ~/Applications, and start it again.`
 }
 
 /** Where the app keeps its own choices: beside Vajra's records, which no session may reach whatever it is granted. */
@@ -263,8 +272,8 @@ export function holdProject(project: string): HeldProject {
  * A folder chosen earlier, checked again. It was saved with every link resolved, so one that now leads
  * elsewhere was changed since, maybe by an agent working in a folder above it.
  */
-export function checkSavedProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string): string {
-  const project = checkProject(folder, programs, appRoot, dataDir)
+export function checkSavedProject(folder: string, programs: Programs, appRoot?: string, dataDir?: string, appFile?: string | null): string {
+  const project = checkProject(folder, programs, appRoot, dataDir, appFile)
   if (project !== folder) throw new Error(`${folder} is now a link to ${project}. If you want to work there, use "Open project" and pick it.`)
   return project
 }

@@ -1,8 +1,8 @@
-// Unpacks the built .deb without installing it and starts the program in it, with no display:
-//   VAJRA_DESKTOP_VAJRA=$(command -v vajra) node test/smoke/packaged.mjs dist-packages/<file>.deb
+// Starts the built AppImage, or the program in the built .deb without installing it, with no display:
+//   VAJRA_DESKTOP_VAJRA=$(command -v vajra) node test/smoke/packaged.mjs dist-packages/<file>
 // That it runs its own dashboard shows it loaded its code and terminal library and found vajra.
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -37,9 +37,15 @@ async function until(read, wanted, ms = 30_000) {
 }
 
 try {
-  execFileSync('dpkg-deb', ['-x', resolve(process.argv[2]), join(root, 'app')])
+  const file = resolve(process.argv[2])
+  const appImage = file.endsWith('.AppImage')
+  mkdirSync(join(root, 'app'))
+  if (appImage) {
+    copyFileSync(file, join(root, 'app', 'Vajra.AppImage'))
+    chmodSync(join(root, 'app', 'Vajra.AppImage'), 0o755)
+  } else execFileSync('dpkg-deb', ['-x', file, join(root, 'app')])
   for (const name of ['state', 'config']) mkdirSync(join(root, name))
-  const program = join(root, 'app', 'opt', 'Vajra', 'vajra-desktop')
+  const program = appImage ? join(root, 'app', 'Vajra.AppImage') : join(root, 'app', 'opt', 'Vajra', 'vajra-desktop')
   const env = { ...process.env, XDG_STATE_HOME: join(root, 'state'), XDG_CONFIG_HOME: join(root, 'config') }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY

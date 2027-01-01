@@ -4,6 +4,7 @@
 // Started by run.mjs.
 import { app, clipboard } from 'electron'
 import { execFileSync } from 'node:child_process'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { createSocket } from 'node:dgram'
 import { createServer } from 'node:net'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -137,7 +138,24 @@ async function main() {
   const messages = []
   let answer = true
   let chosen = 0
+  // The app as an AppImage that finds an update; nothing here reaches the network.
+  const appFile = join(root, 'apps', 'Vajra-Desktop.AppImage')
+  mkdirSync(dirname(appFile))
+  writeFileSync(appFile, 'the old version', { mode: 0o755 })
+  const signer = generateKeyPairSync('ed25519')
+  const newVersion = Buffer.alloc(3 * 1024 * 1024, 'new')
+  const release = JSON.stringify({ product: 'vajra-desktop', arch: 'x64', version: '9.0.0', url: 'https://example.invalid/new', size: newVersion.length, sha512: createHash('sha512').update(newVersion).digest('hex') })
+  const signed = key => JSON.stringify({ release, signature: sign(null, Buffer.from(`vajra-desktop update v1\n${release}`), key).toString('base64') })
+  let published = null
+  const restarts = []
+  const self = {
+    version: '1.0.0', file: appFile, feed: 'https://example.invalid/latest.json', keys: [signer.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')],
+    menu: { entry: join(root, 'share', 'applications', 'vajra-desktop.desktop'), icon: join(root, 'share', 'icons', 'vajra-desktop.png') }, icon: fileURLToPath(new URL('../../assets/icon.png', import.meta.url)),
+    get: async url => Object.defineProperty(String(url).endsWith('.json') ? new Response(published ?? '', { status: published === null ? 404 : 200 }) : new Response(newVersion), 'url', { value: String(url) }),
+    restart: () => { restarts.push(readFileSync(appFile).equals(newVersion)) },
+  }
   const running = await startApp({
+    self,
     programs, problem, env, appRoot: fileURLToPath(new URL('../..', import.meta.url)), show: true, pollMs: 700,
     dataDir: join(root, 'data', 'vajra'), find: () => findUsable(env), latest: async id => id === 'claude' ? '1.1.0' : '3.0.0',
     chooseFolder: async () => { chosen += 1; return project },
@@ -489,6 +507,34 @@ async function main() {
     await run(bar.webContents, 'window.vajraBar.showAgent("codex", false)')
     const without = await until(startsOf, text => !/Codex/.test(text), 5000)
     check('an agent can be left out of them', without === 'Shell|Claude Code|OpenCode' && /codex/.test(readFileSync(join(root, 'data', 'vajra', 'bar.json'), 'utf-8')), without)
+    const selfText = () => run(bar.webContents, 'document.getElementById("self").innerText')
+    check('the app shows its own version and that nothing newer is out', /Vajra Desktop 1\.0\.0\s*Up to date/.test(await until(selfText, text => /Up to date/.test(text), 5000)), await selfText())
+    await click('[aria-label="Add to the applications menu"]')
+    const entry = await until(async () => readFileSync(self.menu.entry, 'utf-8'), text => text.includes(appFile), 5000)
+    check('it adds itself to the applications menu', String(entry).includes(`Exec="${appFile}"`) && await until(selfText, text => /Vajra is in it/.test(text), 5000) !== undefined, String(entry))
+    const stranger = generateKeyPairSync('ed25519').privateKey
+    published = signed(stranger)
+    await click('#check')
+    const unsigned = await until(selfText, text => /Update failed/.test(text), 10_000)
+    check('an update someone else signed is refused', /Update failed/.test(unsigned) && readFileSync(appFile, 'utf-8') === 'the old version' && await run(bar.webContents, 'document.getElementById("restart").hidden') === true, unsigned)
+    await shot('update-failed')
+    await run(bar.webContents, 'window.vajraBar.self("by-hand")')
+    published = signed(signer.privateKey)
+    await checkNow()
+    const onlySaid = await until(selfText, text => /9\.0\.0 available/.test(text), 10_000)
+    check('with automatic updates off, it only says there is one', /9\.0\.0 available/.test(onlySaid) && readFileSync(appFile, 'utf-8') === 'the old version' && JSON.parse(readFileSync(join(root, 'data', 'vajra', 'bar.json'), 'utf-8')).automatic === false, onlySaid)
+    await run(bar.webContents, 'window.vajraBar.self("automatic")')
+    const inPlace = await until(selfText, text => /9\.0\.0 is in place/.test(text), 20_000)
+    check('with them on, it puts the new version in place while it runs', /9\.0\.0 is in place/.test(inPlace) && readFileSync(appFile).equals(newVersion) && readdirSync(dirname(appFile)).length === 1, inPlace)
+    await shot('update-ready')
+    check('and the bar offers the restart', await run(bar.webContents, 'document.getElementById("restart").hidden') === false)
+    const beforeRestart = asked.length
+    answer = false
+    await click('#restart')
+    await until(async () => asked.length, count => count > beforeRestart, 5000)
+    await sleep(300)
+    check('restarting asks first while a session runs, and can be refused', asked.length === beforeRestart + 1 && /^Restart and stop 1 running session/.test(asked.at(-1)) && restarts.length === 0 && alive(pid), asked.at(-1))
+    answer = true
     await click('#settings-close')
     check('closing the settings shows the terminal again', await until(async () => running.terminals.get(key).view.getVisible(), shown => shown === true, 5000) === true)
 
@@ -577,11 +623,25 @@ async function main() {
     const apart = await until(async () => { await running.poll(); return running.state() }, one => one.others.some(row => row.path === project), 10_000)
     check('a project taken off the list keeps its history', apart.current === null && apart.projects.length === 0 && apart.others.find(row => row.path === project)?.sessions.length === 2)
 
+    // The person's own configuration lets every session write where the app's file is.
+    {
+      const configFile = join(root, 'config', 'vajra', 'config.json')
+      const config = readFileSync(configFile, 'utf-8')
+      const before = JSON.parse(config)
+      writeFileSync(configFile, JSON.stringify({ ...before, default: { ...before.default, grants: { write: [dirname(appFile)] } } }))
+      const saidBefore = messages.length
+      const exposed = await running.newSession('shell')
+      check('no session starts that could change the app itself', exposed === null && /agents could change there/.test(messages.slice(saidBefore).join()), messages.slice(saidBefore).join())
+      writeFileSync(configFile, config)
+    }
+
     await running.newSession('shell')
     const second = [...running.terminals.keys()][0]
     const secondPid = running.sessions.pid(second)
     await until(() => run(running.terminals.get(second).view.webContents, 'window.vajraScreen()'), text => /[$#>] ?$/m.test(text))
-    await running.shutdown()
+    await run(bar.webContents, 'window.vajraBar.self("restart")').catch(() => {})
+    await until(async () => restarts.length, count => count > 0, 30_000)
+    check('the restart starts the new file, once everything has ended', restarts.join() === 'true' && !alive(secondPid), restarts.join())
     check('quitting ends every session', await until(async () => !alive(secondPid) && leftovers().length === 0, done => done === true, 15_000) === true, leftovers().join(' ; '))
     check('quitting stops the dashboard the app started', await until(async () => dashboards().length, left => left === 0, 10_000) === 0, dashboards().join())
   } finally {

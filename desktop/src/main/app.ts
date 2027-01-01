@@ -10,14 +10,16 @@ import { basename, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ViewRegistry, type Channel } from './access.js'
 import { ALERTS, Attention, fetchSessions, showSessionScript, startDashboard, type Address, type Dashboard, type Watched } from './dashboard.js'
+import { addMenuEntry, menuState, removeMenuEntry, type MenuPlace } from './menu-entry.js'
 import { cleanPaste, clipboardKey, lineCount } from './paste.js'
 import { agentTitle, groupProjects, OpenedProjects, type OpenTerminal, type ProjectRow } from './projects.js'
 import { spawnPty } from './pty.js'
+import { SelfUpdater, type SelfUpdateState } from './self-update.js'
 import { Sessions } from './sessions.js'
 import { agentRules, commandFor, decideUpdate, defaults, helperSignIn, installed, isAction, isDefault, isTool, latestVersion, projectDefaults, proposal, riskOf, riskOfChange, setDefault, setProjectDefault, shownProgram, toolName, TOOLS, withAgents, withLatest, type Command, type DefaultRow, type ProjectSetting, type ToolAction, type ToolId, type ToolState, type UpdateState } from './tools.js'
 import { busyPorts, gitAbove, hasGit, listEntries, readHidden as readHiddenNames, readPorts, setupFlags, withAccess, type Access, type Entry, type Setup } from './setup.js'
 import { startUpdate, UpdateQueue, type StartedUpdate } from './updates.js'
-import { AGENTS, checkProject, checkSavedProject, grantedPlaces, holdProject, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
+import { AGENTS, checkProject, checkSavedProject, grantedPlaces, holdProject, inTheWay, isAgent, isInside, launchArgs, safePath, sessionEnv, type Agent, type Programs, type Usable } from './vajra.js'
 
 const DIST = fileURLToPath(new URL('..', import.meta.url))
 const SCHEME = 'vajra-app'
@@ -66,7 +68,22 @@ export function prepare(): void {
   protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true } }])
 }
 
+/** Only for a running AppImage: the one kind that updates itself and puts itself in the applications menu. */
+export interface SelfHost {
+  version: string
+  file: string
+  feed: string
+  /** Whose signature an update needs. With none, the app does not update itself. */
+  keys: readonly string[]
+  get?: typeof fetch
+  menu: MenuPlace
+  icon: string
+  /** Starts the app's file again. Called once everything here has ended. */
+  restart(): void
+}
+
 export interface AppHost extends Usable {
+  self?: SelfHost | null
   env: NodeJS.ProcessEnv
   appRoot: string
   /** Where the app keeps its own few choices. */
@@ -100,6 +117,8 @@ interface Terminal {
 const PANELS = { helpers: 'helpers-toggle', machine: 'system-toggle' } as const
 const HELPERS_DIALOG = 'helpers-dialog'
 const LATEST_FOR_MS = 60 * 60 * 1000
+/** The app is often left open for days. */
+const SELF_CHECK_MS = 6 * 60 * 60 * 1000
 
 type RunnableCommand = Extract<Command, { file: string }>
 
@@ -139,6 +158,8 @@ export interface BarState {
   vajraInUse: string | null
   checking: boolean
   offline: boolean
+  /** The app itself. `own` is null when it was not started from an AppImage. */
+  self: { version: string; own: { signed: boolean; update: SelfUpdateState; automatic: boolean; menu: 'none' | 'ours' | 'other' } | null }
 }
 
 function webPreferences(extra: Electron.WebPreferences): Electron.WebPreferences {
@@ -195,6 +216,10 @@ export async function startApp(host: AppHost) {
   const emptyFolder = join(host.dataDir, 'empty')
   mkdirSync(emptyFolder, { recursive: true })
   let hidden = readHidden()
+  let automatic = readPrefs().automatic !== false
+  const self = host.self ?? null
+  const updater = self === null || self.keys.length === 0 ? null : new SelfUpdater({ version: self.version, file: self.file, feed: self.feed, keys: self.keys, ...(self.get === undefined ? {} : { get: self.get }), changed: () => publish() })
+  let menu = self === null ? 'other' as const : menuState(self.menu, self.file)
   let selected: number | null = null
   /** Beside a terminal. */
   let dashboardShown = true
@@ -325,6 +350,7 @@ export async function startApp(host: AppHost) {
       vajraInUse: usable.programs?.vajra ?? null,
       checking,
       offline,
+      self: { version: self?.version ?? app.getVersion(), own: self === null ? null : { signed: updater !== null, update: updater?.state ?? { status: 'idle' }, automatic, menu: menu === 'moved' ? 'ours' : menu } },
     }
   }
 
@@ -427,7 +453,7 @@ export async function startApp(host: AppHost) {
     try {
       const { at, release } = holdProject(project)
       try {
-        checkSavedProject(project, programs, host.appRoot, host.dataDir)
+        checkSavedProject(project, programs, host.appRoot, host.dataDir, host.self?.file)
         const env = projectEnv(project)
         // Those not offered here too: a setting of the project counts for them on the command line.
         const [proposed, settings, ...rules] = await Promise.all([proposal(programs.vajra, env, at), projectDefaults(programs.vajra, env, at), ...AGENTS.map(agent => agentRules(programs.vajra, env, at, agent))])
@@ -525,7 +551,7 @@ export async function startApp(host: AppHost) {
   async function pickProject(programs: Programs): Promise<string | null> {
     const folder = await host.chooseFolder(window)
     if (folder === null || closed) return null
-    const project = checkProject(folder, programs, host.appRoot, host.dataDir)
+    const project = checkProject(folder, programs, host.appRoot, host.dataDir, host.self?.file)
     saved(projects.open(project))
     current = project
     return project
@@ -630,7 +656,8 @@ export async function startApp(host: AppHost) {
       if (project === null) return null
       const folder = holdProject(project)
       release = folder.release
-      checkSavedProject(project, programs, host.appRoot, host.dataDir)
+      if (self !== null && grantedPlaces(host.env, homedir()).some(place => isInside(self.file, place))) throw new Error(inTheWay(self.file))
+      checkSavedProject(project, programs, host.appRoot, host.dataDir, host.self?.file)
       if (!projects.paths.includes(project)) saved(projects.open(project))
       const chosen = projects.setup(project)
       // The first session here has them; another one runs beside it without.
@@ -776,19 +803,46 @@ export async function startApp(host: AppHost) {
     await askDashboard(`document.getElementById('${PANELS.machine}')?.click()`).catch(() => {})
   }
 
-  function readHidden(): Agent[] {
+  function readPrefs(): { hidden?: unknown; automatic?: unknown } {
     try {
-      const saved = (JSON.parse(readFileSync(prefsFile, 'utf-8')) as { hidden?: unknown }).hidden
-      return AGENTS.filter(agent => agent !== 'shell' && Array.isArray(saved) && saved.includes(agent))
+      const saved: unknown = JSON.parse(readFileSync(prefsFile, 'utf-8'))
+      return typeof saved === 'object' && saved !== null ? saved : {}
     } catch {
-      return []
+      return {}
     }
+  }
+
+  function savePrefs(): void {
+    try { writeFileSync(prefsFile, `${JSON.stringify({ hidden, automatic })}\n`) } catch { host.tell(window, 'That choice could not be saved, so it lasts until the app closes.') }
+    publish()
+  }
+
+  function readHidden(): Agent[] {
+    const saved = readPrefs().hidden
+    return AGENTS.filter(agent => agent !== 'shell' && Array.isArray(saved) && saved.includes(agent))
   }
 
   function showAgent(agent: Agent, shown: boolean): void {
     if (agent === 'shell') return
     hidden = AGENTS.filter(one => one === agent ? !shown : hidden.includes(one))
-    try { writeFileSync(prefsFile, `${JSON.stringify({ hidden })}\n`) } catch { host.tell(window, 'That choice could not be saved, so it lasts until the app closes.') }
+    savePrefs()
+  }
+
+  /** The new version is put in place while this one runs, and is what the next start opens. */
+  async function restartToUpdate(): Promise<void> {
+    if (self === null || updater?.state.status !== 'ready') return
+    await leave('Restart', () => self.restart())
+  }
+
+  function changeMenu(add: boolean): void {
+    if (self === null) return
+    try {
+      if (add) addMenuEntry(self.menu, self.file, self.icon)
+      else removeMenuEntry(self.menu)
+    } catch (error) {
+      host.tell(window, `The applications menu was not changed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    menu = menuState(self.menu, self.file)
     publish()
   }
 
@@ -1153,7 +1207,17 @@ export async function startApp(host: AppHost) {
   handle('bar:sidebar', () => { sidebarShown = !sidebarShown; layout(); publish() })
   handle('bar:panel', name => { if (name === 'helpers') void openHelpers(); else if (name === 'machine') void openMachine() })
   handle('bar:settings', () => toggleSettings())
-  handle('bar:check', () => { void checkTools(true) })
+  handle('bar:check', () => { void checkTools(true); void updater?.check(automatic) })
+  handle('bar:self', what => {
+    if (what === 'download') void updater?.check(true)
+    else if (what === 'restart') void restartToUpdate()
+    else if (what === 'add-menu' || what === 'remove-menu') changeMenu(what === 'add-menu')
+    else if (what === 'automatic' || what === 'by-hand') {
+      automatic = what === 'automatic'
+      savePrefs()
+      if (automatic) void updater?.check(true)
+    }
+  })
   handle('bar:update-all', () => { void updateAll() })
   handle('bar:tool', (id, action) => {
     if (!isTool(id) || !isAction(action)) return
@@ -1167,10 +1231,12 @@ export async function startApp(host: AppHost) {
     if (closed) return
     closed = true
     clearInterval(timer)
+    clearInterval(selfTimer)
     if (startupCheck !== null) clearTimeout(startupCheck)
     const stopped = [...runningUpdates.values()]
     for (const one of stopped) one.stop()
     await Promise.all([
+      updater?.stop(),
       sessions.closeAll(),
       Promise.all(stopped.map(one => one.result)),
     ])
@@ -1200,20 +1266,28 @@ export async function startApp(host: AppHost) {
   }
 
   let asking = false
-  window.on('close', event => {
-    if (closed) return
-    event.preventDefault()
-    if (asking) return
+  /** Asks first when something would be stopped. */
+  async function leave(action: 'Quit' | 'Restart', after: () => void = () => {}): Promise<void> {
+    if (closed || asking) return
     asking = true
     const count = sessions.running().length
     const activeUpdates = [...updates.values()].filter(one => one.status === 'queued' || one.status === 'running').length
     const parts: string[] = []
     if (count > 0) parts.push(`${count} running session${count === 1 ? '' : 's'}`)
     if (activeUpdates > 0) parts.push(`${activeUpdates} running update${activeUpdates === 1 ? '' : 's'}`)
-    const message = parts.length === 0 ? null : `Quit and stop ${parts.join(' and ')}?`
-    void (message === null ? Promise.resolve(true) : host.confirm(window, message, 'Quit'))
-      .then(async yes => { if (yes) { await shutdown(); app.quit() } })
-      .finally(() => { asking = false })
+    try {
+      if (parts.length > 0 && !await host.confirm(window, `${action} and stop ${parts.join(' and ')}?`, action)) return
+      await shutdown()
+      after()
+      app.quit()
+    } finally {
+      asking = false
+    }
+  }
+  window.on('close', event => {
+    if (closed) return
+    event.preventDefault()
+    void leave('Quit')
   })
   window.on('resize', layout)
 
@@ -1221,7 +1295,14 @@ export async function startApp(host: AppHost) {
   await bar.webContents.loadURL(barUrl)
   publish()
   const timer = setInterval(() => void poll(), host.pollMs)
-  startupCheck = setTimeout(() => { if (!closed) void checkTools(false) }, 1000)
+  const selfTimer = setInterval(() => void updater?.check(automatic), SELF_CHECK_MS)
+  startupCheck = setTimeout(() => {
+    if (closed) return
+    void checkTools(false)
+    void updater?.check(automatic)
+  }, 1000)
+  // The file was moved or renamed since it was added.
+  if (menu === 'moved') changeMenu(true)
   void poll()
 
   return { window, bar, dashboard, terminals, sessions, newSession, openProject, closeSession, select, poll, state, shutdown, reloadPages, restartDashboard, paste, address: () => address }

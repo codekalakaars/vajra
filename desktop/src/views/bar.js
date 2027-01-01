@@ -180,6 +180,59 @@
     return item
   }
 
+  function selfUpdateText(update) {
+    switch (update.status) {
+      case 'checking': return 'Checking…'
+      case 'current': return 'Up to date'
+      case 'available': return `${update.version} available`
+      case 'downloading': return `Downloading ${update.version} · ${update.percent}%`
+      case 'ready': return `${update.version} is in place. Restart to use it.`
+      case 'failed': return `Update failed: ${update.reason}`
+      default: return ''
+    }
+  }
+
+  /** The app itself. Only an AppImage updates itself and adds itself to the menu; another copy changes the way it was installed. */
+  function selfRows({ version, own }) {
+    const row = (state, name, sub, ...actions) => {
+      const line = make('div', 'row')
+      const about = make('div', 'about')
+      about.append(make('div', 'name', name), make('div', `sub${state === 'new' ? ' new' : ''}`, sub))
+      line.append(sign(state), about, ...actions)
+      const item = make('div', 'item')
+      item.append(line)
+      return item
+    }
+    const name = `Vajra Desktop ${version}`
+    if (own === null) return [row('', name, 'Updated the way it was installed')]
+    if (!own.signed) return [row('', name, 'This build does not update itself'), ...menuRow(row, own.menu)]
+    const { update } = own
+    const actions = []
+    if (update.status === 'available' || update.status === 'failed') actions.push(button(update.status === 'failed' ? 'Try again' : 'Download', 'Download the update', () => bridge.self('download')))
+    if (update.status === 'ready') {
+      const restart = button('Restart', 'Restart Vajra Desktop', () => bridge.self('restart'))
+      restart.className = 'main'
+      actions.push(restart)
+    }
+    const state = { failed: 'bad', available: 'new', ready: 'new', downloading: 'new', current: 'ok' }[update.status] ?? ''
+    const updates = row(state, name, selfUpdateText(update), ...actions)
+    const box = make('input')
+    box.type = 'checkbox'
+    box.checked = own.automatic
+    box.setAttribute('aria-label', 'Update this app automatically')
+    box.onchange = () => bridge.self(box.checked ? 'automatic' : 'by-hand')
+    const label = make('label')
+    label.append(box, ' Update automatically')
+    updates.firstChild.append(label)
+    return [updates, ...menuRow(row, own.menu)]
+  }
+
+  function menuRow(row, menu) {
+    if (menu === 'other') return []
+    const there = menu === 'ours'
+    return [row('', 'Applications menu', there ? 'Vajra is in it' : 'Vajra is not in it yet', button(there ? 'Remove' : 'Add', `${there ? 'Remove from' : 'Add to'} the applications menu`, () => bridge.self(there ? 'remove-menu' : 'add-menu')))]
+  }
+
   function renderSettings(state) {
     at('settings-page').hidden = !state.settings
     at('home').hidden = state.settings
@@ -191,10 +244,11 @@
     at('update-all').hidden = !several
     at('checked').textContent = state.checking ? 'Checking…' : state.offline ? 'Could not reach npm for the latest versions' : ''
     // Drawn again only when something changed, so an update every two seconds takes no focus or open list away.
-    const now = JSON.stringify([state.tools, state.defaults, state.hidden, state.vajraInUse, state.checking])
+    const now = JSON.stringify([state.self, state.tools, state.defaults, state.hidden, state.vajraInUse, state.checking])
     if (now === drawn) return
     drawn = now
     const focused = document.activeElement?.id || document.activeElement?.getAttribute('aria-label')
+    at('self').replaceChildren(...selfRows(state.self))
     at('tools').replaceChildren(...state.tools.map(tool => toolRow(tool, state, several)))
     if (state.tools.length === 0) at('tools').append(make('p', 'quiet', state.checking ? 'Looking…' : 'Vajra did not list its sessions, so nothing was looked at. Check again in a moment.'))
     at('defaults').replaceChildren(...(state.defaults ?? []).map(defaultRow))
@@ -515,11 +569,13 @@
     at('dashboard').setAttribute('aria-pressed', String(state.dashboard && !state.settings))
     const outdated = state.tools.filter(tool => tool.outdated === true).length
     at('settings').textContent = outdated > 0 ? `Settings · ${outdated}` : 'Settings'
+    at('restart').hidden = state.self.own?.update.status !== 'ready'
     renderProjects(state)
     renderSettings(state)
   }
 
   at('open-project').onclick = () => bridge.openProject()
+  at('restart').onclick = () => bridge.self('restart')
   at('sidebar').onclick = () => bridge.sidebar()
   at('dashboard').onclick = () => bridge.dashboard()
   at('helpers').onclick = () => bridge.panel('helpers')

@@ -12,15 +12,45 @@ Experimental.
 Needs Node 22.13 or later and `vajra` 0.0.3 or later installed
 (`npm install -g @codekalakaars/vajra`; `vajra doctor` checks the machine).
 
-There is a Debian package for x86_64, made for Ubuntu 24.04 and what is based on
-it. None is published yet; [build it](#build-the-package), then:
+The app is one file for x86_64, an AppImage. None is published yet;
+[build it](#build-the-package). Put it in a folder of your own that no agent works
+in, such as `~/Applications`, and start it:
 
 ```bash
-sudo apt install ./dist-packages/vajra-desktop_*_amd64.deb   # remove: sudo apt remove vajra-desktop
+chmod +x Vajra-Desktop-*-x86_64.AppImage
+./Vajra-Desktop-*-x86_64.AppImage
 ```
 
-**Vajra** then appears in the applications menu. The package does not update
-itself: install a newer one over it.
+**Settings → This app** adds it to the applications menu, and takes it off again. To
+remove the app, take it off the menu and delete the file.
+
+**On Ubuntu 24.04 and later** the first start asks for one permission. Those systems
+let only programs with an AppArmor profile sandbox their windows, and an AppImage
+cannot bring its own. The app shows the profile, and **Allow** adds it with your
+password. Without it the app does not start: it never runs with that sandbox off. The
+profile names the place AppImages open in, so another program you run could imitate
+that place and make user namespaces too, as any program may on most other systems.
+Sessions confined by Vajra cannot. To take it back:
+
+```bash
+sudo apparmor_parser -R /etc/apparmor.d/vajra-desktop-appimage
+sudo rm /etc/apparmor.d/vajra-desktop-appimage
+```
+
+### Updates
+
+The AppImage updates itself. Shortly after it starts and every six hours it asks
+`vajra.sh` which version is newest, sending nothing about you or your projects,
+downloads a newer one from GitHub and puts it in place of its own file. Your sessions
+keep running; the next start, or **Restart to update** on the bar, uses the new
+version. An update is only taken when it is signed by Vajra's release key, whose public
+half is in the app, and is newer than what you have. The file must be in a folder you
+can write.
+
+Turn it off with **Update automatically** in **Settings → This app**. The app then only
+says when there is a newer version, and you choose when to download it.
+
+A Debian package can be built too. It does not update itself.
 
 ## Run it from a checkout
 
@@ -149,22 +179,45 @@ folder that was checked, even if its path leads elsewhere a moment later.
 As with the dashboard in a browser, other programs running as you, outside
 Vajra, can still act as you.
 
+The app will not work in a folder that holds its own file, nor start a session that
+your configuration lets write there.
+
 ## Build the package
 
 ```bash
 npm run package
 ```
 
-It writes `dist-packages/vajra-desktop_<version>_amd64.deb`. The build sets every
-file's mode itself and refuses to leave a package with a file others could change,
-because a checkout on a drive without Unix permissions would otherwise install one.
-There is no AppImage: on Ubuntu 24.04 and later one fails to start or runs without
-the window engine's sandbox.
+It writes `dist-packages/Vajra-Desktop-<version>-x86_64.AppImage`, and
+`npm run package -- deb` a Debian package. The build sets every file's mode itself and
+refuses to leave a package with a file others could change, because a checkout on a
+drive without Unix permissions would otherwise install one. It needs `unsquashfs`
+(`squashfs-tools`).
+
+The AppImage starts through `assets/AppRun`, not electron-builder's own launcher, which
+turns the window engine's sandbox off where it is restricted.
+
+## Release an update
+
+Once, make the pair that signs updates. Keep the private file and its passphrase safe
+and backed up, away from any folder an agent can read: whoever has both can give every
+user of the app a new version, and without it no installed copy can be updated.
+
+```bash
+node scripts/release-update.mjs key <file for the private half>   # adds the public half to update.json; commit that
+```
+
+A build from before that says it does not update itself. For each release:
+
+1. Raise `version` in `package.json` and `package-lock.json`, run the checks below, and `npm run package`.
+2. `node scripts/release-update.mjs sign dist-packages/Vajra-Desktop-X.Y.Z-x86_64.AppImage <private file>` writes `latest.json` beside it.
+3. Put the AppImage on a GitHub release tagged `desktop-vX.Y.Z`, not marked as the latest release: that is the command line's.
+4. Copy `latest.json` to `site/public/desktop/latest.json` and merge it to `main`. Installed copies then find it, so do this last.
 
 ## Test it
 
 ```bash
 npm test                                             # no window
 VAJRA_DESKTOP_VAJRA=$(command -v vajra) npm run smoke  # real window and sandbox, no display needed
-VAJRA_DESKTOP_VAJRA=$(command -v vajra) node test/smoke/packaged.mjs dist-packages/*.deb   # the built package, not installed
+VAJRA_DESKTOP_VAJRA=$(command -v vajra) node test/smoke/packaged.mjs dist-packages/*.AppImage   # the built package, not installed; a .deb too
 ```

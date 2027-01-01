@@ -11,6 +11,7 @@
   <nav id="tabs" aria-label="Terminals"></nav>
   <span id="attention" role="status"></span>
   <span class="group">
+    <button type="button" id="restart" class="main" hidden>Restart to update</button>
     <button type="button" id="machine" hidden></button>
     <button type="button" id="dashboard">Dashboard</button>
     <button type="button" id="settings">Settings</button>
@@ -32,6 +33,10 @@
     <h1>Settings</h1>
     <button type="button" id="settings-close">Done</button>
   </div>
+  <section aria-labelledby="self-title">
+    <h2 id="self-title">This app</h2>
+    <div id="self"></div>
+  </section>
   <section aria-labelledby="tools-title">
     <div class="heading">
       <h2 id="tools-title">Vajra and agents</h2>

@@ -42,7 +42,7 @@ linux:
   icon: assets/icon.png
   category: Development
   synopsis: Confined AI agent terminals and the Vajra dashboard
-  description: Runs Claude Code, OpenCode and Codex confined by the vajra command, with the dashboard beside them. Needs vajra 0.0.2 or later (npm install -g @codekalakaars/vajra).
+  description: Runs Claude Code, OpenCode and Codex confined by the vajra command, with the dashboard beside them. Needs vajra 0.0.3 or later (npm install -g @codekalakaars/vajra).
   maintainer: The Vajra project (https://github.com/codekalakaars/vajra)
   vendor: Vajra
 appImage:

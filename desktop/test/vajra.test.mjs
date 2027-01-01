@@ -83,11 +83,11 @@ test('a project saved earlier is refused once it leads somewhere else', () => {
 })
 
 test('a session gets no dashboard tab, no app variables and no in-project PATH', () => {
-  const env = sessionEnv({ PATH: `${inside}:${outside}`, HOME: '/h', ELECTRON_RUN_AS_NODE: '1', npm_config_x: '1', VAJRA_DESKTOP_VAJRA: vajra, VAJRA_DASHBOARD: '1' }, { vajra, node }, project, app)
+  const env = sessionEnv({ PATH: `${inside}:${outside}`, HOME: '/h', ELECTRON_RUN_AS_NODE: '1', npm_config_x: '1', APPIMAGE: '/a', APPDIR: '/b', ARGV0: 'c', OWD: '/d', VAJRA_DESKTOP_VAJRA: vajra, VAJRA_DASHBOARD: '1' }, { vajra, node }, project, app)
   assert.equal(env.VAJRA_DASHBOARD, '0')
   assert.equal(env.PATH, `${outside}:${outside}`)
   assert.equal(env.HOME, '/h')
-  assert.deepEqual(Object.keys(env).filter(name => /^(ELECTRON_|npm_|VAJRA_DESKTOP_)/.test(name)), [])
+  assert.deepEqual(Object.keys(env).filter(name => /^(ELECTRON_|npm_|VAJRA_DESKTOP_|APPIMAGE$|APPDIR$|ARGV0$|OWD$)/.test(name)), [])
 })
 
 test('the dashboard works in no project, so only the app and unsafe entries leave its PATH', () => {
@@ -119,6 +119,11 @@ test('a folder that overlaps the app itself is refused', () => {
   const inner = folder('app', 'dist', 'preload')
   for (const bad of [app, inner]) assert.throws(() => checkProject(bad, { vajra, node }, app), /this app/)
   assert.throws(() => checkProject(root, { vajra, node }, app))
+  // An AppImage is one file, and replaces itself when it updates.
+  const file = join(folder('downloads'), 'Vajra.AppImage')
+  writeFileSync(file, '')
+  assert.throws(() => checkProject(folder('downloads'), { vajra, node }, app, undefined, file), /agents could change there/)
+  assert.equal(checkProject(folder('beside'), { vajra, node }, app, undefined, file), folder('beside'))
   assert.equal(checkProject(project, { vajra, node }, app), project)
 })
 

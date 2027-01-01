@@ -10,6 +10,8 @@ for (const folder of ['preload', 'views']) {
   rmSync(from('dist', folder), { recursive: true, force: true })
   cpSync(from('src', folder), from('dist', folder), { recursive: true })
 }
+cpSync(from('update.json'), from('dist', 'update.json'))
+cpSync(from('assets', 'icon.png'), from('dist', 'icon.png'))
 mkdirSync(from('dist', 'views', 'vendor'), { recursive: true })
 for (const file of ['@xterm/xterm/lib/xterm.js', '@xterm/xterm/css/xterm.css', '@xterm/addon-fit/lib/addon-fit.js']) {
   cpSync(from('node_modules', file), from('dist', 'views', 'vendor', file.split('/').pop()))

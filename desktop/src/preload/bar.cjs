@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('vajraBar', {
   settings: () => ipcRenderer.invoke('bar:settings'),
   check: () => ipcRenderer.invoke('bar:check'),
   updateAll: () => ipcRenderer.invoke('bar:update-all'),
+  self: what => ipcRenderer.invoke('bar:self', what),
   tool: (id, action) => ipcRenderer.invoke('bar:tool', id, action),
   showAgent: (agent, shown) => ipcRenderer.invoke('bar:show-agent', agent, shown),
   setDefault: (name, value) => ipcRenderer.invoke('bar:default', name, value),
