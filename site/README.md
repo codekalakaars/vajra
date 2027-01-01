@@ -50,7 +50,8 @@ the deployment needs only `npm` (Node ≥ 22, see `engines` in `package.json`).
   `SITE_URL` (pin a custom domain) or `CF_PAGES_URL` (set automatically on
   Cloudflare Pages builds); with neither (local builds, plain CI) the tags
   fall back to root-relative URLs. Replace the card at the same path if the
-  design changes and keep it 1200×630 PNG.
+  design changes and keep it 1200×630 PNG. It names no version, so a release
+  leaves it alone.
 - **Docs styling** lives solely in `src/styles/docs.css`, imported by
   `DocsLayout` and `PageLayout` only. No docs styling lives anywhere else.
 - **Internal links are absolute and extensionless** (`/`, `/download`,
