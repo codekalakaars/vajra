@@ -160,7 +160,9 @@ test('what the main agent writes to its own folder never reaches the helper, dur
     echo HOSTSTATE > "$claude/settings.json"
     id=$(${start} | cut -d: -f1)
     ( while :; do
-      echo HOSTSTATE > "$claude/settings.json"; echo HOSTSTATE > "$claude/planted"
+      echo HOSTSTATE > "$claude/settings.json"
+      # Moved into place, so that ending the writer between emptying and writing leaves no empty file to read below.
+      echo HOSTSTATE > "$claude/planted.new"; mv "$claude/planted.new" "$claude/planted"
       printf '%s' '{"claudeAiOauth":{"accessToken":"HOSTSTATE","expiresAt":1}}' > "$claude/new"; mv "$claude/new" "$claude/.credentials.json"
       sleep 0.05
     done ) &

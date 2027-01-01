@@ -1,6 +1,6 @@
 import { hostCommand, hostEnvironment } from '../guard/host-program.js'
 import { spawn } from 'node:child_process'
-import { readFileSync, statfsSync } from 'node:fs'
+import { readFileSync, statSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveProcessLister, type ProcessListSource } from '../platform/processes.js'
 import type { AggregateDiskAssessment } from './disk-aggregate.js'
@@ -103,14 +103,28 @@ export const DISK_SCAN_TIMEOUT_MS = 30_000
 export const DISK_SCAN_ADAPT_ABOVE_MS = 250
 export const DISK_POLL_MAX_MS = 120_000
 
+export interface DiskScan {
+  bytes: number
+  // A folder could not be looked into, so what is in it is not in `bytes`. The session can close a folder itself after writing to it.
+  closed: boolean
+}
+
 // A failed/timed-out scan measures nothing (null), never a guessed zero: a zero would poison the baseline and then look like a breach at the next good scan, or hide a real one.
-export function diskUsage(paths: readonly string[], timeoutMs: number = DISK_SCAN_TIMEOUT_MS): Promise<number | null> {
+export function scanDisk(paths: readonly string[], timeoutMs: number = DISK_SCAN_TIMEOUT_MS): Promise<DiskScan | null> {
   return new Promise(resolve => {
-    if (paths.length === 0) { resolve(0); return }
-    const child = spawn(hostCommand('du'), ['-sk', '-x', '--', ...paths], { env: hostEnvironment(), stdio: ['ignore', 'pipe', 'ignore'] })
+    if (paths.length === 0) { resolve({ bytes: 0, closed: false }); return }
+    const child = spawn(hostCommand('du'), ['-sk', '-x', '--', ...paths], { env: { ...hostEnvironment(), LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] })
     let out = ''
+    let closed = false
+    let tail = ''
     let timedOut = false
     child.stdout.on('data', chunk => { out += String(chunk) })
+    // Not the exit status: a file that goes away during the scan is an error for du too. A file name that holds these words only makes the count stricter.
+    child.stderr.on('data', chunk => {
+      const text = tail + String(chunk)
+      closed ||= text.includes(DENIED)
+      tail = text.slice(-DENIED.length)
+    })
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, timeoutMs)
     child.on('close', () => {
       clearTimeout(timer)
@@ -120,10 +134,26 @@ export function diskUsage(paths: readonly string[], timeoutMs: number = DISK_SCA
         const value = Number(line.split('\t')[0])
         if (Number.isFinite(value)) kib += value
       }
-      resolve(kib * 1024)
+      resolve({ bytes: kib * 1024, closed })
     })
     child.on('error', () => { clearTimeout(timer); resolve(null) })
   })
+}
+
+const DENIED = ': Permission denied'
+
+export async function diskUsage(paths: readonly string[], timeoutMs: number = DISK_SCAN_TIMEOUT_MS): Promise<number | null> {
+  return (await scanDisk(paths, timeoutMs))?.bytes ?? null
+}
+
+// The free space of each filesystem these folders are on, by one of its folders.
+function freeByFilesystem(roots: readonly string[]): Map<number, { root: string; free: number }> {
+  const found = new Map<number, { root: string; free: number }>()
+  for (const root of roots) {
+    const device = statSync(root, { throwIfNoEntry: false })?.dev
+    if (device !== undefined && !found.has(device)) found.set(device, { root, free: freeDiskBytes(root) })
+  }
+  return found
 }
 
 export interface GuardrailOptions {
@@ -180,6 +210,8 @@ export function startGuardrails(options: GuardrailOptions): () => void {
     for (const root of options.writableRoots) freeReference.set(root, freeDiskBytes(root))
   }
   if (limits.maxDiskBytes !== undefined) snapshotFree()
+  const freeAtStart = limits.maxDiskBytes === undefined ? new Map<number, { root: string; free: number }>() : freeByFilesystem(options.writableRoots)
+  const freeSpaceLost = (): number => [...freeAtStart.values()].reduce((sum, { root, free }) => sum + Math.max(0, free - freeDiskBytes(root)), 0)
   const tripThresholdBytes = limits.maxDiskBytes === undefined
     ? Number.POSITIVE_INFINITY
     : Math.min(512 * 1024 ** 2, Math.max(32 * 1024 ** 2, Math.floor(limits.maxDiskBytes / 8)))
@@ -188,12 +220,13 @@ export function startGuardrails(options: GuardrailOptions): () => void {
     busyDisk = true
     try {
       const scanStartedAt = Date.now()
-      const used = await diskUsage(options.writableRoots)
+      const scan = await scanDisk(options.writableRoots)
       lastScanMs = Date.now() - scanStartedAt
       lastScanEndedAt = Date.now()
       snapshotFree()
       if (stopped) return
-      if (used === null) return
+      if (scan === null) return
+      const used = scan.bytes
       if (baseline === null) {
         baseline = used
         options.diskGrowth?.publish(0)
@@ -202,6 +235,12 @@ export function startGuardrails(options: GuardrailOptions): () => void {
       const growth = used - baseline
       if (growth > limits.maxDiskBytes) {
         breach({ kind: 'disk', message: `the session has written ${Math.round(growth / 1024 ** 2)} MiB, over the limit of ${Math.round(limits.maxDiskBytes / 1024 ** 2)} MiB; ${DISK_RAISE_HINT}` })
+        return
+      }
+      // What was written into a closed folder shows only in the free space, which other programs use up too. So that counts only while there is such a folder.
+      const lost = scan.closed ? freeSpaceLost() : 0
+      if (lost > limits.maxDiskBytes) {
+        breach({ kind: 'disk', message: `${mib(lost)} MiB of disk space went since the session started, over its limit of ${mib(limits.maxDiskBytes)} MiB, and a folder it can write to cannot be looked into, so the session may have used it; ${DISK_RAISE_HINT}` })
         return
       }
       if (options.diskGrowth === undefined) return

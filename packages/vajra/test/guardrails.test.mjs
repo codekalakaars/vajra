@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 const dist = join(import.meta.dirname, '..', 'dist')
 const cli = join(dist, 'cli', 'index.js')
 const { parseSize, parseCount, countTree, startGuardrails, diskUsage, diskPollDelayMs, DISK_POLL_MAX_MS, defaultDiskCapBytes, defaultDiskCapAt, freeDiskBytes, MIN_DEFAULT_DISK_CAP_BYTES, pollingLimits } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
+const { removeTree } = await import(pathToFileURL(join(dist, 'session', 'remove-tree.js')).href)
 const { probeBubblewrap } = await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)
 const view = probeBubblewrap()
 const skip = view.works ? false : `bubblewrap cannot build the view here: ${view.detail}`
@@ -180,7 +181,7 @@ function project(t) {
     encoding: 'utf-8',
     timeout: 60_000,
   })
-  return { run }
+  return { run, projectDir }
 }
 
 test('when the kernel enforces the process limit the poller stands down, and pids.events rises are reported', async t => {
@@ -223,6 +224,32 @@ test('a disk filler is stopped at the disk limit', { skip }, t => {
   const result = run(['--max-disk', '10M', '--agent', 'none', '--', 'sh', '-c', 'i=0; while [ $i -lt 300 ]; do head -c 2000000 /dev/zero > f$i; i=$((i+1)); sleep 0.1; done'])
   assert.equal(result.status, 124, result.stderr)
   assert.match(result.stderr, /limit reached: the session has written \d+ MiB, over the limit of 10 MiB; to allow more, raise --max-disk <size> for one run, or limits\.maxDisk in your configuration or an explicit --policy file \(0 turns the cap off\); stopping the session/)
+})
+
+test('writing into a folder and then closing it does not get past the disk limit', { skip: skip || (process.getuid?.() === 0 && 'root can read every folder') }, t => {
+  const { run, projectDir } = project(t)
+  const result = run(['--max-disk', '40M', '--agent', 'none', '--', 'sh', '-c', 'mkdir closed; head -c 120000000 /dev/urandom > closed/big; chmod 0 closed; sleep 25; chmod 700 closed'])
+  try { chmodSync(join(projectDir, 'closed'), 0o700) } catch {}
+  assert.equal(result.status, 124, result.stderr)
+  assert.match(result.stderr, /limit reached: \d+ MiB of disk space went since the session started, over its limit of 40 MiB, and a folder it can write to cannot be looked into/)
+})
+
+test('a closed folder is no reason to stop a session that stays under the limit', { skip }, t => {
+  const { run } = project(t)
+  const result = run(['--max-disk', '20G', '--agent', 'none', '--', 'sh', '-c', 'mkdir closed; chmod 0 closed; sleep 12; chmod 700 closed; echo fine'])
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('a closed folder is removed however deep it is', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-deep-'))
+  const folders = [dir]
+  for (let depth = 0; depth < 200; depth++) folders.push(join(folders.at(-1), 'd'))
+  mkdirSync(folders.at(-1), { recursive: true })
+  writeFileSync(join(folders.at(-1), 'file'), 'x')
+  for (const folder of folders.slice(1).reverse()) chmodSync(folder, 0)
+  t.after(() => { for (const folder of folders) try { chmodSync(folder, 0o700) } catch {} ; rmSync(dir, { recursive: true, force: true }) })
+  assert.equal(removeTree(dir), true)
+  assert.equal(existsSync(dir), false)
 })
 
 test('a well-behaved session under generous limits is untouched, and bad values are usage errors', { skip }, t => {
