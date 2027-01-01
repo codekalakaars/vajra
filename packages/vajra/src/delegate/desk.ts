@@ -208,6 +208,8 @@ export function createDesk(options: DeskOptions): Desk {
     if (closed || ceiling !== limits) {
       return { refused: closed ? 'the session is ending' : 'the user has just changed what helpers may do; look at the ceiling again' }
     }
+    // The user may have allowed a waiting request while the commit was read, and that one counts too.
+    if (check.kind === 'fits' && runs >= limits.maxRuns) return { refused: 'this session used up its limit for helpers in the meantime; ask again to have the user decide' }
     const job: Job = { id: randomBytes(6).toString('hex'), view: null, state: { state: 'waiting' }, pending: null, helper: null, stopping: false, changed: new Set() }
     open.add(job)
     jobs.set(job.id, job)

@@ -262,3 +262,19 @@ test('what helpers do is kept for the developer: running ones and the last few t
   for (let i = 1; i < 6; i++) { const next = await d.submit(inside); finish[i](ok); await d.wait(next.id, 1000) }
   assert.equal(d.helpers().length, 3)
 })
+
+test('a request allowed while another is still arriving does not let both pass the session limit', async () => {
+  const commits = []
+  const d = desk({ ceiling: { ...ceiling, maxRuns: 1, maxAtOnce: 2 }, base: () => new Promise(resolve => { commits.push(() => resolve('c'.repeat(40))) }) })
+  const first = d.submit(outside)
+  await new Promise(setImmediate)
+  commits[0]()
+  const { id } = await first
+  const second = d.submit(inside)
+  await new Promise(setImmediate)
+  assert.equal(commits.length, 2, 'the second is waiting for the commit')
+  assert.equal(d.decide(id, d.pending().digest, true), true)
+  commits[1]()
+  assert.match((await second).refused, /used up its limit for helpers in the meantime/)
+  assert.equal(d.started.length, 1)
+})

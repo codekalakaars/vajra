@@ -183,9 +183,9 @@ test('a stopped helper and one out of time end alone, and what they did is not h
   const f = fixture(t)
   const lasting = f.helper('sleep 6; echo LASTED', { folder: 'b/' })
   const stopped = f.helper('echo x > a/new; echo begun > a/begun; sleep 60')
-  const late = f.helper('echo x > a/new; sleep 60', { minutes: 0.07 })
-  assert.ok(await until(() => existsSync(join(f.brain, 'seen'))))
-  await delay(2000)
+  // Long enough to have begun on a busy machine too: Codex is told only of what it has begun.
+  const late = f.helper('echo x > a/new; sleep 60', { minutes: 0.3 })
+  assert.ok(await until(() => existsSync(join(f.home, '.local/share/vajra/delegations', stopped.id, 'work/a/begun'))))
   stopped.stop()
   const [one, two, three] = await Promise.all([lasting.done, stopped.done, late.done])
   assert.deepEqual([one.kind, two.kind, three.kind], ['ok', 'stopped', 'limit'], [one, two, three].map(ran => ran.message).join('\n'))

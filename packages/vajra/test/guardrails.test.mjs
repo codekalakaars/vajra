@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -250,6 +250,22 @@ test('a closed folder is removed however deep it is', t => {
   t.after(() => { for (const folder of folders) try { chmodSync(folder, 0o700) } catch {} ; rmSync(dir, { recursive: true, force: true }) })
   assert.equal(removeTree(dir), true)
   assert.equal(existsSync(dir), false)
+})
+
+test('a closed folder below names too long for one path is removed as well', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vajra-long-'))
+  const name = 'n'.repeat(180)
+  // Entered one by one, as a path to the last would be too long.
+  const made = spawnSync(process.execPath, ['-e', `const fs = require('fs'); for (let i = 0; i < 40; i++) { fs.mkdirSync('${name}'); process.chdir('${name}') } fs.writeFileSync('file', 'x'); fs.chmodSync('.', 0)`], { cwd: dir, encoding: 'utf-8' })
+  assert.equal(made.status, 0, made.stderr)
+  t.after(() => { spawnSync('/bin/sh', ['-c', 'chmod -R u+rwx . ; find . -mindepth 1 -delete'], { cwd: dir }); rmSync(dir, { recursive: true, force: true }) })
+  const outside = mkdtempSync(join(tmpdir(), 'vajra-beside-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true }))
+  chmodSync(outside, 0o500)
+  symlinkSync(outside, join(dir, 'link'))
+  assert.equal(removeTree(dir), true)
+  assert.equal(existsSync(dir), false)
+  assert.equal(statSync(outside).mode & 0o777, 0o500, 'what a link leads to is not touched')
 })
 
 test('a well-behaved session under generous limits is untouched, and bad values are usage errors', { skip }, t => {
