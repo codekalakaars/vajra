@@ -398,12 +398,39 @@ async function main() {
     check('OpenCode names its connected provider, as plain text', /OpenCode\n[^\n]* · Fake <b>Cloud<\/b>/.test(settings) && !/private/.test(settings), settings.slice(0, 600))
     const signs = await run(bar.webContents, '[...document.querySelectorAll("#tools .item")].map(one => one.querySelector(".name").textContent + "=" + one.querySelector(".sign").className.slice(5)).join()')
     check('each tool has a sign for whether it needs the person', /Claude Code=new/.test(signs) && /Codex=ok/.test(signs), signs)
-    check('what is not needed at a glance is folded away', !/Installed at|Offer in projects|Sign in again/.test(settings), settings.slice(0, 600))
+    check('what is not needed at a glance is folded away', !/Installed at|Show in projects|Sign in again|AI providers|Your own sign-in|Codex helpers/.test(settings), settings.slice(0, 600))
     await click('#more-opencode')
     const unfolded = await until(settingsText, text => /Installed at/.test(text), 5000)
-    check('a row unfolds to where the tool is, its providers and the rest', unfolded.includes('Fake <b>Cloud</b> (API key)') && /Offer in projects/.test(unfolded) && /Add provider/.test(unfolded) && !/private/.test(unfolded), unfolded.slice(0, 600))
+    check('a row unfolds to where the tool is, its providers and the rest', unfolded.includes('Fake <b>Cloud</b> (API key)') && /Show in projects/.test(unfolded) && /Add provider/.test(unfolded) && !/private/.test(unfolded), unfolded.slice(0, 600))
     const refolded = async () => { await click('#more-opencode'); return until(settingsText, text => !/Installed at/.test(text), 5000) }
     check('and folds again', !/Installed at/.test(await refolded()))
+    // What the lines of an unfolded row say, and whether every control there has a name and its sentence for a screen reader.
+    const lines = id => run(bar.webContents, `(() => {
+      const item = document.getElementById("more-${id}").closest(".item")
+      return [...item.querySelectorAll(".more > .item > .row")].map(row => {
+        const control = row.querySelector("button, input")
+        const about = (control?.getAttribute("aria-describedby") ?? "").split(" ").map(one => document.getElementById(one)?.textContent ?? "").join(" ")
+        return { name: row.querySelector(".name").textContent, says: [...row.querySelectorAll(".sub")].map(one => one.textContent).join(" "), sign: row.querySelector(".sign").className.slice(5), control: control === null ? null : control.getAttribute("aria-label"), about }
+      })
+    })()`)
+    await click('#more-claude')
+    const claudeLines = await until(() => lines('claude'), found => found.length > 0, 5000)
+    const ownLine = claudeLines.find(one => one.name === 'Your own sign-in')
+    check('the own sign-in says how it stands, when it is used and what its button does', ownLine?.sign === 'ok' && /^Signed in\. Used when you start Claude Code yourself\..*new tab/.test(ownLine.says) && ownLine.control === 'Sign in again to Claude Code', JSON.stringify(claudeLines))
+    check('each control in an unfolded row is described by its own line', claudeLines.length === 2 && claudeLines.every(one => one.control !== null && one.about === one.says), JSON.stringify(claudeLines))
+    await click('#more-codex')
+    const codexLines = await until(() => lines('codex'), found => found.length > 0, 5000)
+    const helperLine = codexLines.find(one => one.name === 'Sign-in for Codex helpers')
+    const hasHelperSignIn = running.state().tools.find(one => one.id === 'codex').helperSignIn
+    check('the sign-in for Codex helpers is a line of its own, optional, and apart from the own one', hasHelperSignIn === null ? helperLine === undefined : hasHelperSignIn === false && helperLine?.sign === '' && /^Not set up\. Only needed when/.test(helperLine.says) && /Your own stays as it is/.test(helperLine.says) && helperLine.control === 'Set up Codex helpers' && codexLines.some(one => one.name === 'Your own sign-in'), JSON.stringify([hasHelperSignIn, codexLines]))
+    await run(bar.webContents, 'document.getElementById("show-codex").focus()')
+    await click('#show-codex')
+    const offLine = await until(async () => (await lines('codex')).find(one => one.name === 'Show in projects'), one => /^Off/.test(one?.says), 5000)
+    check('leaving an agent out of projects is said on its line, and keeps the focus', /^Off\..*still installed/.test(offLine?.says) && offLine.sign === '' && running.state().hidden.includes('codex') && await run(bar.webContents, 'document.activeElement.id') === 'show-codex', JSON.stringify(offLine))
+    await click('#show-codex')
+    check('and it can be offered again', /^On\./.test((await until(async () => (await lines('codex')).find(one => one.name === 'Show in projects'), one => /^On/.test(one?.says), 5000))?.says) && !running.state().hidden.includes('codex'))
+    await click('#more-claude')
+    await click('#more-codex')
     check('the settings cover the terminal and the dashboard', [dashboard, running.terminals.get(key).view].every(view => !view.getVisible()))
 
     const shot = async name => { if (process.env.VAJRA_SMOKE_SHOTS) writeFileSync(join(process.env.VAJRA_SMOKE_SHOTS, `${name}.png`), (await bar.webContents.capturePage()).toPNG()) }
@@ -623,6 +650,15 @@ async function main() {
     await run(bar.webContents, `window.vajraBar.forgetProject(${JSON.stringify(project)})`)
     const apart = await until(async () => { await running.poll(); return running.state() }, one => one.others.some(row => row.path === project), 10_000)
     check('a project taken off the list keeps its history', apart.current === null && apart.projects.length === 0 && apart.others.find(row => row.path === project)?.sessions.length === 2)
+
+    {
+      const [askedBefore, tabs] = [asked.length, running.terminals.size]
+      answer = false
+      await run(bar.webContents, 'window.vajraBar.tool("codex", "helper-login")')
+      const question = await until(async () => asked[askedBefore], one => one !== undefined, 5000)
+      answer = true
+      check('setting up Codex helpers says what one signs in to and what for, and does nothing on no', /^Set up Codex helpers\?[^]*sign in to ChatGPT once[^]*Your own Codex sign-in stays as it is[^]*vajra helper-login/.test(question ?? '') && running.terminals.size === tabs, question)
+    }
 
     // The person's own configuration lets one agent write where the app's file is, and any session may start that one as a helper.
     {

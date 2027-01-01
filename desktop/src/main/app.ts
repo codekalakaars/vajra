@@ -943,9 +943,12 @@ export async function startApp(host: AppHost) {
         host.tell(window, `${name} is already being changed in another tab. Let that finish first.`)
         return null
       }
-      const about = forHelpers ? 'It signs in to ChatGPT once for all Codex helpers. They then share one Codex, and your own Codex sign-in is not used for them.' : `It works on ${name} itself, so it runs outside the sandbox.`
-      if (!await host.confirm(window, `Run "${command.text}"?\n\nThe program is ${shownProgram(command.file)}.\n\n${about}`, 'Run') || closed) return null
-      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, forHelpers ? 'Sign in for Codex helpers' : `Sign in to ${name} · not sandboxed`, null, id))
+      const program = shownProgram(command.file)
+      const agreed = forHelpers
+        ? await host.confirm(window, `Set up Codex helpers?\n\nYou sign in to ChatGPT once, in a new tab here. After that, agents you allow in Settings → Helpers, such as Claude Code, can hand tasks to Codex.\n\nYour own Codex sign-in stays as it is.\n\nThis runs "${command.text}" (${program}).`, 'Continue')
+        : await host.confirm(window, `Run "${command.text}"?\n\nThe program is ${program}.\n\nIt works on ${name} itself, so it runs outside the sandbox.`, 'Run')
+      if (!agreed || closed) return null
+      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, forHelpers ? 'Set up Codex helpers' : `Sign in to ${name} · not sandboxed`, null, id))
       select(key)
       return key
     } catch (error) {
