@@ -6,6 +6,33 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.4] - 2027-01-02
+
+The fourth release, still an experimental one. It fixes security problems in 0.0.3 and
+earlier, so please upgrade. If you used 0.0.3, these things behave differently:
+
+- A Claude helper needs a token or key you set yourself. A Codex helper on a ChatGPT
+  account needs `vajra helper-login` once.
+- An agent installed inside a folder it can write, as Codex's own installer does it,
+  cannot update itself in a session. Update it outside.
+- Git commit mode does not start while a file Git tracks is hidden.
+- Vajra refuses to start where it cannot search the project for secrets, or where a
+  session could change a program you run later through `PATH`.
+
+### Security
+
+- **An agent cannot change its own program.** Where an agent is installed inside a folder
+  its sessions can write, a session could change the program that you later start, also
+  outside Vajra. That part of the folder is now read-only, and so is a folder of `PATH`
+  in there. This concerns Codex installed with its own installer, and old Claude installs
+  inside `~/.claude`.
+- **Secrets stay hidden when the search for them meets a problem.** In some projects the
+  search could fail, and the session then started with nothing hidden and with all your
+  environment variables. Now Vajra hides what it cannot look into, and refuses to start
+  if the search fails.
+- **A rule for a file is never dropped without a word.** With one unusual name, a file
+  set to hidden could still be read. Such a rule is now refused.
+
 ### Added
 
 - **Several helpers at once.** Up to 4, set with **Helpers at once** in the Helpers
@@ -42,16 +69,10 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A folder that cannot be read no longer uncovers secrets.** With one in the project,
-  the search for secrets failed and the session started with nothing hidden and the
-  whole environment. Now such a folder is hidden itself, and if the search fails for
-  another reason Vajra refuses to start.
 - **Ctrl-C ends a headless session whose shell waits for a program**, with exit code 130.
   Only the shell got it, so the session was killed after 3 seconds with 137.
 - **`--allow-edit .` says what is wrong**: rights are given to folders and files, not to
   the whole project. It named a policy file that is not there.
-- **A rule for a file called `__proto__` is refused** instead of being lost: such a
-  file at the top of a project could be set to hidden and still be read.
 - **A project with thousands of files at its top starts.** Over about 3,000 it failed
   with an error of bubblewrap. New files then need a folder opened with `--allow-edit`.
 - **`--deny-read` works on a folder at the top of a project.** In a project without a
@@ -62,6 +83,8 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A path that exists but cannot be executed ends `vajra run` with 126, as documented,
   and no longer says it was not found. The messages of `bugreport`, `undo` and `trust`
   no longer name options or steps that do not exist.
+- **The disk limit counts more of what a session writes**, and what a session leaves in
+  its temporary folder is removed however deep it is.
 - **The dashboard shows the rights a session was started with.** A folder opened with
   `--allow-edit` was described as read only.
 - **The dashboard's session list scrolls on its own.** A long list made the whole

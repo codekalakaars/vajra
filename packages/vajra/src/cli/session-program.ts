@@ -188,7 +188,7 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)')
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
-    .option('--delegate <file>', 'Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project')
+    .option('--delegate <file>', 'Let Claude, OpenCode or Codex hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project')
     .addOption(new Option('--no-config-grants', 'Leave out the folders granted in the user configuration (Vajra starts a helper this way)').hideHelp())
     .addOption(new Option('--agent-apart', 'Give the locked agent nothing of its own folders (Vajra starts a helper this way)').hideHelp())
     .addOption(new Option('--codex-for-helpers', 'Let this session have the sign-in kept for Codex helpers as its Codex home (Vajra starts the Codex they share this way)').hideHelp())

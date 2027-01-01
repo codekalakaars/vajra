@@ -138,7 +138,7 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--delegate <file>` | Experimental: let Claude or OpenCode hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
+| `--delegate <file>` | Experimental: let Claude, OpenCode or Codex hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
 | `--clipboard-images` | Let this session receive an image you copy ([off by default](#pasting-an-image)) |
 | `--no-clipboard-images` | Do not let it, whatever your defaults say |
 
