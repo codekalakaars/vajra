@@ -945,7 +945,7 @@ export async function startApp(host: AppHost) {
       }
       const about = forHelpers ? 'It signs in to ChatGPT once for all Codex helpers. They then share one Codex, and your own Codex sign-in is not used for them.' : `It works on ${name} itself, so it runs outside the sandbox.`
       if (!await host.confirm(window, `Run "${command.text}"?\n\nThe program is ${shownProgram(command.file)}.\n\n${about}`, 'Run') || closed) return null
-      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, forHelpers ? 'Sign in for Codex helpers' : `Sign in to ${name} · not sandboxed`, null, id))
+      const key = await sessions.startWith(command.file, command.args, homedir(), env, made => addTerminal(made, forHelpers ? 'Set up Codex helpers' : `Sign in to ${name} · not sandboxed`, null, id))
       select(key)
       return key
     } catch (error) {
