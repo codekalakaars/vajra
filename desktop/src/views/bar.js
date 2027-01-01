@@ -102,10 +102,13 @@
 
     const busy = update.status === 'queued' || update.status === 'running'
     const act = (label, action, main) => {
-      const element = button(label, label.includes(tool.name) ? label : `${label} ${tool.name}`, () => {
+      const spoken = { 'Sign in': `Sign in to ${tool.name}`, 'Sign in again': `Sign in again to ${tool.name}`, 'Add provider': `Add provider to ${tool.name}` }[label]
+      const element = button(label, spoken ?? (label.includes(tool.name) ? label : `${label} ${tool.name}`), () => {
         if (action !== 'login' && action !== 'helper-login') openDetails.delete(tool.id)
         bridge.tool(tool.id, action)
       })
+      // Its words change with its state, so the focus is found again by this.
+      element.id = `${action}-${tool.id}`
       if (main) element.classList.add('main')
       return element
     }
@@ -129,30 +132,77 @@
     row.append(more)
     if (!open) return item
     const box = make('div', 'more')
-    const facts = make('dl', '')
-    const fact = (name, value) => facts.append(make('dt', '', name), make('dd', '', value))
-    if (tool.providers?.length > 0) fact('Providers', tool.providers.map(one => one.how === null ? one.name : `${one.name} (${one.how})`).join(' · '))
-    fact('Installed at', tool.path)
-    if (tool.helperSignIn !== null) fact('Helpers', tool.helperSignIn ? 'Set up, with one sign-in for all Codex helpers' : 'Not set up. With a ChatGPT account, all Codex helpers share one sign-in. Your own Codex sign-in is not touched.')
-    if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) fact('This app runs', state.vajraInUse)
-    box.append(facts)
-    const actions = make('div', 'actions')
+    // One line for each thing: what it is, how it stands and what it is for, and its one control.
+    const line = (key, state, name, texts, control, label) => {
+      const words = make(label ? 'label' : 'div', '')
+      const title = make('div', 'name', name)
+      words.append(title, ...texts.map((text, index) => {
+        const sub = make('div', 'sub', text)
+        sub.id = `about-${key}-${tool.id}-${index}`
+        return sub
+      }))
+      const part = make('div', 'item')
+      const inner = make('div', 'row')
+      const about = make('div', 'about')
+      about.append(words)
+      inner.append(sign(state), about)
+      if (control !== null) {
+        if (label) words.htmlFor = control.id
+        control.setAttribute('aria-describedby', texts.map((_text, index) => `about-${key}-${tool.id}-${index}`).join(' '))
+        inner.append(control)
+      }
+      part.append(inner)
+      box.append(part)
+    }
+    // While it is being updated nobody can sign in. The button stays in its place, and the line says why it rests.
+    const signIn = (label, action) => {
+      const element = act(label, action)
+      element.disabled = busy
+      return element
+    }
+    const press = text => busy ? 'Wait for the update to finish.' : text
+
+    if (tool.id === 'opencode') {
+      const names = (tool.providers ?? []).map(one => one.how === null ? one.name : `${one.name} (${one.how})`)
+      const stands = names.length > 0 ? `Connected: ${names.join(' · ')}` : tool.providers === null ? 'Could not check which are connected.' : 'None connected. OpenCode’s free models need none.'
+      line('login', names.length > 0 ? 'ok' : '', 'AI providers', [stands, `Services that give OpenCode its models. ${press('Add provider opens a new tab.')}`], signIn('Add provider', 'login'))
+    } else if (tool.canLogin) {
+      const use = `Used when you start ${tool.name} yourself.`
+      // Not signed in is what needs doing, so its button is on the row above.
+      if (tool.signedIn === false) line('login', 'new', 'Your own sign-in', [`Not signed in. ${use}`, press('Sign in, on the row above, opens a new tab.')], null)
+      else line('login', tool.signedIn ? 'ok' : '', 'Your own sign-in', [`${tool.signedIn ? 'Signed in.' : 'Could not check whether you are signed in.'} ${use}`, press(tool.signedIn ? 'To change account, sign in again. Opens a new tab.' : 'Opens a new tab.')], signIn(tool.signedIn ? 'Sign in again' : 'Sign in', 'login'))
+    }
+    if (tool.helperSignIn !== null) {
+      line('helpers', tool.helperSignIn ? 'ok' : '', 'Sign-in for Codex helpers', [
+        tool.helperSignIn ? 'Set up. Used when other agents, such as Claude Code, hand tasks to Codex.' : 'Not set up. Only needed when other agents, such as Claude Code, hand tasks to Codex with a ChatGPT account.',
+        `One sign-in for all Codex helpers. Your own stays as it is. ${press(tool.helperSignIn ? 'Setting up again opens a new tab.' : 'Setting up opens a new tab.')}`,
+      ], signIn(tool.helperSignIn ? 'Set up Codex helpers again' : 'Set up Codex helpers', 'helper-login'))
+    }
     if (tool.id !== 'vajra') {
-      const label = make('label', '')
+      const shown = !state.hidden.includes(tool.id)
       const check = document.createElement('input')
       check.type = 'checkbox'
       check.id = `show-${tool.id}`
-      check.checked = !state.hidden.includes(tool.id)
+      check.checked = shown
+      check.setAttribute('aria-label', `Show in projects: ${tool.name}`)
       check.onchange = () => bridge.showAgent(tool.id, check.checked)
-      label.append(check, ' Offer in projects')
-      actions.append(label)
+      line('show', shown ? 'ok' : '', 'Show in projects', [shown ? `On. Each project has a button to start ${tool.name}. Turning this off only hides that button.` : `Off. Projects have no button to start ${tool.name}. It is still installed.`], check, true)
     }
-    if (!busy) {
-      if (tool.canLogin && tool.signedIn !== false) actions.append(act(tool.signedIn !== true ? 'Sign in' : tool.providers === null ? 'Sign in again' : 'Add provider', 'login'))
-      if (tool.helperSignIn !== null) actions.append(act(tool.helperSignIn ? 'Set up Codex helpers again' : 'Set up Codex helpers', 'helper-login'))
-      if (tool.outdated === null && update.status !== 'failed') actions.append(act('Update', 'update'))
+    if (!busy && tool.outdated === null && update.status !== 'failed') line('update', '', 'Updates', ['Could not tell whether there is a newer version. Update gets the newest one.'], act('Update', 'update'))
+
+    // For those who look for them.
+    const facts = make('dl', 'about sub')
+    const fact = (name, value) => facts.append(make('dt', '', name), make('dd', '', value))
+    fact('Installed at', tool.path)
+    if (tool.id === 'vajra' && state.vajraInUse !== null && state.vajraInUse !== tool.path) fact('This app runs', state.vajraInUse)
+    if (box.childElementCount === 0) box.append(facts)
+    else {
+      const last = make('div', 'item')
+      const where = make('div', 'actions')
+      where.append(facts)
+      last.append(where)
+      box.append(last)
     }
-    if (actions.childElementCount > 0) box.append(actions)
     item.append(box)
     return item
   }

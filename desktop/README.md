@@ -148,15 +148,18 @@ session from a terminal. It appears in the app's dashboard like any other.
   updated with that manager; other copies use their own updater; Nix and places only
   an administrator can write show the command instead. **Update all** asks once for
   every command, and leaves Vajra out while a session is running. For OpenCode
-  it names the connected providers. The arrow on a row shows the rest: where the tool is
-  installed, signing in again, and **Offer in projects**, which leaves the agent out of
-  the start buttons. Each row has a sign: green is fine, yellow needs you, red failed,
-  and grey is not installed or cannot be told.
+  it names the connected providers. The arrow on a row shows the rest, one line for each
+  thing, with how it stands and what it is for: **Your own sign-in**, used when you start
+  that agent yourself (for OpenCode, **AI providers**), **Show in projects**, which
+  leaves the agent out of the start buttons when it is off, and where the tool is
+  installed. Codex also has **Sign-in for Codex helpers**. Each row has a sign: green is
+  fine, yellow needs you, red failed, and grey is not set up or cannot be told.
   The Settings button shows how many tools are outdated.
 - **Helpers**: which agents may help Claude Code, OpenCode and Codex, with what, and how
   much a day. It is the dashboard's own Helpers page, shown here. With a ChatGPT
-  account, all Codex helpers share one sign-in, apart from your own: open the arrow on the
-  Codex row above and choose **Set up Codex helpers**.
+  account, all Codex helpers share one sign-in, apart from your own. It is only needed
+  when other agents hand tasks to Codex: open the arrow on the Codex row above and choose
+  **Set up Codex helpers**.
 - **Defaults for new sessions**: the same as `vajra settings set … --global`, for
   every project and the command line too. A value that loosens sessions is asked
   about first, and stays marked yellow with what it gives up.
