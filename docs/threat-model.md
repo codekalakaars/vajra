@@ -50,9 +50,9 @@ Each table lists attacks, what stops them and the tests that show it (paths are 
 | Write, rename or delete without the right | Landlock and the view | `test/write-matrix.test.mjs`<br>`test/guard-project-policy.test.mjs`<br>`test/folder-rights.test.mjs`<br>`test/refer.test.mjs` |
 | Change or delete `.vajra.json` | The view and Landlock | `test/guard-project-policy.test.mjs`<br>`test/refer.test.mjs` |
 | Open a path hidden with `read: false` | The view removes it | `test/view-plan.test.mjs`<br>`test/view-launch.test.mjs`<br>`test/view-invisible.test.mjs` |
-| Remove or replace an existing name in a `create` folder | Read-only mounts | `test/write-forms.test.mjs`<br>`test/refer.test.mjs` |
+| Remove or replace an existing name in a `create` folder | Read-only mounts, for as long as nothing outside the session replaces it | `test/write-forms.test.mjs`<br>`test/refer.test.mjs` |
 | Hide a file with a whiteout rename | seccomp | `test/guard.test.mjs`<br>`test/write-forms.test.mjs` |
-| Remove a file the host added later in a `create` folder | **Not stopped**, by design | `test/write-forms.test.mjs` |
+| Change or remove a file the host added or replaced later in a `create` folder | **Not stopped**. A read-only mount ends when the host renames another file or folder over its name | `test/write-forms.test.mjs` |
 | Connect to a socket inside a granted folder | **Not stopped** | `test/write-names.test.mjs` |
 | Read names and sizes in a granted folder | **Not stopped** | Not tested |
 
@@ -610,6 +610,7 @@ used at launch still refuses rules the kernel cannot express.
 | Plant a hook or config for you to run later | Read-only binds and scan | `test/workflow.test.mjs` |
 | Edit the script a hook links to, or rename a folder above a protected path and make a new one | The script is mounted read-only, and each folder above is mounted in place. **Scripts that a hook calls are not covered** | `test/linked-hooks.test.mjs` |
 | Change a config file or hook through a second name (hard link), a linked `~/.gitconfig`, a `..` in an include path, or a conditional include not in use yet | The file is mounted read-only, or the session does not start. **A `hasconfig` include whose hooks folder cannot be pinned gives a warning only** | `test/linked-hooks.test.mjs` |
+| In commit mode, change `.git/config` after the host replaced it, as `git config` outside does | **Detected only**, when the session ends, as a difference from its start; who made it is not known | `test/replaced-outside.test.mjs` |
 | Plant `commondir` or a rebase `exec` | **Detected only** | `test/workflow.test.mjs` |
 | Write to a worktree's main repository | Pointer validated, read-only pieces | `test/linked-worktree.test.mjs` |
 | From a worktree in commit mode, plant hooks or config | Read-only. **Moving any branch is accepted** | `test/linked-worktree.test.mjs` |
@@ -680,7 +681,7 @@ used at launch still refuses rules the kernel cannot express.
 - the disk cap is on by default per session (half the free space at its start, at least 1 GiB, polled every 10 s, off only via `--max-disk 0` or a `limits` setting), as is a `limits` key for the disk cap and process limit in both files.
 - Where no delegated cgroup2 parent exists it is polling only, and a fork faster than the poll can overshoot once;
 - disk growth can overshoot its caps within one 10-second poll in every mode;
-- across concurrent capped sessions the disk cap is also an aggregate total (the smallest effective cap among live sessions, never looser than half the smallest free space at a live start), enforced by stopping the largest-growing session and warning the others, which keep running.
+- across concurrent capped sessions the disk cap is also an aggregate total (the smallest effective cap among live sessions, never looser than half the smallest free space at a live start), enforced by stopping the largest-growing session and warning the others, which keep running. While a folder a session can write cannot be looked into, its own cap is judged by the free space lost since its start as well. That is an estimate: it includes what other programs write and misses what they delete. What is in such a folder is not in this total.
 - Per-session kernel limits are on by default where the machine delegates one (automatic discovery of a writable, user-owned cgroup2 parent with the needed controllers — the doctor probe's search, with ownership and real-path containment so creation stays inside the discovered subtree: symlinked or `..` escapes out of the mount or parent are refused before anything is made, the leaf name is random, and no `vajra-*` directory remains after normal ends or a SIGKILL of the outer process): processes get your limit or a built-in cap (`max(3000, 250 × cores)` tasks, `0` disables), memory and CPU get a kernel bound only for limits you set, and disk never does (`io.max` is per-device bandwidth). `--cgroup-dir <path>` names the parent explicitly and refuses (exit 125) when any asked-for limit cannot be applied or joined;
 - `--no-cgroup` turns the automatic layer off.
 - When automatic discovery finds no usable parent the session runs on the polling guards alone with the reason recorded (activity record, `vajra status`, `vajra doctor`), never printed over a running agent, and a created cgroup whose inner process cannot join refuses in every mode.

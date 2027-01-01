@@ -18,7 +18,7 @@ committing is something you opt into.
 | `status`, `diff`, `log`, `blame` | Work | Work |
 | `add`, `commit`, `branch`, `checkout`, `stash`, `tag`, `merge`, `rebase`, `reset` | Fail | Work |
 | `remote add`, `push -u`, upstream setup, `submodule add`, `submodule update`, `worktree add` | Fail | Fail |
-| `.git/config`, hooks, attributes, alternates | Read-only | Read-only |
+| `.git/config`, hooks, attributes, alternates | Read-only | Read-only, until the file is replaced from outside: see below |
 
 Git changes a working file by removing the old one and writing a new one. So
 `switch`, `checkout`, `merge`, `rebase`, `restore`, `stash` and `reset --hard` also
@@ -28,6 +28,12 @@ with `unable to unlink old`; `add`, `commit`, `branch` and `tag` do not need it.
 A checkout `.vajra.json` is never read at launch, so it cannot switch commit
 mode on. Everything here was tested on Linux with Git 2.43.0, through the real
 bubblewrap, Landlock and seccomp stack.
+
+In commit mode these files are read-only for as long as nothing outside the session
+replaces them. `git config`, and commands that save an upstream, replace `.git/config`. The
+session can change the new file. When the session ends, Vajra reports that the file is not
+as it was, with `GIT SECURITY FAILURE` and exit code 125, whoever changed it. So change
+Git settings before the session, or restart it afterwards.
 
 Commit mode does not start while a file Git tracks is hidden, by you or because it
 looks like a secret. In the shell that file is absent, so Git takes it for deleted, and

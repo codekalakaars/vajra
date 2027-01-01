@@ -98,7 +98,10 @@ cannot be searched, the session does not start.
 `"default": { "create": true }` for the project root. `write` already includes
 it.
 
-- Existing names are read-only and cannot be removed, renamed or replaced.
+- Existing names are read-only and cannot be removed, renamed or replaced. This holds for
+  what was there at the start: if something outside the session replaces one, as
+  `git switch` or some editors do, the session can change the new one. Restart the session
+  then.
 - Each of them takes a mount of its own, and there can be about 2,400. In a project
   whose top folder holds more, the default policy leaves `create` out and says so; a
   policy that asks for it there is refused. So is a hidden name in a folder that full.
