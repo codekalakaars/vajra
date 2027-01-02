@@ -7,12 +7,13 @@ import type { ConfigView } from './shown.js'
 import { rightsBeyondSession } from './shown.js'
 import { AGENTS, type AgentName } from '../guard/agents.js'
 import { userConfigPath } from '../guard/user-config.js'
+import { removeTree } from '../session/remove-tree.js'
 import { existingRealPath, startDelegateBroker, type DelegateBroker } from './broker.js'
 import { DelegateError, parseCeiling, type Ceiling } from './ceiling.js'
 import { lastCommit, projectPrefix } from './copy.js'
 import { createDesk, type DayLedger, type Desk } from './desk.js'
 import { PROGRAMS, protectedPlaces, standIns } from './protected.js'
-import { helpersFor, isHelperMain } from './stored.js'
+import { HELPER_AGENTS, HELPER_MAINS, isHelperMain } from './stored.js'
 import { refuseReach } from '../cli/session-launch.js'
 import type { Change } from './result.js'
 import { createRunner, type AgentHome } from './run.js'
@@ -132,6 +133,11 @@ export function forgetOldPatches(root: string, now = Date.now()): void {
   let names: string[] = []
   try { names = readdirSync(root) } catch { return }
   for (const name of names) {
+    // What asking OpenCode for its sign-in leaves when Vajra is killed meanwhile. It takes a minute at most.
+    if (/^[0-9a-f]{12}-login$/.test(name)) {
+      try { if (now - lstatSync(join(root, name)).mtimeMs > 3_600_000) removeTree(join(root, name)) } catch { /* gone, or not ours to remove */ }
+      continue
+    }
     if (!/^[0-9a-f]{12}$/.test(name)) continue
     const dir = join(root, name)
     try {
@@ -166,7 +172,7 @@ export async function openDelegation(options: {
 }): Promise<DelegationSession> {
   const env = options.env ?? process.env
   const main = options.agent
-  if (!isHelperMain(main)) throw new DelegateError('--delegate works with `vajra --delegate <file> claude` and `vajra --delegate <file> opencode` only')
+  if (!isHelperMain(main)) throw new DelegateError(`--delegate works only with an agent started directly: ${HELPER_MAINS.map(name => `\`vajra --delegate <file> ${name}\``).join(', ')}`)
   const profile = AGENTS.filter(agent => agent.name === main)
   const places = { home: options.home, env }
   // With the folders of Vajra's own that stand in for one of the agent's.
@@ -175,9 +181,6 @@ export async function openDelegation(options: {
   const realPlaces = agentStateFolders.map(existingRealPath)
   const readOnlyFolders = profile.flatMap(agent => agent.read(places))
   const limits = 'file' in options.limits ? readCeiling(options.limits.file, options.projectRoot, [...agentStateFolders, ...options.folders.write]) : { ceiling: options.limits.ceiling, hash: hashOf(options.limits.ceiling) }
-  for (const agent of limits.ceiling.helpers.keys()) {
-    if (agent === main && !helpersFor(main).includes(agent)) throw new DelegateError(`--delegate: ${agent} cannot help ${main}: both would use the same login and settings folder`)
-  }
   let record: DelegateRecord = { sha256: limits.hash, ...('saved' in options.limits ? { saved: options.limits.saved } : {}) }
   const data = env.XDG_DATA_HOME !== undefined && isAbsolute(env.XDG_DATA_HOME) ? env.XDG_DATA_HOME : join(options.home, '.local/share')
   const root = join(data, 'vajra', 'delegations')
@@ -205,13 +208,13 @@ export async function openDelegation(options: {
   const desk: Desk = createDesk({
     ceiling: limits.ceiling,
     ...(options.ledger !== undefined ? { ledger: options.ledger } : {}),
-    supports: agent => (helpersFor(main) as string[]).includes(agent),
+    supports: agent => (HELPER_AGENTS as string[]).includes(agent),
     base: () => lastCommit(options.projectRoot),
     canApprove: options.canApprove,
     note: options.note,
     ...(options.onWaiting !== undefined ? { onWaiting: options.onWaiting } : {}),
     start: createRunner({
-      project: options.projectRoot, root, hide: () => desk.ceiling()?.hide ?? limits.ceiling.hide, ...(options.homes !== undefined ? { homes: options.homes } : {}), home: options.home, env, keepOut,
+      project: options.projectRoot, main, root, hide: () => desk.ceiling()?.hide ?? limits.ceiling.hide, ...(options.homes !== undefined ? { homes: options.homes } : {}), home: options.home, env, keepOut,
       publish: (id, files) => { broker?.publish(id, files) },
       tell: (id, detail) => { options.note(`delegation ${id}: ${safe(detail).slice(0, 2000)}`) },
       finished: (id, result) => { if (result.changes.length > 0) left.push(...describeChanges(id, result.patchFile, prefix, result.changes)) },
@@ -225,7 +228,7 @@ export async function openDelegation(options: {
     const helpers = [...ceiling.helpers].map(([agent, models]) => `${agent} (${models.join(', ')})`).join(', ')
     const daily = [...(ceiling.maxRunsPerDay === undefined ? [] : [`${ceiling.maxRunsPerDay} runs`]), ...(ceiling.maxMinutesPerDay === undefined ? [] : [`${ceiling.maxMinutesPerDay} minutes`])]
     return [
-      `helpers: ${helpers}; at most ${ceiling.maxRuns} runs of ${ceiling.maxMinutes} minutes, one at a time${daily.length > 0 ? `, and ${daily.join(' and ')} a day` : ''}`,
+      `helpers: ${helpers}; at most ${ceiling.maxRuns} runs of ${ceiling.maxMinutes} minutes, ${(ceiling.maxAtOnce ?? 1) === 1 ? 'one at a time' : `up to ${ceiling.maxAtOnce} at once`}${daily.length > 0 ? `, and ${daily.join(' and ')} a day` : ''}`,
       ...('saved' in options.limits ? [`helpers: chosen in the dashboard for ${options.limits.saved}`] : rightsBeyondSession(ceiling, own)),
       `helpers: what a helper reads, its own login and saved conversations included, can come back to this session`,
       ...(options.headless ? ['helpers: a request beyond the ceiling is refused, because a headless session has nobody to ask'] : []),

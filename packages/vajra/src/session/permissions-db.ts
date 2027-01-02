@@ -62,7 +62,7 @@ export function permissionsDbPath(activityDir: string): string {
 }
 
 // Node 22 announces node:sqlite as experimental on stderr, which would sit in the middle of every start.
-function sqlite(): typeof import('node:sqlite') {
+export function sqlite(): typeof import('node:sqlite') {
   const emit = process.emitWarning
   process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
     if (String(warning).includes('SQLite')) return

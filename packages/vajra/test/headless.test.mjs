@@ -490,6 +490,23 @@ setInterval(() => {}, 1000)
   })
 }
 
+test('Ctrl-C reaches what the shell waits for, and nothing with a group of its own', { skip }, async t => {
+  const fx = fixture(t)
+  writeFileSync(join(fx.project, '.vajra.json'), JSON.stringify({ version: 1, paths: { 'out/': { write: true, delete: true } } }))
+  mkdirSync(join(fx.project, 'out'), { recursive: true })
+  const script = `setsid sh -c 'trap "echo x > out/apart" INT; sleep 30' & echo yes > out/started; sleep 30; echo late > out/late`
+  const child = spawn(process.execPath, [cli, 'run', '--headless', '--policy', '.vajra.json', '--agent', 'none', '--', 'bash', '-c', script], { cwd: fx.project, env: fx.env, stdio: 'ignore' })
+  t.after(() => { try { child.kill('SIGKILL') } catch {} })
+  assert.ok(await waitFor(() => existsSync(join(fx.project, 'out', 'started'))))
+  await new Promise(done => setTimeout(done, 300))
+  const began = Date.now()
+  child.kill('SIGINT')
+  const code = await new Promise(resolve => child.once('exit', resolve))
+  assert.equal(code, 130)
+  assert.ok(Date.now() - began < 2900, 'it did not wait to be killed')
+  for (const name of ['late', 'apart']) assert.equal(existsSync(join(fx.project, 'out', name)), false, name)
+})
+
 test('a command killed by a signal exits 128+n, like a shell', { skip }, t => {
   const fx = fixture(t)
   const result = fx.run(['run', '--headless', '--agent', 'none', '--', 'sh', '-c', 'kill -TERM $$'])

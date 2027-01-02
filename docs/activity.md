@@ -75,7 +75,7 @@ Stable: keys may be added, never removed, renamed or retyped.
 | `filesChanged` | `{created, modified, deleted}` |
 | `hosts.reached`, `.refused`, `.failed` | `{host, port, allowed, denied, failed, reason, sent, received}`; the last two are bytes, and absent when they were not recorded |
 | `commands` | `{total, programs: [{name, count}], lines}`, or `null` if not traced |
-| `fileOperations` | `{zone, byOp, notInView, denied}`, or `null`. Each denial is `{path, op, kind, rule, fix, count}`; `kind` is `hidden` or `refused` |
+| `fileOperations` | A list of `{zone, byOp, notInView, denied}`, one for each part of the machine, or `null` if not traced. Each denial is `{path, op, kind, rule, fix, count}`; `kind` is `hidden` or `refused` |
 | `notes` | Notes, in order |
 | `permissions` | The session's permission revisions, oldest first, or `"unknown"` for a session from before they were recorded |
 

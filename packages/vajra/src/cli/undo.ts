@@ -113,7 +113,7 @@ async function runUndo(options: UndoOptions): Promise<number> {
 
   if (options.list === true) {
     if (entries.length === 0) {
-      out('No saved copies of .vajra.json for this project yet. A copy is saved before each edit made in the dashboard.')
+      out('No saved copies of .vajra.json for this project yet. A copy is saved when vajra init or --learn-write replaces the file.')
       return 0
     }
     entries.forEach((entry, index) => {
@@ -191,12 +191,12 @@ function parseSteps(value: string): number {
 
 export function undoCommand(): Command {
   return new Command('undo')
-    .description('List the saved copies of .vajra.json from edits made in the dashboard, or restore one of them')
+    .description('List the copies of .vajra.json saved when vajra init or --learn-write replaced it, or restore one of them')
     .allowExcessArguments(false)
     .option('--list', 'List the saved copies, newest first, and restore nothing')
     .option('--steps <n>', 'Restore the copy <n> steps back (default: 1)', parseSteps)
     .option('--yes', 'Restore without asking (required when there is no terminal)')
-    .addHelpText('after', `\n${USAGE}\n\nExit codes: 0 restored or listed, 1 nothing to restore, refused, or a saved copy that cannot start, 125 usage error.\nA running session is not changed by an undo; run vajra restart to apply the restored rules.\n`)
+    .addHelpText('after', `\n${USAGE}\n\nExit codes: 0 restored or listed, 1 nothing to restore, refused, or a saved copy that cannot start, 125 usage error.\nNo session is changed by an undo: use the restored rules for a run with --policy .vajra.json.\n`)
     .action(async (options: UndoOptions) => {
       process.exitCode = await runUndo(options)
     })

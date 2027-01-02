@@ -79,27 +79,28 @@ opencode run hi; echo "direct $?"`, `echo two >> src/a.txt\nprintf '%s\\n' '{"ty
 })
 
 test('the end of the session ends its helper', options, async t => {
-  const f = fixture(t, `printf '%s' '${JSON.stringify(request)}' | vajra-delegate start -; sleep 1.5`, `trap '' TERM INT HUP; echo up > "$HOME/.local/share/opencode/up"; while :; do date +%N > "$HOME/.local/share/opencode/tick"; sleep 0.05; done`)
-  const { code, err } = await f.run(['--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
-  assert.equal(code, 0, err)
+  const f = fixture(t, `printf '%s' '${JSON.stringify(request)}' | vajra-delegate start -; n=0; while [ ! -e "$HOME/.claude/end" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done`, `trap '' TERM INT HUP; echo up > "$HOME/.local/share/opencode/up"; while :; do date +%N > "$HOME/.local/share/opencode/tick"; sleep 0.05; done`)
   const tick = () => { try { return readFileSync(join(f.home, '.local/share/opencode/tick'), 'utf-8') } catch { return null } }
+  const session = f.run(['--headless', '--delegate', join(f.root, 'ceiling.json'), 'claude'])
+  // The session ends only once the helper runs, however long a busy machine takes to start it.
+  for (let i = 0; i < 400 && tick() === null; i++) await new Promise(resolve => setTimeout(resolve, 50))
+  writeFileSync(join(f.home, '.claude/end'), '')
+  const { code, err } = await session
+  assert.equal(code, 0, err)
   const first = tick()
   assert.ok(first !== null, 'the helper had started')
   await new Promise(resolve => setTimeout(resolve, 400))
   assert.equal(tick(), first)
 })
 
-test('without --delegate there is no command and no socket, and with it only claude may start', options, async t => {
+test('without --delegate there is no command and no socket, and with it only an agent started directly may start', options, async t => {
   const f = fixture(t, `command -v vajra-delegate; echo "command $?"; ls /tmp/vajra-delegate; echo "socket $?"`, 'echo ran')
   const plain = await f.run(['--headless', 'claude'])
   assert.match(plain.out, /^command [1-9]/m)
   assert.match(plain.out, /^socket [1-9]/m)
-  for (const args of [['opencode'], ['run', '--', 'true']]) {
-    const file = ['--headless', '--delegate', join(f.root, 'ceiling.json')]
-    const other = await f.run(args[0] === 'run' ? ['run', ...file, '--', 'true'] : [...file, ...args])
-    assert.equal(other.code, 125, other.out + other.err)
-    assert.doesNotMatch(other.out, /ran/)
-  }
+  const other = await f.run(['run', '--headless', '--delegate', join(f.root, 'ceiling.json'), '--', 'sh', '-c', 'echo ran'])
+  assert.equal(other.code, 125, other.out + other.err)
+  assert.doesNotMatch(other.out, /ran/)
 })
 
 test('a ceiling the agent could change, or that is not a plain file, is refused', async t => {
@@ -130,6 +131,16 @@ test('the agent is told about helpers only when it can ask for them', () => {
   assert.doesNotMatch(buildNotice(base), /vajra-delegate/)
   assert.match(buildNotice({ ...base, delegate: { node: '/n' } }), /vajra-delegate wait <id>/)
   assert.match(buildNotice({ ...base, delegate: { node: '/n' } }), /requestFolder/)
+})
+
+test('what asking for a sign-in left behind is removed after an hour', t => {
+  const root = mkdtempSync(join(tmpdir(), 'vajra-left-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const name of ['a'.repeat(12) + '-login', 'mine-login']) mkdirSync(join(root, name, 'state'), { recursive: true })
+  forgetOldPatches(root)
+  assert.equal(readdirSync(root).length, 2)
+  forgetOldPatches(root, Date.now() + 2 * 3_600_000)
+  assert.deepEqual(readdirSync(root), ['mine-login'])
 })
 
 test('only old patches the runner left are forgotten', t => {

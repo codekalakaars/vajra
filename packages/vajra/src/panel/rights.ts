@@ -69,7 +69,9 @@ export function cleanRelative(raw: unknown): string {
   if (raw.includes('\0') || raw.startsWith('/') || raw.includes('\\')) throw new RightsError(`${JSON.stringify(raw)} is not a path inside the project`)
   const parts = raw.replace(/\/$/, '').split('/')
   if (parts.some(part => part === '' || part === '.' || part === '..')) throw new RightsError(`${JSON.stringify(raw)} is not a path inside the project`)
-  return parts.join('/')
+  const rel = parts.join('/')
+  if (rel === '__proto__') throw new RightsError('a file called "__proto__" at the top of a project cannot have rights of its own. Rename it, or move it into a folder')
+  return rel
 }
 
 const depth = (rel: string): number => (rel === '' ? 0 : rel.split('/').length)

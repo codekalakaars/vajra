@@ -862,7 +862,8 @@ body:has(.docs-layout) { --measure: 87.5rem; }
 .container .log-links { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin: 0.9rem 0 0; font-size: 0.9375rem; }
 .container .log-summary { font-size: var(--step-1); line-height: 1.6; color: var(--ink); margin: 0; }
 .container .log h3 { margin: 2.25rem 0 0; }
-/* A flag that breaks after its dashes reads as another flag. */
+/* A flag that breaks after its dashes reads as another flag. A long command says
+   where it may break, with <wbr>; scripts/check.mjs looks for one that does not. */
 .log code { white-space: nowrap; }
 .log ul { max-width: 44rem; margin-top: 1rem; }
 .log li { position: relative; padding-left: 1.4rem; margin-top: 0.8rem; color: var(--ink-2); }

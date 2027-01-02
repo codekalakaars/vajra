@@ -100,7 +100,9 @@ and its hash are recorded with the session). Make folders writable for a
 running session in the dashboard instead — drafts apply inside that session
 (rights and Git changes restart it; allowing a host applies live) and touch
 no checkout file. Installs and builds need their output folders and
-lockfiles writable too. `--preset review` makes the project completely
+lockfiles writable too. A file allowed by itself can be changed but not replaced,
+so a tool that saves by renaming a new file over the old one fails on it: `pnpm add`
+does so with `pnpm-lock.yaml`, and has to be run outside the session (npm does not). `--preset review` makes the project completely
 read-only (no root create) instead; it cannot be combined with `--policy` and,
 without an `env` setting in your configuration, passes your environment through
 with a warning.

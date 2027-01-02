@@ -5,6 +5,8 @@ import { DelegateError, checkRequest, type Beyond, type Ceiling, type DayUse, ty
 
 export const MAX_TURNED_AWAY = 3
 const MAX_KEPT = 50
+const MAX_LOG = 100
+const MAX_ENDED_SHOWN = 3
 
 export type OutcomeKind = 'ok' | 'denied' | 'stopped' | 'not-started' | 'agent-failed' | 'blocked' | 'limit' | 'result-refused'
 
@@ -22,6 +24,21 @@ export interface Helper {
 }
 
 export type State = { state: 'waiting' } | { state: 'running' } | { state: 'ended'; outcome: Outcome }
+
+// One helper as the developer sees it. Its log is never given to the main agent: it can name what that agent was not given.
+export interface HelperView {
+  id: string
+  agent: string
+  model: string
+  // The first line of the task.
+  task: string
+  minutes: number
+  startedAt: number
+  endedAt: number | null
+  outcome: Outcome | null
+  stopping: boolean
+  log: readonly { at: number; text: string }[]
+}
 
 export type Submitted = { id: string; state: 'waiting' | 'running' } | { refused: string }
 
@@ -50,7 +67,8 @@ export interface DeskOptions {
   base: () => Promise<string>
   // False when nobody could answer, such as in a headless session.
   canApprove: () => boolean
-  start: (job: { id: string; request: DelegateRequest; commit: string }) => Helper
+  // `say` takes what the helper is doing, as it does it.
+  start: (job: { id: string; request: DelegateRequest; commit: string }, say: (text: string) => void) => Helper
   // Every request and decision, for the session's record.
   note: (text: string) => void
   // Whether a request is waiting for the developer now, said each time it changes.
@@ -69,12 +87,15 @@ export interface Desk {
   wait: (id: string, ms: number, gone?: AbortSignal) => Promise<State | null>
   stop: (id: string) => boolean
   pending: () => Pending | null
+  // The helpers running now and the last few that ended, oldest first.
+  helpers: () => HelperView[]
   decide: (id: string, digest: string, allow: boolean) => boolean
   close: () => Promise<void>
 }
 
 interface Job {
   id: string
+  view: HelperView | null
   state: State
   pending: Pending | null
   helper: Helper | null
@@ -84,8 +105,10 @@ interface Job {
 
 export function createDesk(options: DeskOptions): Desk {
   const jobs = new Map<string, Job>()
-  // One request at a time holds the desk, from the moment it arrives until it has ended.
-  let open: Job | 'arriving' | null = null
+  // Waiting or running: each takes one of the places there are, from its arrival until it has really ended.
+  const open = new Set<Job>()
+  // Requests are taken one after another, so two arriving together cannot both take the last place.
+  let arriving: Promise<void> | null = null
   let runs = 0
   let turnedAway = 0
   let closed = false
@@ -107,7 +130,8 @@ export function createDesk(options: DeskOptions): Desk {
     if (job.state.state === 'ended') return
     answered(job)
     job.helper = null
-    if (open === job) open = null
+    open.delete(job)
+    if (job.view !== null) Object.assign(job.view, { endedAt: Date.now(), outcome })
     options.note(`delegation ${job.id}: ${outcome.kind}`)
     move(job, { state: 'ended', outcome })
   }
@@ -123,9 +147,15 @@ export function createDesk(options: DeskOptions): Desk {
     runs += 1
     answered(job)
     options.note(`delegation ${job.id}: started ${request.agent} (${request.model})`)
+    const log: { at: number; text: string }[] = []
+    job.view = { id: job.id, agent: request.agent, model: request.model, task: (request.task.trim().split('\n')[0] ?? '').slice(0, 200), minutes: request.minutes, startedAt: Date.now(), endedAt: null, outcome: null, stopping: false, log }
     let helper: Helper
     try {
-      helper = options.start({ id: job.id, request, commit })
+      helper = options.start({ id: job.id, request, commit }, text => {
+        if (job.state.state === 'ended') return
+        log.push({ at: Date.now(), text })
+        if (log.length > MAX_LOG) log.shift()
+      })
     } catch {
       return end(job, { kind: 'not-started', message: 'the helper could not be started' })
     }
@@ -138,9 +168,15 @@ export function createDesk(options: DeskOptions): Desk {
     )
   }
 
-  const submit = async (value: unknown): Promise<Submitted> => {
+  // Why there is no place for one more, or null.
+  const full = (limits: Ceiling): string | null => {
+    const places = limits.maxAtOnce ?? 1
+    if (open.size >= places) return places === 1 ? 'another helper is running or waiting for approval; one is handled at a time' : `${open.size} helpers are running or waiting for approval, which is as many as are allowed at once; wait for one to end`
+    return null
+  }
+
+  const take = async (value: unknown): Promise<Submitted> => {
     if (closed) return { refused: 'the session is ending' }
-    if (open !== null) return { refused: 'another helper is running or waiting for approval; one is handled at a time' }
     if (ceiling === null) return { refused: 'helpers are off in this session' }
     let today: DayUse
     try {
@@ -155,26 +191,27 @@ export function createDesk(options: DeskOptions): Desk {
       return { refused: check.reason }
     }
     if (options.supports !== undefined && !options.supports(check.request.agent)) return { refused: `${check.request.agent} cannot be a helper in this session` }
+    const noPlace = full(limits)
+    if (noPlace !== null) return { refused: noPlace }
     if (check.kind === 'beyond') {
       const what = check.beyond.map(entry => `${entry.what} ${entry.value}`).join(', ')
       if (!options.canApprove()) return { refused: `beyond the ceiling, and nobody can approve it in this session: ${what}` }
+      if ([...open].some(job => job.pending !== null)) return { refused: `beyond the ceiling, and another request is already waiting for the user; ask again once it is answered: ${what}` }
       if (turnedAway >= MAX_TURNED_AWAY) return { refused: `beyond the ceiling, and no more approvals are asked for in this session: ${what}` }
     }
-    // Held before the first pause, so a second request arriving meanwhile is refused.
-    open = 'arriving'
     let commit: string
     try {
       commit = await options.base()
     } catch (error) {
-      open = null
       return { refused: error instanceof DelegateError ? error.message : 'the project\'s last commit could not be read' }
     }
     if (closed || ceiling !== limits) {
-      open = null
       return { refused: closed ? 'the session is ending' : 'the user has just changed what helpers may do; look at the ceiling again' }
     }
-    const job: Job = { id: randomBytes(6).toString('hex'), state: { state: 'waiting' }, pending: null, helper: null, stopping: false, changed: new Set() }
-    open = job
+    // The user may have allowed a waiting request while the commit was read, and that one counts too.
+    if (check.kind === 'fits' && runs >= limits.maxRuns) return { refused: 'this session used up its limit for helpers in the meantime; ask again to have the user decide' }
+    const job: Job = { id: randomBytes(6).toString('hex'), view: null, state: { state: 'waiting' }, pending: null, helper: null, stopping: false, changed: new Set() }
+    open.add(job)
     jobs.set(job.id, job)
     for (const [id, old] of jobs) {
       if (jobs.size <= MAX_KEPT) break
@@ -191,6 +228,13 @@ export function createDesk(options: DeskOptions): Desk {
     return { id: job.id, state: 'waiting' }
   }
 
+  const submit = (value: unknown): Promise<Submitted> => {
+    const mine = arriving === null ? take(value) : arriving.then(() => take(value))
+    const settled: Promise<void> = mine.then(() => {}, () => {}).then(() => { if (arriving === settled) arriving = null })
+    arriving = settled
+    return mine
+  }
+
   const turnAway = (job: Job, outcome: Outcome): void => {
     turnedAway += 1
     end(job, outcome)
@@ -203,6 +247,7 @@ export function createDesk(options: DeskOptions): Desk {
     if (job.pending !== null) turnAway(job, { kind: 'stopped', message: 'the request was taken back before it was answered' })
     else if (!job.stopping) {
       job.stopping = true
+      if (job.view !== null) job.view.stopping = true
       job.helper?.stop()
     }
     return true
@@ -214,9 +259,10 @@ export function createDesk(options: DeskOptions): Desk {
     for (const job of jobs.values()) {
       if (job.state.state === 'ended') job.state = { state: 'ended', outcome: { kind: job.state.outcome.kind, message: 'the user has changed what helpers may do since, so this answer is gone' } }
     }
-    if (open === null || open === 'arriving') return
-    if (open.pending !== null) end(open, { kind: 'stopped', message: 'the user changed what helpers may do before this was answered' })
-    else stop(open.id)
+    for (const job of [...open]) {
+      if (job.pending !== null) end(job, { kind: 'stopped', message: 'the user changed what helpers may do before this was answered' })
+      else stop(job.id)
+    }
   }
 
   return {
@@ -230,7 +276,12 @@ export function createDesk(options: DeskOptions): Desk {
       revoked = true
       setCeiling(null)
     },
-    pending: () => (open !== null && open !== 'arriving' ? structuredClone(open.pending) : null),
+    pending: () => structuredClone([...open].find(job => job.pending !== null)?.pending ?? null),
+    helpers: () => {
+      const views = [...jobs.values()].flatMap(job => (job.view === null ? [] : [job.view]))
+      const ended = views.filter(view => view.endedAt !== null).slice(-MAX_ENDED_SHOWN)
+      return structuredClone(views.filter(view => view.endedAt === null || ended.includes(view)))
+    },
     decide: (id, digest, allow) => {
       const job = jobs.get(id)
       if (closed || job === undefined || job.pending === null || job.pending.digest !== digest) return false
@@ -240,6 +291,11 @@ export function createDesk(options: DeskOptions): Desk {
         // The answer is about what was shown. A daily limit that was not over then still holds, however long the question waited.
         const { maxRunsPerDay, maxMinutesPerDay, ...rest } = ceiling
         const over = (what: Beyond['what']): boolean => beyond.some(entry => entry.what === what)
+        // Others may have started while this one waited.
+        if (runs >= ceiling.maxRuns && !over('runs')) {
+          end(job, { kind: 'not-started', message: 'this session used up its limit for helpers in the meantime; ask again to have the user decide' })
+          return true
+        }
         run(job, request, commit, {
           ...rest,
           ...(maxRunsPerDay === undefined || over('day-runs') ? {} : { maxRunsPerDay }),
@@ -272,12 +328,12 @@ export function createDesk(options: DeskOptions): Desk {
     },
     close: async () => {
       closed = true
-      const job = open
-      if (job === null || job === 'arriving') return
-      if (job.pending !== null) return end(job, { kind: 'stopped', message: 'the session ended before the request was answered' })
-      const done = job.helper?.done
-      stop(job.id)
-      await done?.catch(() => {})
+      await Promise.all([...open].map(async job => {
+        if (job.pending !== null) return end(job, { kind: 'stopped', message: 'the session ended before the request was answered' })
+        const done = job.helper?.done
+        stop(job.id)
+        await done?.catch(() => {})
+      }))
     },
   }
 }

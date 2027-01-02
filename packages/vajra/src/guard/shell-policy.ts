@@ -37,7 +37,7 @@ function concealedNames(dir: string, hide: (name: string) => boolean): string[] 
   }
 }
 
-export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = [], lockAgentSettings = false): ShellGuardPolicy {
+export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpDir: string, env: NodeJS.ProcessEnv, launcherDirs: readonly string[] = [], runtimeDirs: readonly string[] = [], command: readonly string[] | null = null, agent?: string, linkedGitPaths: readonly string[] = [], extraGrants: { read?: readonly string[]; write?: readonly string[] } = {}, linkedWritableGitPaths: readonly string[] = [], lockAgentSettings = false, agentApart = false): ShellGuardPolicy {
   const home = env.HOME ?? homedir()
   const pathValue = env.PATH ?? ''
   const launchers = new Set(launcherDirs)
@@ -52,10 +52,11 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     .filter((found): found is string => found !== null)
     .map(found => dirname(realpathSync(found)))
   // A helper with a home of its own gets that folder, and nothing else its agent keeps on this machine.
-  const helperHome = (profile: AgentProfile) => lockAgentSettings ? profile.helperSettings?.({ home, env }).home : undefined
-  const readsOf = (profile: AgentProfile): string[] => helperHome(profile) === undefined ? profile.read({ home, env }) : []
-  const writesOf = (profile: AgentProfile): string[] => { const own = helperHome(profile); return own === undefined ? profile.write({ home, env }) : [own] }
-  const concealedSpecs = (profile: AgentProfile) => profile.concealed?.({ home, env }) ?? []
+  const helperOf = (profile: AgentProfile) => lockAgentSettings ? profile.helperSettings?.({ home, env }, agentApart) : undefined
+  const readsOf = (profile: AgentProfile): string[] => { const own = helperOf(profile); return own === undefined || own.keepsReads === true ? profile.read({ home, env }) : [] }
+  const writesOf = (profile: AgentProfile): string[] => { const own = helperOf(profile); return own === undefined ? profile.write({ home, env }) : [own.home, ...own.extraHomes ?? []] }
+  // A folder of its own is empty, so nothing stands in for the one on this machine.
+  const concealedSpecs = (profile: AgentProfile) => (profile.concealed?.({ home, env }) ?? []).filter(spec => helperOf(profile) === undefined || spec.redirectSource === undefined)
   const concealedDirs = profiles.flatMap(profile => concealedSpecs(profile)
     .filter(spec => spec.redirectSource === undefined)
     .map(spec => ({
@@ -151,11 +152,11 @@ export function buildShellGuardPolicy(projectDir: string, cacheDir: string, tmpD
     return { name: profile.name, paths: [...new Set(paths)] }
   })
   const privateServiceDirs = profiles.flatMap(profile =>
-    lockAgentSettings && profile.helperSettings !== undefined ? [] : profile.privateServiceDirs?.({ home, env }) ?? [],
+    helperOf(profile) !== undefined ? [] : profile.privateServiceDirs?.({ home, env }) ?? [],
   )
   return {
     ...policy, viewAliases, agentState, concealedDirs: concealedDirs.map(({ dir, writable, entries }) => ({ dir, writable, entries })), redirectedDirs, privateServiceDirs,
-    ...(lockAgentSettings ? { helperSettings: profiles.flatMap(profile => profile.helperSettings?.({ home, env }) ?? []) } : {}),
+    ...(lockAgentSettings ? { helperSettings: profiles.flatMap(profile => helperOf(profile) ?? []) } : {}),
   }
 }
 

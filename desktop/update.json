@@ -1,0 +1,5 @@
+{
+  "feed": "https://vajra.sh/desktop/latest.json",
+  "check": "checksum",
+  "keys": []
+}

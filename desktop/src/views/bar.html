@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vajra</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="bar">
+<header>
+  <button type="button" id="sidebar" class="plain" aria-label="Projects" title="Show or hide the projects" aria-controls="projects">☰</button>
+  <nav id="tabs" aria-label="Terminals"></nav>
+  <span id="attention" role="status"></span>
+  <span class="group">
+    <button type="button" id="restart" class="main" hidden>Restart to update</button>
+    <button type="button" id="machine" hidden></button>
+    <button type="button" id="dashboard">Dashboard</button>
+    <button type="button" id="settings">Settings</button>
+  </span>
+</header>
+<nav id="projects" aria-label="Projects">
+  <div class="heading">
+    <h2>Projects</h2>
+    <button type="button" id="open-project">Open project</button>
+  </div>
+  <div id="project-list"></div>
+</nav>
+<main id="home">
+  <p id="problem" role="alert" hidden></p>
+  <div id="home-body"></div>
+</main>
+<main id="settings-page" hidden>
+  <div class="heading">
+    <h1>Settings</h1>
+    <button type="button" id="settings-close">Done</button>
+  </div>
+  <section aria-labelledby="self-title">
+    <h2 id="self-title">This app</h2>
+    <div id="self"></div>
+  </section>
+  <section aria-labelledby="tools-title">
+    <div class="heading">
+      <h2 id="tools-title">Vajra and agents</h2>
+      <span id="checked" class="quiet" role="status"></span>
+      <button type="button" id="check" class="plain">Check for updates</button>
+      <button type="button" id="update-all" class="main" hidden>Update all</button>
+    </div>
+    <p class="quiet">Installing and updating run outside the sandbox. You see each command first.</p>
+    <div id="tools"></div>
+  </section>
+  <section id="helpers-section" aria-labelledby="helpers-title" hidden>
+    <div class="heading">
+      <h2 id="helpers-title">Helpers</h2>
+      <button type="button" id="helpers">Set up helpers</button>
+    </div>
+    <p class="quiet">Which agents Claude Code, OpenCode and Codex may hand tasks to, with what, and how much a day.</p>
+  </section>
+  <section aria-labelledby="defaults-title">
+    <h2 id="defaults-title">Defaults for new sessions</h2>
+    <p class="quiet">For every project and the command line. A project’s own setting wins, and running sessions keep theirs.</p>
+    <div id="defaults"></div>
+  </section>
+</main>
+<script src="/bar.js"></script>
+</body>
+</html>

@@ -121,6 +121,10 @@ The page refreshes every 2 seconds and keeps your selection, your filters and
 your Sessions/Commands choice. If it loses the server it says so and retries by
 itself.
 
+A session started with `--allow-edit`, `--allow-write`, `--allow-delete` or
+`--deny-read` has a line for these too, in Overview and above the file tree: they lie
+over the rules the page edits, and a restart keeps them.
+
 ## Machine resources
 
 The machine strip is collapsed into one quiet chip in the header: **Machine
@@ -135,9 +139,28 @@ percentage (the filesystems holding home, Vajra's state directory and running
 sessions' projects, each listed once). Disks go by plain names: **home disk**
 whenever home is on the filesystem, **Vajra data disk** when Vajra's records
 are on a filesystem of their own, and **project disk** (then **project disk
-2**, and so on) for the rest. The popup is laid out in sections: memory used,
+2**, and so on) for the rest.
+
+The popup opens with one sentence on what matters most, such as "Home disk is
+filling up: 15.7 GiB left", or "Nothing needs attention". Below it is a card for
+memory, CPU and each disk, with the percentage, a meter and what is left. A card
+says so in words when memory, swap or a disk passes 80% (**Filling up**, **Getting
+tight**) and again at 90%, when load is above the core count, or when the CPU
+stayed at 90% or more for three readings; those cards come first. The chip in the
+header speaks up only at the high mark. CPU and memory also show their last two
+minutes, which only the open page remembers. Percentages on the cards are rounded
+down.
+
+**CPU temperature** has a card when the machine has a processor sensor (most
+virtual machines have none). It is judged only against the limit the processor
+itself reports, and only after three readings in a row: **Hot** within 10°C of it,
+**At its limit** on reaching it, which the header chip also reports. Without a
+reported limit the temperature is shown but not judged.
+
+**All figures**, folded below, has the exact values in sections: memory used,
 available and total; swap
 (or that none is configured); CPU use over its cores, from a short sample;
+the CPU temperature and its limit;
 the 1, 5 and 15 minute load averages against the core count; each disk's
 used, free, size and percent, the space the system reserves (used + free
 need not make the size without it), and in words what that disk holds (for
@@ -370,20 +393,23 @@ An ended session has no Settings to change; what it had is in
 
 ## Helpers
 
-The **Helpers** button in the header opens a window for `vajra claude` and
-`vajra opencode`. The **Main agent** switch chooses which one you are setting.
+The **Helpers** button in the header opens a window for `vajra claude`,
+`vajra opencode` and `vajra codex`. The switch at the top chooses which one you are setting.
 The window sets whether the agent may hand tasks to helpers, which helper agents
 and exact models, which files, extra hosts, and limits: minutes for each task,
-tasks in a session, tasks a day and minutes a day.
+tasks in a session, tasks a day and minutes a day. Each part is one row saying how
+it stands, and its arrow unfolds the choices. Green means an agent can help, and
+yellow means something needs you, such as helpers being on with no model chosen,
+today's limit being used up, or changes not saved yet.
 
 - **Where it applies:** **Every project** saves the choice in `config.json` under
-  `agents.claude.helpers` or `agents.opencode.helpers`; **Only <project>** saves
+  `agents.claude.helpers`, or the same under `opencode` or `codex`; **Only <project>** saves
   it for the project of the selected session in `vajra.db`. A project's own
   choice replaces the general one whole, and **Use the general choice again**
   clears it.
-- **Agents and models:** Claude can have OpenCode, Codex and another Claude
-  as helpers; OpenCode can have Codex and Claude. OpenCode cannot help itself,
-  because both would use the same login and settings folder.
+- **Agents and models:** each of the three can have Claude, OpenCode and Codex as
+  helpers. One of the main agent's own kind gets none of the folders that agent can
+  write ([details](cli.md#handing-a-task-to-a-helper)).
   **Show all models** asks the agent's own command (`opencode models` or
   `codex debug models`) in a confined session on an empty folder. Claude has no
   such command, so names Vajra knows are offered. A name can
@@ -401,6 +427,8 @@ tasks in a session, tasks a day and minutes a day.
   is the UTC day. Tokens and cost are not limited, because only the helper
   itself could report them. Anything beyond the limits waits for your answer in
   the dashboard, as with `--delegate`.
+- **Helpers at once:** from 1 to 4. A first choice starts at 3; one saved before this
+  limit existed keeps running one at a time until you raise it.
 - **Network:** extra hosts besides the helper's own model service.
 
 Saving a choice that allows more asks you to confirm a sentence naming what it
@@ -408,7 +436,7 @@ adds and where it applies. Allowing less needs no confirmation. The saved choice
 applies to sessions started later, and to a running one at its next restart; if
 it changed, that restart stops a running helper and takes earlier replies away
 from the main agent. The patches stay for you. It applies only to
-`vajra claude` and `vajra opencode` typed at a terminal: not `--headless`, a
+`vajra claude`, `vajra opencode` and `vajra codex` typed at a terminal: not `--headless`, a
 script without a terminal, `vajra run`, a shell, a session started with
 `--policy`, or a helper itself. `--delegate <file>` replaces it whole for one
 session.
@@ -419,6 +447,14 @@ login in another way. The project needs at least one commit, and helpers stay of
 while the session could change Vajra's configuration or its own program, such as
 a build of Vajra inside the project. If helpers cannot be used, the session says
 why and runs without them.
+
+While helpers work, the session's page lists them above its tabs: the agent, the
+model, the task, the time used, and the tool or message of the moment. **Show
+steps** unfolds the last 100, newest first, and **Stop** ends that helper only.
+The last three that ended stay listed. The steps name tools, paths and commands, and
+quote what the helper says, but not what it read. They are kept only while the session runs,
+are never given to the main agent, and leave out a line that holds the helper's
+Codex or Claude login.
 
 In a running session's **Settings** tab, **Turn off helpers now** stops a
 running helper and refuses new ones until that session ends, restarts included.
@@ -556,15 +592,16 @@ login route set, and the derived secret it returned, sent as
 | `GET /api/sessions/<id>/control/settings` | Every setting: value, deciding layer, each layer's value, what the running shell has, what clearing falls back to. Labels, sentences and choices come from this build's registry, never from the session. |
 | `POST /api/sessions/<id>/control/settings` | Body `{"name": "<setting>", "value": <value>\|null, "confirm": "<sentence>"}`; sets (or, with `null`, clears) this session's own value. An unknown name, a value outside the registry's list, or a loosening value without its exact sentence is 400 and changes nothing. Answers with the new rows. |
 | `POST /api/sessions/<id>/defaults` | Body `{"scope": "project"\|"global", "name": …, "value": …\|null, "confirm": …}`; stores a default for new sessions, for the project the named session ran in or for every project, with the same checks; Git commit mode is refused. Handled by the dashboard itself, not forwarded; works for any listed session. |
-| `GET /api/helpers` | The Helpers window's answer: for `claude` and `opencode`, the helper agents and whether they are installed, the every-project and project choices, and today's runs and minutes by model. An optional `session` query names the project from that listed session. |
-| `POST /api/helpers` | Body `{"main": "claude"\|"opencode", "value": <choices>\|null, "session": "<id>", "confirm": "<sentence>"}`; saves the every-project choice in `config.json`, or with `session` the project's own choice in `vajra.db` (`null` clears it). A change that allows more answers `{"ok": false, "confirm": "<sentence>"}` until sent back as `confirm`; otherwise `{"ok": true}`. |
+| `GET /api/helpers` | The Helpers window's answer: for `claude`, `opencode` and `codex`, the helper agents and whether they are installed, the every-project and project choices, and today's runs and minutes by model. An optional `session` query names the project from that listed session. |
+| `POST /api/helpers` | Body `{"main": "claude"\|"opencode"\|"codex", "value": <choices>\|null, "session": "<id>", "confirm": "<sentence>"}`; saves the every-project choice in `config.json`, or with `session` the project's own choice in `vajra.db` (`null` clears it). A change that allows more answers `{"ok": false, "confirm": "<sentence>"}` until sent back as `confirm`; otherwise `{"ok": true}`. |
 | `GET /api/helpers/models?agent=<agent>` | The model names the agent's own command printed, asked in a confined session on an empty folder, or for `claude` the names Vajra knows. |
+| `POST /api/sessions/<id>/control/helper-stop` | Body `{"id": "<helper>"}`; stops that helper only. 409 when it is not running. |
 | `POST /api/sessions/<id>/control/helpers-off` | Turns helpers off for the rest of that session: stops a running helper and refuses new ones until it ends, restarts included. 409 when helpers are not on. |
 | `POST /api/sessions/<id>/control/apply` | Applies the pending change, restarting if needed and recording a revision. |
 | `POST /api/sessions/<id>/restart` | Restarts the session under its pending rules; 409 if it cannot. |
 | `POST /api/sessions/<id>/stop` | Stops it. `{"force": true}` adds SIGKILL after the wait. 409 if it cannot. |
 | `POST /api/sessions/<id>/remove` | Deletes that finished session's record. 409 if it is still running; 404 if unknown. |
-| `GET /api/system` | Aggregated machine figures for the header chip and its Details popup: memory, swap, CPU, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
+| `GET /api/system` | Aggregated machine figures for the header chip and its Details popup: memory, swap, CPU, CPU temperature, load, uptime and each relevant disk's used/free/reserved/size, percent, plain name and roles. No paths or process details, and it takes no input. |
 | `GET /api/viewers` | Whether a tab has polled recently. |
 | `POST /api/dashboard/stop` | Stops this dashboard server: answers `{"ok": true}`, then closes the server and removes its record as `vajra ui --stop` does. Running sessions keep running. |
 

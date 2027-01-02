@@ -222,7 +222,7 @@ function parseSettings(value: unknown, path: string, where: string, home: string
   }
   if (record.commands !== undefined) out.commands = parseCommandsPolicy(record.commands, path, `${where}.commands`)
   if (record.helpers !== undefined) {
-    if (!isHelperMain(agent)) fail(path, `${where}.helpers: only ${HELPER_MAINS.map(name => `"agents.${name}"`).join(' and ')} can have helpers`)
+    if (!isHelperMain(agent)) fail(path, `${where}.helpers: only ${HELPER_MAINS.map(name => `"agents.${name}"`).join(', ')} can have helpers`)
     try {
       out.helpers = parseHelperPolicy(record.helpers, agent as (typeof HELPER_MAINS)[number])
     } catch (error) {

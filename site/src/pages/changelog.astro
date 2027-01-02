@@ -13,6 +13,40 @@ const REPO = 'https://github.com/codekalakaars/vajra'
 <h1>What changed in Vajra</h1>
 <p class="lead">The main changes in each release. Vajra is <strong>experimental</strong>, so a new version can change how it behaves.</p>
 
+<section class="log" id="v0.0.4" aria-labelledby="v0.0.4-title">
+<div class="log-head">
+<h2 id="v0.0.4-title">0.0.4</h2>
+<p class="log-date"><time datetime="2027-01-03">3 January 2027</time></p>
+<p class="log-links"><a target="_blank" rel="noopener noreferrer" href={`${REPO}/releases/tag/v0.0.4`}>Release notes</a><a target="_blank" rel="noopener noreferrer" href={`${REPO}/blob/v0.0.4/CHANGELOG.md`}>Every change</a></p>
+</div>
+<div class="log-body">
+<p class="log-summary">Security fixes, and helpers for every agent. Please upgrade from 0.0.3 and earlier.</p>
+
+<h3>If you used 0.0.3</h3>
+<ul>
+<li>A Claude helper needs a token or key you set yourself, such as the one <code>claude setup-token</code> makes.</li>
+<li>Codex helpers on a ChatGPT account need <code>vajra helper-login</code> once.</li>
+<li>An agent installed inside a folder it can write, as Codex&rsquo;s own installer does it, cannot update itself in a session. Update it outside.</li>
+<li>Git commit mode does not start while a file Git tracks is hidden.</li>
+</ul>
+
+<h3>Security</h3>
+<ul>
+<li>An agent cannot change its own program, which you may start later outside Vajra. This concerns Codex installed with its own installer, and old Claude installs.</li>
+<li>Files that look like secrets stay hidden, and your environment filtered, in projects where the search for them could fail before.</li>
+<li>A rule for a file is refused, not dropped, when Vajra cannot keep it.</li>
+</ul>
+
+<h3>New</h3>
+<ul>
+<li><strong>Every agent can help every agent (experimental).</strong> Claude, OpenCode and Codex can each hand tasks to all three, up to four at once.</li>
+<li><strong>See what helpers are doing.</strong> The dashboard shows each helper&rsquo;s steps, and you can stop one. The main agent is told when a helper finishes.</li>
+<li><strong>Codex helpers share one sign-in of their own</strong>, and no helper holds a copy of your ChatGPT login.</li>
+<li>The dashboard says first what needs attention on your machine, CPU temperature included.</li>
+</ul>
+</div>
+</section>
+
 <section class="log" id="v0.0.3" aria-labelledby="v0.0.3-title">
 <div class="log-head">
 <h2 id="v0.0.3-title">0.0.3</h2>
@@ -24,7 +58,7 @@ const REPO = 'https://github.com/codekalakaars/vajra'
 
 <h3>If you used 0.0.2</h3>
 <ul>
-<li>Pasting an image is off until you turn it on, with <code>--clipboard-images</code> or <code>vajra settings set clipboardImages on --global</code>. While it is on, the agent can read any image you copy.</li>
+<li>Pasting an image is off until you turn it on, with <code>--clipboard-images</code> or <code>vajra settings set <wbr>clipboardImages on <wbr>--global</code>. While it is on, the agent can read any image you copy.</li>
 <li>Vajra refuses to start where a session could change Vajra&rsquo;s own settings or reach its records, for example with <code>XDG_CONFIG_HOME</code> set to a folder an agent gets.</li>
 </ul>
 
