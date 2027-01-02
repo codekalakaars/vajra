@@ -474,6 +474,35 @@ function pickDelegation(value: unknown): Record<string, unknown> | null {
   return { id, digest, commit, beyond, task: task.replace(/[^\n\t]+/g, part => safe(part)), agent: safe(agent), model: safe(model), read, write, hosts, minutes }
 }
 
+function pickTyped(value: unknown): Record<string, unknown> {
+  const typed = recordOf(value)
+  return { allowWrite: shownList(typed?.allowWrite, 500), allowDelete: shownList(typed?.allowDelete, 500), denyRead: shownList(typed?.denyRead, 500) }
+}
+
+const HELPER_ID = /^[0-9a-f]{12}$/
+
+// For watching only, so what is too long is cut and what is malformed left out.
+function pickHelpers(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return []
+  const number = (one: unknown): number | null => (typeof one === 'number' && Number.isFinite(one) ? one : null)
+  const words = (one: unknown, max: number): string => (typeof one === 'string' ? safe(one.slice(0, max)) : '')
+  return value.slice(0, 20).flatMap(item => {
+    const helper = recordOf(item)
+    const startedAt = number(helper?.startedAt)
+    if (helper === null || typeof helper.id !== 'string' || !HELPER_ID.test(helper.id) || startedAt === null) return []
+    const outcome = recordOf(helper.outcome)
+    return [{
+      id: helper.id, agent: words(helper.agent, 40), model: words(helper.model, 200), task: words(helper.task, 200),
+      minutes: number(helper.minutes), startedAt, endedAt: number(helper.endedAt), stopping: helper.stopping === true,
+      outcome: outcome === null ? null : { ok: outcome.kind === 'ok', message: words(outcome.message, 1000) },
+      log: (Array.isArray(helper.log) ? helper.log.slice(-100) : []).flatMap(entry => {
+        const at = number(recordOf(entry)?.at)
+        return at === null ? [] : [{ at, text: words(recordOf(entry)?.text, 400) }]
+      }),
+    }]
+  })
+}
+
 function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
   const pending = body.pending === true
   return {
@@ -486,8 +515,10 @@ function pickStatus(body: Record<string, unknown>): Record<string, unknown> {
     agent: shownText(body.agent),
     problem: shownText(body.problem),
     overload: pickOverload(body.overload),
+    typed: pickTyped(body.typed),
     delegation: pickDelegation(body.delegation),
     helpersOn: body.helpersOn === true,
+    helpers: pickHelpers(body.helpers),
   }
 }
 
@@ -916,7 +947,7 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           }
           if (req.method === 'POST' && url.pathname === '/api/helpers') {
             const body = await readJson(req, MAX_HELPERS_BODY)
-            if (!isHelperMain(body.main)) throw new UiError(400, '"main" must be claude or opencode')
+            if (!isHelperMain(body.main)) throw new UiError(400, '"main" must be claude, opencode or codex')
             if (body.value === undefined) throw new UiError(400, '"value" must be the choices, or null to clear them')
             const confirm = saveHelpers({ main: body.main, project: projectOf(body.session), value: body.value, confirm: body.confirm })
             return send(res, 200, confirm === null ? { ok: true } : { ok: false, confirm: safe(confirm) })
@@ -1194,6 +1225,11 @@ export async function startUiServer(options: UiServerOptions = {}): Promise<UiSe
           const forwarded = { id: requiredString(body, 'id', 64), digest: requiredString(body, 'digest', 64), allow: requiredBool(body, 'allow') }
           const answer = await callControl(pid, 'POST', '/api/delegation', forwarded)
           const picked = pickPostAnswer(answer)
+          return send(res, picked.status, picked.body)
+        }
+        if (req.method === 'POST' && action === 'helper-stop') {
+          const id = requiredString(await readJson(req), 'id', 64)
+          const picked = pickPostAnswer(await callControl(pid, 'POST', '/api/helper-stop', { id }))
           return send(res, picked.status, picked.body)
         }
         if (req.method === 'POST' && action === 'helpers-off') {

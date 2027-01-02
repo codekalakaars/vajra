@@ -188,3 +188,26 @@ test('a reply that could not be written whole is not left behind, and forgetting
   broker.forget()
   assert.deepEqual(readdirSync(join(broker.dir, 'results')), [])
 })
+
+test('watching ends only when the helper has, also after it was approved', async t => {
+  const s = await session(t)
+  const { id } = await s.ask({ op: 'start', request: { ...inside, read: ['docs/'] } })
+  let ended = false
+  const watching = s.cli(['watch', id]).then(done => { ended = true; return done })
+  await delay(300)
+  s.desk.decide(id, s.desk.pending().digest, true)
+  await delay(500)
+  assert.equal(ended, false, 'being approved is not the end')
+  s.started[0].finish({ kind: 'ok', message: 'the helper finished' })
+  const done = await watching
+  assert.equal(done.code, 0, done.err)
+  assert.match(done.out, /: ok: the helper finished/)
+  assert.equal((await s.cli(['watch', '0'.repeat(12)])).code, 1)
+  assert.equal((await s.cli(['watch'])).code, 2)
+})
+
+test('the main agent has no way to what its helpers are doing', async t => {
+  const s = await session(t)
+  await s.ask({ op: 'start', request: inside })
+  for (const op of ['helpers', 'list', 'log', 'status', 'progress']) assert.equal((await s.ask({ op })).ok, false)
+})

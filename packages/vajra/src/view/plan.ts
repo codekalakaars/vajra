@@ -1,3 +1,4 @@
+import { hiddenTracked } from './hidden-tracked.js'
 import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync, type Dirent } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { PermissionsConfig } from '@codekalakaars/vajra-sandbox'
@@ -67,6 +68,10 @@ const nodeFs: ViewFs = {
   }),
 }
 
+// bubblewrap takes 9000 arguments, and a mount is three. The rest is for everything beside the project's own files.
+export const MAX_PROTECTED_NAMES = 2400
+const MAX_PROJECT_ARGS = 8000
+
 const withoutSlash = (key: string): string => key.replace(/\/$/, '')
 
 function ancestors(rel: string): string[] {
@@ -126,6 +131,16 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   const args: string[] = []
 
   // Shallow first, rebuilds and create folders together: a deeper mount must land on the one above it, and a rebuilt folder before a create folder inside it, or the bind would put the real folder back.
+  if (gitMode === 'commit' && hidden.size > 0) {
+    let tracked: string[]
+    try { tracked = hiddenTracked(projectReal, [...hidden]) } catch (error) {
+      throw new ViewPolicyError(`git commit mode cannot be used with hidden names here, because Vajra could not find out whether Git tracks them: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (tracked.length > 0) {
+      const names = tracked.slice(0, 3).map(rel => `"${rel}"`).join(', ')
+      throw new ViewPolicyError(`git commit mode cannot be used while ${names}${tracked.length > 3 ? ` and ${tracked.length - 3} more are` : tracked.length > 1 ? ' are' : ' is'} hidden: Git tracks ${tracked.length > 1 ? 'them' : 'it'}, so in the shell ${tracked.length > 1 ? 'they look' : 'it looks'} deleted, and an ordinary commit would delete ${tracked.length > 1 ? 'them' : 'it'} from the repository. Do not hide ${tracked.length > 1 ? 'them' : 'it'}, or start without commit mode and commit outside Vajra`)
+    }
+  }
   const rebuilt = [...new Set([...hidden].map(rel => dirname(rel)))]
   const steps = [
     ...rebuilt.map(folder => ({ folder, create: false })),
@@ -135,15 +150,22 @@ export function planView(projectReal: string, config: PermissionsConfig, create:
   for (const { folder, create: creates } of steps) {
     const absolute = folder === '.' ? projectReal : join(projectReal, folder)
     if (fs.real(absolute) !== absolute) throw new ViewPolicyError(`"${folder}" is reached through a symbolic link; a rule must name a path inside the project`)
+    const names = fs.list(absolute)
+    if (args.length + names.length * 3 > MAX_PROJECT_ARGS) {
+      const where = folder === '.' ? 'the project root' : `"${folder}/"`
+      throw new ViewPolicyError(creates
+        ? `new files cannot be allowed in ${where}: it holds ${names.length} names, and each has to be protected by a mount of its own, of which there can be about ${MAX_PROTECTED_NAMES}. Take "create" away there, or give the folder write and delete`
+        : `${where} holds ${names.length} names beside ${[...hidden].filter(rel => dirname(rel) === folder).slice(0, 3).map(rel => `"${rel}"`).join(', ')}, which is hidden: every other name there needs a mount of its own, and there can be about ${MAX_PROTECTED_NAMES}. Move the hidden name into a folder of its own`)
+    }
     if (creates) {
       args.push('--bind', absolute, absolute)
-      for (const entry of fs.list(absolute)) {
+      for (const entry of names) {
         if (entry.symlinkTo === undefined) args.push('--ro-bind', join(absolute, entry.name), join(absolute, entry.name))
       }
       continue
     }
     args.push('--tmpfs', absolute)
-    for (const entry of fs.list(absolute)) {
+    for (const entry of names) {
       const rel = folder === '.' ? entry.name : `${folder}/${entry.name}`
       if (hidden.has(rel)) continue
       const path = join(absolute, entry.name)

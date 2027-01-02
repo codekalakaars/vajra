@@ -67,12 +67,12 @@ export function loadProjectPolicy(projectDir: string, changes: PolicyChanges = {
 
   const paths: Record<string, unknown> = {}
   const existing = top.paths === undefined ? {} : plainObject(top.paths, '"paths"')
-  for (const [key, value] of Object.entries(existing)) paths[key] = { ...plainObject(value, `"${key}"`) }
+  for (const [key, value] of Object.entries(existing)) paths[usable(key)] = { ...plainObject(value, `"${key}"`) }
 
   let changed = false
   const add = (given: readonly string[] | undefined, right: keyof Rights, value: boolean): void => {
     for (const raw of given ?? []) {
-      const key = fromCommandLine(raw, projectReal)
+      const key = usable(fromCommandLine(raw, projectReal))
       paths[key] = { ...((paths[key] ?? {}) as Record<string, unknown>), [right]: value }
       changed = true
     }
@@ -166,8 +166,15 @@ export function parsePolicyText(text: string): Record<string, unknown> {
   return object(raw, POLICY_FILE, TOP_KEYS)
 }
 
+// JavaScript gives this one name a meaning of its own, so a rule stored under it would be lost without a word.
+function usable(key: string): string {
+  if (key.replace(/^(\.\/)+/, '') === '__proto__') throw new PolicyFileError(`${POLICY_FILE}: a file called "__proto__" at the top of a project cannot have a rule. Rename it, or move it into a folder`)
+  return key
+}
+
 function fromCommandLine(given: string, projectReal: string): string {
   if (given.trim() === '') throw new PolicyFileError('a path given on the command line cannot be empty')
+  if (resolve(projectReal, given) === projectReal) throw new PolicyFileError(`${given}: a right for the whole project cannot be given. Name the folders and files that need it, for example src/`)
   if (!isAbsolute(given)) return given
   const rel = relative(projectReal, resolve(given))
   if (rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {

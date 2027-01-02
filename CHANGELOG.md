@@ -6,6 +6,92 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.4] - 2027-01-03
+
+The fourth release, still an experimental one. It fixes security problems in 0.0.3 and
+earlier, so please upgrade. If you used 0.0.3, these things behave differently:
+
+- A Claude helper needs a token or key you set yourself. A Codex helper on a ChatGPT
+  account needs `vajra helper-login` once.
+- An agent installed inside a folder it can write, as Codex's own installer does it,
+  cannot update itself in a session. Update it outside.
+- Git commit mode does not start while a file Git tracks is hidden.
+- Vajra refuses to start where it cannot search the project for secrets, or where a
+  session could change a program you run later through `PATH`.
+
+### Security
+
+- **An agent cannot change its own program.** Where an agent is installed inside a folder
+  its sessions can write, a session could change the program that you later start, also
+  outside Vajra. That part of the folder is now read-only, and so is a folder of `PATH`
+  in there. This concerns Codex installed with its own installer, and old Claude installs
+  inside `~/.claude`.
+- **Secrets stay hidden when the search for them meets a problem.** In some projects the
+  search could fail, and the session then started with nothing hidden and with all your
+  environment variables. Now Vajra hides what it cannot look into, and refuses to start
+  if the search fails.
+- **A rule for a file is never dropped without a word.** With one unusual name, a file
+  set to hidden could still be read. Such a rule is now refused.
+
+### Added
+
+- **Several helpers at once.** Up to 4, set with **Helpers at once** in the Helpers
+  window or `maxAtOnce` in a `--delegate` file. What you saved before stays at one.
+- **Codex can have helpers, and every agent can help every agent.** Claude, OpenCode and
+  Codex can each have all three, their own kind included. One of its own kind gets none
+  of the folders the main agent can write.
+- **See what helpers are doing.** The session's page shows each helper's current step,
+  its last 100 steps, and a **Stop** button for that helper.
+- **The main agent is told when a helper finishes.** `vajra-delegate watch <id>`, run
+  in the background, ends when the helper does.
+
+### Changed
+
+- **Codex helpers on a ChatGPT account share one Codex with a sign-in of its own.** Run
+  `vajra helper-login` once; it opens the sign-in page in your browser. No helper holds a copy of your login any more, one process
+  uses the sign-in as OpenAI asks, and each helper still has a sandbox of its own. These
+  helpers get none of your Codex settings, rules or skills. With an API key nothing
+  changes.
+- **A Claude helper no longer uses a copy of your saved Claude login**, because
+  Anthropic asks other programs not to store or pass one on. Set
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY` where you
+  start Vajra; without one, a Claude helper does not start and says so.
+- **Git commit mode does not start while a tracked file is hidden.** Git in the session
+  took the file for deleted, so an ordinary `git commit -a` deleted it from the
+  repository.
+- **The dashboard's machine popup says what matters first.** One sentence names
+  what needs attention, with a card and a meter for memory, CPU and each disk, and
+  the last two minutes of CPU and memory. The exact figures are folded below.
+- **The machine popup shows the CPU temperature**, and says when it stays close to
+  the limit the processor reports.
+- **The Helpers window is shorter.** Each part is one row that says how it stands and
+  unfolds, with a colour where something needs you, and Save stays in sight.
+
+### Fixed
+
+- **Ctrl-C ends a headless session whose shell waits for a program**, with exit code 130.
+  Only the shell got it, so the session was killed after 3 seconds with 137.
+- **`--allow-edit .` says what is wrong**: rights are given to folders and files, not to
+  the whole project. It named a policy file that is not there.
+- **A project with thousands of files at its top starts.** Over about 3,000 it failed
+  with an error of bubblewrap. New files then need a folder opened with `--allow-edit`.
+- **`--deny-read` works on a folder at the top of a project.** In a project without a
+  hidden secret there, the session refused to start.
+- **A submodule kept in a folder no longer looks like a planted repository.** For one at
+  `src/lib`, the check of Git's own files advised deleting `.git/modules/src`, and
+  the submodule's history with it. It now says what to look at and never
+  gives a command that deletes.
+- A path that exists but cannot be executed ends `vajra run` with 126, as documented,
+  and no longer says it was not found. The messages of `bugreport`, `undo` and `trust`
+  no longer name options or steps that do not exist.
+- **The disk limit counts more of what a session writes**, and what a session leaves in
+  its temporary folder is removed however deep it is.
+- **The dashboard shows the rights a session was started with.** A folder opened with
+  `--allow-edit` was described as read only.
+- **The dashboard's session list scrolls on its own.** A long list made the whole
+  page scroll, taking the open session with it. Another session or tab now opens at
+  its top.
+
 ## [0.0.3] - 2026-12-26
 
 The third release, still an experimental one. It fixes security problems in 0.0.2,

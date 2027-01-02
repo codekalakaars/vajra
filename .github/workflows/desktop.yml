@@ -1,0 +1,32 @@
+# The desktop app: a build and the tests that need no window. It is outside the pnpm workspace with
+# its own lockfile, so it has its own workflow. The end-to-end test needs a built vajra and a kernel
+# that allows its sandbox, and is run by hand (desktop/README.md).
+name: Desktop app
+
+on:
+  push:
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Desktop app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          # The top package.json names pnpm, which setup-node would look for. This folder uses npm.
+          package-manager-cache: false
+      # No install scripts: node-pty ships its Linux binaries, and these tests never start Electron.
+      - run: npm ci --ignore-scripts
+      - run: npm test

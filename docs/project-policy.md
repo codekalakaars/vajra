@@ -90,11 +90,21 @@ There is no implicit checkout file and no sticky trust.
 | `delete` | Remove what is directly in it (not the folder) | Not allowed alone |
 | `create` | Make new files and folders directly in it, and change or remove **only those** made this session | Not for files |
 
+**What the default policy hides.** Files that look like secrets, and any folder that
+cannot be read to look for them, when the agent could still open it. If the project
+cannot be searched, the session does not start.
+
 **`create`** is for "add files, but do not touch the existing ones". Use
 `"default": { "create": true }` for the project root. `write` already includes
 it.
 
-- Existing names are read-only and cannot be removed, renamed or replaced.
+- Existing names are read-only and cannot be removed, renamed or replaced. This holds for
+  what was there at the start: if something outside the session replaces one, as
+  `git switch` or some editors do, the session can change the new one. Restart the session
+  then.
+- Each of them takes a mount of its own, and there can be about 2,400. In a project
+  whose top folder holds more, the default policy leaves `create` out and says so; a
+  policy that asks for it there is refused. So is a hidden name in a folder that full.
 - New files can be renamed and removed, so editors can save by writing a
   temporary file and renaming it.
 - After a restart, a new file is an existing file, and read-only.

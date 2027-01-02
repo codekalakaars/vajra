@@ -1,0 +1,17 @@
+#!/bin/sh
+# Starts the app inside an AppImage, in place of electron-builder's own launcher. That one turns the
+# window engine's sandbox off without a word where user namespaces are restricted, and hands its library
+# folders on to every program the app starts, sessions included.
+app="$APPDIR/vajra-desktop"
+restricted=0 clone=1 spaces=1 label=''
+{ read -r restricted < /proc/sys/kernel/apparmor_restrict_unprivileged_userns; } 2>/dev/null || :
+{ read -r clone < /proc/sys/kernel/unprivileged_userns_clone; } 2>/dev/null || :
+{ read -r spaces < /proc/sys/user/max_user_namespaces; } 2>/dev/null || :
+# Which AppArmor profile this script itself runs under; the app is started with the same one.
+{ read -r label < /proc/self/attr/current; } 2>/dev/null || :
+if [ "$clone" = 0 ] || [ "$spaces" = 0 ] || { [ "$restricted" = 1 ] && [ "$label" = unconfined ]; }; then
+  # The window cannot be sandboxed here, so none is opened: this only shows a message box that explains
+  # it and offers to set it up (src/main/setup-sandbox.ts).
+  exec "$app" --no-sandbox --vajra-setup
+fi
+exec "$app" "$@"

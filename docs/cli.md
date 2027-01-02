@@ -33,6 +33,7 @@ prints a table. JSON output is unchanged either way.
 | `vajra status [--json]` | List running sessions |
 | `vajra stop <session\|all> [--force]` | Stop sessions |
 | `vajra ui [--port <n>] [--open] [--new] [--stop] [--foreground]` | Run the [dashboard](dashboard.md) |
+| `vajra helper-login [--device\|--status\|--remove]` | Sign in once for all [Codex helpers](#handing-a-task-to-a-helper), see whether there is a sign-in, or remove it |
 | `vajra restart [session]` | Restart a session with its pending rules and resume its agent |
 | `vajra undo [--list] [--steps <n>] [--yes]` | Restore an earlier compatibility `.vajra.json` from a legacy file write (file management; sessions and the dashboard never write it) |
 | `vajra trust` | Manage the legacy trust record for a checkout `.vajra.json` (never read at launch, so never used to authorise one) |
@@ -92,7 +93,7 @@ after `run` takes the value after `run`.
 | `--allow-edit <path>` | Let this session edit in a folder with any tool: change, create, replace and delete files there. A single file can be changed, not deleted (repeatable) |
 | `--allow-write <path>` | Let this session write to a path in the project, without deleting or replacing files there (repeatable) |
 | `--allow-delete <path>` | Let this session delete in a path in the project (repeatable) |
-| `--deny-read <path>` | Hide a path in the project from this session (repeatable) |
+| `--deny-read <path>` | Hide a path in the project from this session (repeatable). With the default policy, hiding a name at the top of the project also takes away making new files there |
 | `--block-command <rule>` | Refuse a command in this session, such as `terraform` or `"npm publish"` (repeatable; [command rules](command-rules.md)) |
 | `--allow-command <rule>` | Allow a command a rule blocks, written as the rule is (repeatable) |
 | `--permissions-from <session>` | Reuse another session's path grants above, from this project only |
@@ -114,7 +115,7 @@ after `run` takes the value after `run`.
 | Option | Effect |
 |--------|--------|
 | `--max-processes <n>` | Stop the session past this many processes |
-| `--max-disk <size>` | Stop it after writing this much (on by default) |
+| `--max-disk <size>` | Stop it once a check finds it wrote more than this (on by default) |
 | `--max-memory <size>` | Memory limit for the whole session |
 | `--max-cpu <cores>` | CPU limit for the whole session |
 | `--overload-grace <seconds>` | How long a limit must be exceeded (default 60) |
@@ -137,7 +138,7 @@ after `run` takes the value after `run`.
 
 | Option | Effect |
 |--------|--------|
-| `--delegate <file>` | Experimental: let Claude or OpenCode hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
+| `--delegate <file>` | Experimental: let Claude, OpenCode or Codex hand tasks to confined helpers, within [the limits in this file](#handing-a-task-to-a-helper) |
 | `--clipboard-images` | Let this session receive an image you copy ([off by default](#pasting-an-image)) |
 | `--no-clipboard-images` | Do not let it, whatever your defaults say |
 
@@ -158,8 +159,8 @@ two: most editors and agents save by renaming a new file over the old one, which
 needs both. A file inside that also has a rule of its own can still only be
 changed in place. Paths are relative to the
 project; a folder gets a trailing `/`. They go through the same checks as a
-policy file, so a right the kernel cannot express exactly (such as delete with
-no write) is refused at startup, never loosened. Nothing is written to any
+policy file, so a right the kernel cannot express exactly (such as deleting one
+file and not those beside it) is refused at startup, never loosened. Nothing is written to any
 checkout file and the next session starts without them. The result is recorded
 (see [Session permissions](#session-permissions)); each start, dashboard restart
 and live host addition appends a revision. `--permissions-from` takes
@@ -257,7 +258,10 @@ overshoot.
 - The disk cap defaults to half the free space at start, at least 1 GiB.
   `--max-disk 0` turns it off. Sessions running together also share a total cap.
 - There is no polling process limit unless you set one; `0` turns limits off.
-- Where a delegated cgroup2 parent exists, kernel limits apply automatically.
+- Where a delegated cgroup2 parent exists, kernel limits apply automatically. The kernel
+  then refuses the process past `--max-processes` ("Cannot fork") instead of stopping
+  the session, which goes on and ends with its own exit code, not 124.
+- A burst of writing that ends, and is cleaned up, between two disk checks is not seen.
   With `--cgroup-dir`, a parent that cannot apply them refuses the start (125).
 - A limit flag beats everything for that run. Your configuration overrides
   the preset's limits; where it sets none, the built-in defaults apply. A
@@ -754,10 +758,10 @@ neither, the paste says which to install.
 ## Handing a task to a helper
 
 **Experimental.** Helpers are normally chosen in the
-[dashboard](dashboard.md#helpers). `vajra --delegate <file> claude` and
-`vajra --delegate <file> opencode` set the ceiling for one session instead:
-Claude can have OpenCode, Codex or another Claude as helpers, and OpenCode can
-have Codex and Claude. Passing `--delegate <file>` replaces the dashboard's saved
+[dashboard](dashboard.md#helpers). `vajra --delegate <file> claude`, and the same
+with `opencode` or `codex`, sets the ceiling for one session instead. Each of the
+three can have all three as helpers, its own kind among them.
+Passing `--delegate <file>` replaces the dashboard's saved
 choice whole for that session. The option goes before the agent's name. The
 ceiling file lists the helpers and models that can run without your approval.
 Codex runs with its own sandbox off, because it cannot start inside Vajra, and
@@ -779,7 +783,8 @@ sandbox is the one that confines both.
   "maxMinutes": 20,
   "maxRuns": 10,
   "maxRunsPerDay": 50,
-  "maxMinutesPerDay": 240
+  "maxMinutesPerDay": 240,
+  "maxAtOnce": 3
 }
 ```
 
@@ -790,6 +795,16 @@ Replace `your-codex-model` with a model available to your Codex installation.
   sets no daily limit. The daily count covers every session and project, in UTC
   days. A task counts from before it starts, with all the minutes it asked for,
   also when it fails or ends early.
+- `maxAtOnce` is how many helpers may run at the same time, from 1 to 4; without it,
+  one. Helpers running together each have their own copy
+  and do not see each other's changes, so two patches that change the same lines may
+  not both apply. Only one request at a time can wait for your answer.
+- The main agent starts a helper with `vajra-delegate start`, then runs
+  `vajra-delegate watch <id>` in the background. That command ends when the helper
+  does, so Claude Code and OpenCode tell the agent by themselves and it can do other
+  work, or nothing, until then.
+  Codex does not, so it is told to wait for the command before it ends its turn.
+- The session's page in the dashboard shows what each helper is doing, and stops one.
 - The file is read once, and is refused inside the project or in a folder the
   agent can write, one you granted in your configuration included.
 - A helper runs without the extra folders you granted that agent in your configuration.
@@ -806,32 +821,53 @@ Replace `your-codex-model` with a model available to your Codex installation.
   days, then removed when a later `--delegate` session starts.
 - The main agent is told which hosts a helper was refused, so it can ask for
   them.
-- A Codex helper gets a temporary Codex home. Your login, settings, rules, skills
-  and plugins are there read-only, your saved conversations are not, and what it
-  saves there is removed at the end. It is not started if one of those files or
-  folders is a symbolic link, or a file has a second name (a hard link).
-- A Codex helper gets a copy of your login without the key that renews it. If the
-  login has run out, the helper does not start and says so: run Codex once
-  yourself, then try again.
-- A result that contains your Codex login is refused. This finds a plain copy of a
+- **With a ChatGPT account, all Codex helpers share one Codex.** It has a sign-in of its
+  own, which you make once with `vajra helper-login`. That opens OpenAI's sign-in page in
+  your browser, and no other page Codex may print. Your own Codex sign-in is not used
+  or copied. OpenAI asks that one `auth.json` is not shared by jobs running at once, and
+  so it is not: one process uses it, however many helpers run. That Codex runs in a
+  Vajra session of its own, without your project, and reaches only the hosts ChatGPT
+  needs. Each helper is still a session with its own copy, rights, hosts and limits. It
+  only runs what the shared Codex asks for, and holds no login. The shared Codex starts
+  with the first helper and ends five minutes after the last.
+- Such a helper gets none of your Codex settings, rules, skills or plugins. It reads the
+  project's `AGENTS.md`. Codex's own agents, web search, apps and plugins are off.
+- This split is a part of Codex that OpenAI calls experimental. So Vajra tries it
+  each time the shared Codex starts, without a sign-in, before it uses it for helpers.
+  That takes some seconds. A version in which a command could run outside the helper's sandbox is
+  refused, never used some other way. Seen to work with Codex 0.180.0.
+- **With an API key** (Codex signed in with one, or `CODEX_API_KEY`), each helper runs a
+  Codex of its own. It gets a temporary Codex home, where the key, your settings, rules,
+  skills and plugins are read-only and your saved conversations are not. What it saves
+  there is removed at the end. It is not started if one of those files or folders is a
+  symbolic link, or a file has a second name (a hard link).
+- A result that contains that key is refused. This finds a plain copy of a
   key of 12 characters or more, not one that was disguised, and not other keys,
   such as one in `config.toml`. Give helpers only work you trust them with.
 - The `.env` file of the Codex home is not given to a helper. Vajra does not support
   Bedrock logins for one.
-- A Claude helper gets a temporary Claude folder that holds only a copy of your
-  login, without the key that renews it. Your settings, `CLAUDE.md`, skills, hooks,
-  plugins and saved conversations are not there, because the main Claude can write
-  that folder and could use it to change what a helper does. Put what a helper
-  needs in its task or in the project.
+- **A helper of the main agent's own kind gets none of that agent's folders**, because
+  the main agent can write them and could change what the helper does after you allowed
+  its task. A Codex helper of Codex gets an API key if you use one, and no settings, rules, skills
+  or plugins. An OpenCode helper of OpenCode gets your OpenCode settings, which a session can
+  only read, and the API key of the one provider its model is from. Vajra asks
+  `opencode auth export` for it, in a sandbox. A sign-in that is not an API key is not
+  passed on. Its plugins, cache, conversations and other sign-ins are not there.
+- A Claude helper gets an empty, temporary Claude folder. Your saved login, settings,
+  `CLAUDE.md`, skills, hooks, plugins and saved conversations are not there, because
+  the main Claude can write that folder and could use it to change what a helper does.
+  Put what a helper needs in its task or in the project.
 - A Claude helper can run commands and read, search and edit files. It has no
   agents of its own, no web search, no MCP servers, and none of the connectors of
   your Claude account, such as mail.
-- A Claude helper uses the login in `~/.claude/.credentials.json` (or under
-  `CLAUDE_CONFIG_DIR`), or `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
-  `CLAUDE_CODE_OAUTH_TOKEN` if one is set. Other ways to sign in are not supported,
-  such as an API key made with `/login`, a Console account without a key,
-  `apiKeyHelper`, or Bedrock. The rules above for a login that has run out, and for
-  a result that contains the login, apply to Claude too.
+- A Claude helper needs a token or key you set yourself where you start Vajra:
+  `CLAUDE_CODE_OAUTH_TOKEN`, which `claude setup-token` makes for your plan,
+  `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`. Without one it does not start and says
+  so. Vajra does not read the login Claude Code saved, because Anthropic asks other
+  programs not to store or pass on a claude.ai login. A Claude session started with the
+  variable set uses it as well. Other ways to sign in are not supported for a helper,
+  such as `apiKeyHelper` or Bedrock. The rule above for a result that contains the login
+  applies to Claude too.
 - The models in the file are the ones Vajra starts a helper with. A helper can use
   its login, so a command it runs could still ask for another model.
 - A Codex or Claude helper needs `bubblewrap` 0.10, or an older one with your distribution's
@@ -993,8 +1029,9 @@ authorises no session and changes no running or future launch. Use
 with no prompt and no historical record), or edit a running session in the
 dashboard.
 
-- `vajra trust` compares the project's `.vajra.json` with your configuration
-  and the built-in defaults (for the named `--agent` list, or a plain shell),
+- `vajra trust` says that a checkout file is not read, and names `--policy`. Where
+  an older record or a policy in use still needs one, it compares the file with your
+  configuration and the built-in defaults (for the named `--agent` list, or a plain shell),
   prints any keys that would ask for more — an open network or extra hosts,
   passing the environment through, commit mode, raised limits — and asks
   `Apply these for this project? [y/N]` before recording the file's SHA-256.

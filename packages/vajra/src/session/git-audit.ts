@@ -121,7 +121,7 @@ export function inspectCurrentGitState(project: string, knownModules: ReadonlySe
     if (existsSync(apply)) findings.push({ kind: 'warning', path: apply, detail: 'rebase-apply state exists', remedy: `git -C ${quote(project)} rebase --abort` })
   }
   for (const module of modules) {
-    if (!knownModules.has(module) && !declaredModulePath(project, module)) findings.push({ kind: 'warning', path: module, detail: `new undeclared Git module directory\n${describeContents(join(module, 'config'))}\n${describeContents(join(module, 'hooks'))}`, remedy: `rm -rf -- ${quote(module)}` })
+    if (!knownModules.has(module) && !declaredModulePath(project, module)) findings.push({ kind: 'warning', path: module, detail: `new undeclared Git module directory\n${describeContents(join(module, 'config'))}\n${describeContents(join(module, 'hooks'))}`, remedy: INSPECT_MODULE })
   }
   return findings
 }
@@ -279,12 +279,28 @@ function findModuleDirs(gitDirs: readonly string[]): string[] {
         const path = join(dir, name)
         const stat = lstatSync(path)
         if (!stat.isDirectory() || stat.isSymbolicLink()) continue
+        // A submodule at src/lib is kept in modules/src/lib: "src" is only on the way to it, and deleting it would delete the submodule. With anything of a repository in it, it is judged itself.
+        if (isOnTheWay(path)) { roots.add(path); continue }
         found.add(resolve(path))
         if (existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))) roots.add(join(path, 'modules'))
       }
     } catch {}
   }
   return [...found].sort()
+}
+
+// Never a command that deletes: what looks planted can hold commits that are nowhere else, also when part of the repository is damaged or missing.
+const INSPECT_MODULE = 'inspect this Git metadata before running Git commands; delete it only if no submodule of yours is in it'
+
+const isRepository = (dir: string): boolean => existsSync(join(dir, 'HEAD')) && existsSync(join(dir, 'objects'))
+
+function isOnTheWay(dir: string, depth = 0): boolean {
+  // One that cannot be read is judged itself: it must not end the search for the others.
+  let entries
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return false }
+  // A name Git uses inside a repository can be a folder of the developer's as well: then it leads to a submodule itself, and is judged when its turn comes.
+  return entries.length > 0 && entries.every(entry => entry.isDirectory() && (!['objects', 'refs', 'hooks', 'info', 'modules', 'worktrees'].includes(entry.name)
+    || isRepository(join(dir, entry.name)) || (depth < 64 && isOnTheWay(join(dir, entry.name), depth + 1))))
 }
 
 function hashPath(path: string, output: Record<string, string>): void {
@@ -315,7 +331,7 @@ function declaredModulePath(project: string, module: string): boolean {
   const modulesRoot = join(project, '.git', 'modules')
   const underProject = module.startsWith(`${modulesRoot}/`) ? module.slice(modulesRoot.length + 1) : ''
   const rel = underProject || module.split('/modules/').at(-1)?.split('/').at(0) || ''
-  if (!rel || rel.includes('/')) return false
+  if (!rel) return false
   try { return readFileSync(join(project, '.gitmodules'), 'utf8').includes(`"${rel}"`) } catch { return false }
 }
 

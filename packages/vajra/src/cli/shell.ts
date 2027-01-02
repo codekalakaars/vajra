@@ -36,7 +36,7 @@ import {
 } from './learn.js'
 import type { TraceZones } from '../activity/trace.js'
 // The control socket server is imported lazily below: a headless run never starts it.
-import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, readCapturedOpencodeSessionId, rebuildResumeCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
+import { agentOf, findAgent, findCommand, findShellInnerPid, planRestart, readCapturedOpencodeSessionId, reachedByInterrupt, rebuildResumeCommand, resumeCommand, type RunningAgent } from '../session/resume.js'
 import { procStartTime, waitGone } from '../platform/processes.js'
 import { auditGitState, formatGitAudit } from '../session/git-audit.js'
 import { probeBubblewrap, requireNetworkNamespace } from '../view/launch.js'
@@ -85,6 +85,8 @@ export interface SessionRunOptions {
   keepOut?: string[]
   keepUnchanged?: string[]
   lockAgentSettings?: boolean
+  agentApart?: boolean
+  codexForHelpers?: boolean
   agentLogin?: string
   publishPorts?: number[]
   networkMode?: 'open' | 'restricted'
@@ -383,6 +385,8 @@ function startSession(projectRoot: string, bwrap: string, request: SessionReques
         ...(options.grants !== undefined ? { grants: options.grants } : {}),
         ...(options.noConfigGrants === true ? { noConfigGrants: true } : {}),
         ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
+        ...(options.agentApart === true ? { agentApart: true } : {}),
+        ...(options.codexForHelpers === true ? { codexForHelpers: true } : {}),
         ...(options.agentLogin !== undefined ? { agentLogin: options.agentLogin } : {}),
         ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
         ...(options.keepUnchanged !== undefined ? { keepUnchanged: options.keepUnchanged } : {}),
@@ -784,12 +788,15 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
         projectRoot,
         sessionPolicyStore: policyState.store,
         settings: settingsPort,
+        grants: () => options.grants ?? noGrants(),
         // Asked each time: helpers saved in the dashboard may be switched on only at a restart.
         delegation: {
           pending: () => delegation?.desk.pending() ?? null,
           decide: (id, digest, allow) => delegation?.desk.decide(id, digest, allow) ?? false,
           ceiling: () => delegation?.desk.ceiling() ?? null,
           revoke: () => { delegation?.revoke() },
+          helpers: () => delegation?.desk.helpers() ?? [],
+          stop: id => delegation?.desk.stop(id) ?? false,
         },
         controlSocket: socket,
         ...(options.preset !== undefined ? { preset: options.preset } : {}),
@@ -844,8 +851,10 @@ async function runSession(request: SessionRequest, options: SessionRunOptions): 
           await waitGone(running.pid, 4000)
         }
       }
-      const target = findShellInnerPid(session.pid) ?? session.pid
-      try { process.kill(target, signal) } catch {}
+      const inner = findShellInnerPid(session.pid)
+      // A shell that waits for a program puts its own Ctrl-C off until that program ends, so the program has to get it as well. They are told from here and not through shell-inner, which would reach the shell too late.
+      const reached = inner !== null && signal === 'SIGINT' ? reachedByInterrupt(inner) : []
+      for (const pid of reached.length > 0 ? reached : [inner ?? session.pid]) try { process.kill(pid, signal) } catch {}
       // A command that ignores the signal (interactive bash ignores SIGTERM) would otherwise leave the session running unattended, so after a grace the monitor is killed and namespace teardown follows.
       if (!(await waitGone(session.pid, 3000))) {
         try { process.kill(session.pid, 'SIGKILL') } catch {}

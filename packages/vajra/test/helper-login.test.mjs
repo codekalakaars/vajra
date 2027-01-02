@@ -3,18 +3,20 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { environmentSecrets, helperLogin, holdsSecret, loginHasRunOut, loginSecrets, readLogin, secretPieces } from '../dist/delegate/login.js'
+import { environmentSecrets, helperLogin, holdsSecret, loginSecrets, readLogin, secretPieces } from '../dist/delegate/login.js'
 
 const random = length => Array.from({ length }, (_, i) => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[(i * i + 3 * i) % 23]).join('')
 const jwt = (claims, signature) => `${Buffer.from('{"alg":"x"}').toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.${signature}`
 
 test('only the named parts of a login are kept, as text, whatever else is in the file', () => {
   const extra = { added: 'x', session: {}, other_sessions: [{}], agent_identity: { key: 'x' }, bedrock_api_key: { api_key: 'x' } }
-  const copy = helperLogin(JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, ...extra, tokens: { access_token: 'a', refresh_token: 'r', added: 'x', oauth_provenance: { refresh_token: 'r' } } }))
-  assert.deepEqual(copy, { auth_mode: 'chatgpt', tokens: { access_token: 'a', refresh_token: '' } })
+  const tokens = { access_token: 'a', refresh_token: 'r', added: 'x', oauth_provenance: { refresh_token: 'r' } }
+  const copy = helperLogin(JSON.stringify({ auth_mode: 'personalAccessToken', personal_access_token: 'p', OPENAI_API_KEY: null, ...extra, tokens }))
+  assert.deepEqual(copy, { auth_mode: 'personalAccessToken', personal_access_token: 'p' })
+  assert.deepEqual(helperLogin(JSON.stringify({ auth_mode: 'chatgpt', ...extra, tokens })), { chatgpt: true }, 'nothing of a ChatGPT sign-in')
   assert.deepEqual(helperLogin(JSON.stringify(copy)), copy, 'a copy of the copy is the same')
   assert.deepEqual(helperLogin('{"OPENAI_API_KEY":"k","tokens":null}'), { OPENAI_API_KEY: 'k' })
-  for (const text of ['', 'PRIVATE', '[]', 'null', '"x"', '{"tokens":[]}', '{"tokens":"x"}', '{"tokens":{"access_token":42}}', '{"tokens":{"id_token":{"refresh_token":"r"}}}', '{"auth_mode":["x"]}']) {
+  for (const text of ['', 'PRIVATE', '[]', 'null', '"x"', '{"OPENAI_API_KEY":42}', '{"auth_mode":"personalAccessToken","personal_access_token":{"x":"r"}}', '{"auth_mode":["x"]}']) {
     assert.throws(() => helperLogin(text), error => error.constructor.name === 'LoginError' && !error.message.includes('PRIVATE'), text)
   }
 })
@@ -22,9 +24,8 @@ test('only the named parts of a login are kept, as text, whatever else is in the
 test('only the credential the login uses is kept', () => {
   const all = { OPENAI_API_KEY: 'k', personal_access_token: 'p', tokens: { access_token: 'a' } }
   const kept = auth_mode => { const { auth_mode: _mode, ...rest } = helperLogin(JSON.stringify({ ...all, auth_mode })); return rest }
-  const tokens = { tokens: { access_token: 'a', refresh_token: '' } }
-  assert.deepEqual(kept('chatgpt'), tokens)
-  assert.deepEqual(kept('chatgptAuthTokens'), tokens)
+  assert.deepEqual(kept('chatgpt'), { chatgpt: true })
+  assert.deepEqual(kept('chatgptAuthTokens'), { chatgpt: true })
   assert.deepEqual(kept('apikey'), { OPENAI_API_KEY: 'k' })
   assert.deepEqual(kept('personalAccessToken'), { personal_access_token: 'p' })
   // With none named, Codex takes the first of these that is there.
@@ -37,7 +38,7 @@ test('a copied key is found whole or in part, and what every token shares is not
   const signature = random(300)
   const token = jwt({ exp: 1 }, signature)
   const long = `sk-${'k9'.repeat(40)}`
-  const pieces = secretPieces([...loginSecrets(helperLogin(JSON.stringify({ tokens: { access_token: token } }))), long])
+  const pieces = secretPieces([...loginSecrets(helperLogin(JSON.stringify({ personal_access_token: token }))), long])
   for (const text of [token, `x ${signature.slice(50, 113)} y`, signature.slice(-63), token.toLowerCase(), long]) {
     assert.equal(holdsSecret(text, pieces), true, text)
     assert.equal(holdsSecret(Buffer.from(`+${text}\n`), pieces), true, text)
@@ -52,14 +53,6 @@ test('a copied key is found whole or in part, and what every token shares is not
 test('only the agent\'s own variables that name a secret count as its login', () => {
   const env = { OPENAI_API_KEY: 'a', CODEX_ACCESS_TOKEN: 'b', OPENAI_BASE_URL: 'c', AWS_SECRET_ACCESS_KEY: 'd', CODEX_HOME: 'e' }
   assert.deepEqual(environmentSecrets(env, ['OPENAI_*', 'CODEX_*']), ['a', 'b'])
-})
-
-test('a login has run out only when its own date says so', () => {
-  const at = exp => ({ tokens: { access_token: jwt({ exp }, 's'), refresh_token: '' } })
-  // Codex renews in the last five minutes, which a helper cannot.
-  assert.equal(loginHasRunOut(at(1300), 1_000_000), true)
-  assert.equal(loginHasRunOut(at(1301), 1_000_000), false)
-  for (const login of [null, {}, { tokens: { refresh_token: '' } }, { tokens: { access_token: 'opaque', refresh_token: '' } }, at('x')]) assert.equal(loginHasRunOut(login), false)
 })
 
 test('a missing login is none, and a link, a second name, a folder or a file too large is refused', t => {

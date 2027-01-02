@@ -1,4 +1,4 @@
-import { readFileSync, statSync, statfsSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync, statfsSync } from 'node:fs'
 import { cpus, homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -37,6 +37,12 @@ export interface CpuInfo {
   cores: number
 }
 
+export interface CpuTemperature {
+  celsius: number
+  // The critical temperature the sensor itself reports, null when it gives none.
+  limitCelsius: number | null
+}
+
 export interface LoadInfo {
   one: number
   five: number
@@ -68,6 +74,8 @@ export interface SystemSnapshot {
   memory: MemoryInfo | null
   swap: SwapInfo | null
   cpu: CpuInfo | null
+  // Null when this machine has no processor sensor to read, as in most virtual machines.
+  cpuTemperature: CpuTemperature | null
   load: LoadInfo | null
   disks: DiskInfo[]
   uptimeSeconds: number | null
@@ -108,6 +116,7 @@ export interface SystemDeps {
   statDev?: (path: string) => number | null
   sleep?: (ms: number) => Promise<void>
   cpuSampleMs?: number
+  cpuTemperature?: () => CpuTemperature | null
   cores?: number
   now?: () => number
 }
@@ -308,6 +317,51 @@ function defaultStatDev(path: string): number | null {
   }
 }
 
+// The kernel drivers that measure the processor itself. Other sensors (board,
+// battery, wireless) are left out: their numbers say nothing about its limit.
+const CPU_SENSORS = new Set(['coretemp', 'k10temp', 'zenpower', 'cpu_thermal'])
+
+// The hottest processor sensor. Only one figure and its limit leave here, never
+// a sensor's name or path. AMD's Tctl can carry a fixed offset, so the true
+// Tdie beside it wins. The limit is "crit" and not "max", which some drivers
+// fill with a number unrelated to where the processor slows down.
+export function readCpuTemperature(root = '/sys/class/hwmon'): CpuTemperature | null {
+  const text = (path: string): string | null => {
+    try {
+      return readFileSync(path, 'utf-8').trim()
+    } catch {
+      return null
+    }
+  }
+  const degrees = (path: string): number | null => {
+    const raw = text(path)
+    if (raw === null || !/^-?\d+$/.test(raw)) return null
+    const celsius = Math.round(Number(raw) / 100) / 10
+    // Drivers use zero or absurd numbers for "not measured".
+    return celsius > 0 && celsius <= 150 ? celsius : null
+  }
+  const list = (path: string): string[] => {
+    try {
+      return readdirSync(path)
+    } catch {
+      return []
+    }
+  }
+  let hottest: CpuTemperature | null = null
+  for (const device of list(root)) {
+    const dir = join(root, device)
+    if (!CPU_SENSORS.has(text(join(dir, 'name')) ?? '')) continue
+    const sensors = list(dir).filter(file => /^temp\d+_input$/.test(file)).map(file => join(dir, file.slice(0, -'_input'.length)))
+    const die = sensors.filter(sensor => text(`${sensor}_label`) === 'Tdie')
+    for (const sensor of die.length > 0 ? die : sensors) {
+      const celsius = degrees(`${sensor}_input`)
+      if (celsius === null || (hottest !== null && celsius <= hottest.celsius)) continue
+      hottest = { celsius, limitCelsius: degrees(`${sensor}_crit`) }
+    }
+  }
+  return hottest
+}
+
 export async function buildSystemSnapshot(deps: SystemDeps): Promise<SystemSnapshot> {
   const readProc = deps.readProc ?? defaultReadProc
   const statfsOf = deps.statfs ?? defaultStatfs
@@ -365,6 +419,11 @@ export async function buildSystemSnapshot(deps: SystemDeps): Promise<SystemSnaps
     }
   }
 
+  let cpuTemperature: CpuTemperature | null = null
+  try {
+    cpuTemperature = (deps.cpuTemperature ?? readCpuTemperature)()
+  } catch {}
+
   const loadText = read('loadavg')
   const loadAvg = loadText === null ? null : parseLoadavg(loadText)
   const load: LoadInfo | null = loadAvg === null ? null : { ...loadAvg, cores }
@@ -377,6 +436,7 @@ export async function buildSystemSnapshot(deps: SystemDeps): Promise<SystemSnaps
     memory,
     swap,
     cpu,
+    cpuTemperature,
     load,
     disks: buildDisks(deps.candidates, statfsOf, devOf),
     uptimeSeconds,
@@ -419,8 +479,8 @@ export async function collectSystemSnapshot(env: NodeJS.ProcessEnv = process.env
 // concern, and the word travels with the colour so the warning never
 // depends on colour alone. The popup is a native dialog: the browser gives
 // it Esc, a backdrop, focus trapping and focus return, and only the
-// dialog's own content is rebuilt by a poll, so the Close button and the
-// scroll position stay put while it is open. Colours come from the page's
+// dialog's own content is rebuilt by a poll, so the Close button, the fold
+// over the full figures and the scroll position stay put while it is open. Colours come from the page's
 // variables (and Canvas, which follows the same light/dark choice) so both
 // themes read the same.
 export const systemCss = `
@@ -431,7 +491,7 @@ export const systemCss = `
   #system-toggle.sys-ok { color: var(--ok); border-color: var(--line); }
   #system-toggle.sys-warn { color: var(--warn); border-color: var(--warn); font-weight: 600; }
   #system-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #system-dialog { box-sizing: border-box; width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 10px; background: Canvas; color: CanvasText; }
+  #system-dialog { box-sizing: border-box; width: min(880px, calc(100vw - 24px)); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 10px; background: Canvas; color: CanvasText; }
   #system-dialog[open] { overflow-y: auto; }
   #system-dialog::backdrop { background: rgb(0 0 0 / 45%); }
   #system-dialog .sys-high { color: var(--bad); font-weight: 600; }
@@ -439,7 +499,39 @@ export const systemCss = `
   .sys-dialog-head { position: sticky; top: 0; display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); background: Canvas; }
   .sys-dialog-head h2 { margin: 0; font-size: 16px; }
   #system-close { flex: none; font-size: 13px; padding: 4px 12px; border-radius: 99px; }
-  #system-detail { display: flex; flex-direction: column; gap: 16px; padding: 14px 16px 16px; }
+  #system-detail { padding: 16px; }
+  #system-now { display: flex; flex-direction: column; gap: 16px; }
+  /* One thing is loud: what needs attention. The cards come next, and the full figures are quiet and folded. */
+  .sys-verdict { border-left: 4px solid var(--ok); padding: 2px 0 2px 14px; }
+  .sys-verdict.watch { border-color: var(--warn); }
+  .sys-verdict.high { border-color: var(--bad); }
+  .sys-verdict p { margin: 0; }
+  .sys-verdict .sys-headline { font-size: 20px; font-weight: 600; line-height: 1.3; }
+  .sys-verdict .sys-more { margin-top: 4px; font-weight: 600; }
+  .sys-verdict .sys-when { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .sys-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+  .sys-card { min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
+  .sys-card.watch { border-color: var(--warn); }
+  .sys-card.high { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
+  .sys-card-head { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; min-height: 22px; }
+  .sys-card-head h3 { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .sys-card-head h3::first-letter { text-transform: uppercase; }
+  .sys-state { flex: none; font-size: 12px; font-weight: 600; }
+  .sys-state.watch { color: var(--warn); }
+  .sys-state.high { color: var(--bad); }
+  .sys-big { margin: 2px 0 8px; font-size: 36px; font-weight: 600; line-height: 1.15; }
+  .sys-big.sys-none { font-size: 18px; color: var(--muted); }
+  .sys-meter { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+  .sys-meter div { height: 100%; min-width: 2px; border-radius: 4px; background: var(--accent); }
+  .sys-card.watch .sys-meter div { background: var(--warn); }
+  .sys-card.high .sys-meter div { background: var(--bad); }
+  .sys-card p { margin: 8px 0 0; font-weight: 600; }
+  .sys-card p + p { margin-top: 2px; font-weight: 400; font-size: 12px; color: var(--muted); }
+  .sys-trend { display: flex; align-items: flex-end; justify-content: flex-end; gap: 1px; height: 28px; margin-top: 12px; border-bottom: 1px solid var(--line); }
+  .sys-trend div { flex: 0 0 calc((100% - 59px) / 60); min-height: 1px; border-radius: 1px 1px 0 0; background: var(--accent); opacity: .55; }
+  .sys-trend-text { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  #system-all { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 4px; font-size: 13px; }
+  #system-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 32px; padding-top: 8px; }
   .sys-section h3 { margin: 0 0 6px; font-size: 13px; }
   .sys-section h3::first-letter { text-transform: uppercase; }
   .sys-rows { margin: 0; }
@@ -451,7 +543,7 @@ export const systemCss = `
   .sys-stale-note { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; }
   @media (max-width: 480px) { #system-toggle { max-width: 210px; } #system-dialog { width: calc(100vw - 16px); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); } }`
 
-export const systemHtml = `<div id="system-strip" role="region" aria-label="Machine resources"><button id="system-toggle" class="sys-chip" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="system-dialog" aria-label="Machine resources"><span id="system-summary">Machine unavailable</span></button></div><dialog id="system-dialog" aria-labelledby="system-dialog-title"><div class="sys-dialog-head"><h2 id="system-dialog-title">Machine resources</h2><button id="system-close" class="secondary" type="button">Close</button></div><div id="system-detail"></div></dialog>`
+export const systemHtml = `<div id="system-strip" role="region" aria-label="Machine resources"><button id="system-toggle" class="sys-chip" type="button" hidden aria-haspopup="dialog" aria-expanded="false" aria-controls="system-dialog" aria-label="Machine resources"><span id="system-summary">Machine unavailable</span></button></div><dialog id="system-dialog" aria-labelledby="system-dialog-title"><div class="sys-dialog-head"><h2 id="system-dialog-title">Machine resources</h2><button id="system-close" class="secondary" type="button">Close</button></div><div id="system-detail"><div id="system-now"></div><details id="system-all"><summary>All figures</summary><div id="system-figures"></div></details></div></dialog>`
 
 // Everything the server sends here is still written with textContent: a
 // disk label is server-sent text, so it is data to display, never markup
@@ -469,6 +561,12 @@ export const systemScript = `
   var systemOpen = false;
   var systemSummary = document.getElementById('system-summary');
   var systemDetail = document.getElementById('system-detail');
+  var systemNow = document.getElementById('system-now');
+  var systemFigures = document.getElementById('system-figures');
+  // The last two minutes, one reading a poll, kept only in this page.
+  var SYS_TREND_MS = 120000;
+  var SYS_TREND_MAX = 60;
+  var systemTrend = [];
   var systemToggle = document.getElementById('system-toggle');
   var systemDialog = document.getElementById('system-dialog');
   var systemClose = document.getElementById('system-close');
@@ -551,6 +649,8 @@ export const systemScript = `
   }
   function sysLoad(value) { return typeof value === 'number' && isFinite(value) ? value.toFixed(2) : 'unavailable'; }
   function sysHigh(value) { return typeof value === 'number' && isFinite(value) && value >= 90; }
+  // Watch comes before high and only inside the popup: the header chip keeps to what is high.
+  function sysLevel(value) { return sysHigh(value) ? 'high' : typeof value === 'number' && isFinite(value) && value >= 80 ? 'watch' : ''; }
   function sysAgo(ms) {
     var s = Math.max(0, Math.round(ms / 1000));
     if (s < 60) return s + 's ago';
@@ -568,6 +668,17 @@ export const systemScript = `
     if (h > 0) return h + 'h ' + m + 'm';
     return m + 'm';
   }
+  function sysHasTemp(data) { return !!data.cpuTemperature && typeof data.cpuTemperature.celsius === 'number' && isFinite(data.cpuTemperature.celsius); }
+  function sysTemp(value) { return Math.floor(value) + '°C'; }
+  // Judged only against the limit the processor reports, and only when the last
+  // three readings agree: a short burst of work heats it for a moment every time.
+  function sysTempLevel(data) {
+    var limit = sysHasTemp(data) ? data.cpuTemperature.limitCelsius : null;
+    var last = systemTrend.slice(-3);
+    if (typeof limit !== 'number' || last.length < 3) return '';
+    function all(least) { return last.every(function (one) { return typeof one.temp === 'number' && one.temp >= least; }); }
+    return all(limit) ? 'high' : all(limit - 10) ? 'watch' : '';
+  }
   function systemSegments(data) {
     var segs = [];
     if (data.memory) {
@@ -577,6 +688,7 @@ export const systemScript = `
     if (data.cpu && typeof data.cpu.percent === 'number' && isFinite(data.cpu.percent)) {
       segs.push({ text: 'CPU ' + Math.round(data.cpu.percent) + '%', high: false });
     }
+    if (sysTempLevel(data) === 'high') segs.push({ text: 'CPU temperature ' + sysTemp(data.cpuTemperature.celsius) + ' — high', high: true });
     if (data.load && typeof data.load.one === 'number' && isFinite(data.load.one)) {
       var loadHigh = typeof data.load.cores === 'number' && data.load.one > data.load.cores;
       segs.push({ text: 'Load ' + sysLoad(data.load.one) + ' of ' + data.load.cores + ' cores' + (loadHigh ? ' — high' : ''), high: loadHigh });
@@ -597,11 +709,138 @@ export const systemScript = `
   // inside the dialog: headings and label/value rows, not a pile of
   // sentences, so each figure can be found and checked on its own. Every
   // server-sent string reaches it through textContent above.
-  function renderSystemDetail(data) {
-    if (!systemDetail) return;
-    if (systemStale) {
-      systemDetail.appendChild(sysEl('div', 'sys-stale-note sys-stale', 'Stale — showing the last values received' + (systemLastAt ? ' (' + sysAgo(Date.now() - systemLastAt) + ')' : '') + '.'));
+  // One busy moment is ordinary, so the processor is called busy only when the last three readings all were.
+  function sysCpuBusy() {
+    var last = systemTrend.slice(-3);
+    return last.length === 3 && last.every(function (one) { return sysHigh(one.cpu); });
+  }
+  function sysReadable(disk) { return !!disk && typeof disk.usedPercent === 'number' && isFinite(disk.usedPercent); }
+  function sysLoadHigh(data) { return !!data.load && typeof data.load.one === 'number' && typeof data.load.cores === 'number' && data.load.one > data.load.cores; }
+  // What needs a person, the worst first, each as one plain sentence.
+  function systemConcerns(data) {
+    var found = [];
+    function add(level, high, watch) { if (level) found.push({ level: level, text: level === 'high' ? high : watch }); }
+    (data.disks || []).forEach(function (disk) {
+      if (!disk) return;
+      var name = sysDiskName(disk);
+      name = name.charAt(0).toUpperCase() + name.slice(1);
+      var left = sysFmtBytes(disk.freeBytes) + ' left';
+      add(sysLevel(disk.usedPercent), name + ' is almost full: ' + left, name + ' is filling up: ' + left);
+    });
+    if (data.memory) {
+      var available = sysFmtBytes(data.memory.availableBytes) + ' available';
+      add(sysLevel(data.memory.usedPercent), 'Memory is almost used up: ' + available, 'Memory is getting tight: ' + available);
     }
+    if (sysLoadHigh(data)) add('high', 'More work is waiting than the processor can do: load ' + sysLoad(data.load.one) + ' on ' + data.load.cores + ' cores');
+    else if (data.cpu && sysCpuBusy()) add('watch', '', 'The processor is busy: ' + Math.floor(data.cpu.percent) + '% in use');
+    var heat = sysTempLevel(data);
+    if (heat) add(heat, 'The processor is at its heat limit: ' + sysTemp(data.cpuTemperature.celsius) + ', so it may be slowing down', 'The processor is running hot: ' + sysTemp(data.cpuTemperature.celsius) + ', and its limit is ' + sysTemp(data.cpuTemperature.limitCelsius));
+    if (data.swap && data.swap.totalBytes > 0) add(sysLevel(data.swap.usedPercent), 'Swap is almost full: ' + sysFmtBytes(data.swap.freeBytes) + ' left', 'Swap is filling up: ' + sysFmtBytes(data.swap.freeBytes) + ' left');
+    return found.filter(function (one) { return one.level === 'high'; }).concat(found.filter(function (one) { return one.level === 'watch'; }));
+  }
+  function sysVerdict(data) {
+    var concerns = systemConcerns(data);
+    var missing = [];
+    if (!data.memory) missing.push('memory');
+    if (!data.cpu) missing.push('CPU');
+    var disks = data.disks || [];
+    if (!disks.some(sysReadable)) missing.push('disks');
+    var nothing = missing.length === 3;
+    if (disks.some(sysReadable)) disks.forEach(function (disk) { if (!sysReadable(disk)) missing.push(sysDiskName(disk)); });
+    var box = sysEl('div', 'sys-verdict' + (concerns.length ? ' ' + concerns[0].level : missing.length ? ' watch' : ''));
+    box.appendChild(sysEl('p', 'sys-headline', concerns.length ? concerns[0].text : nothing ? 'The figures are unavailable' : missing.length ? 'Nothing needs attention in what could be read' : 'Nothing needs attention'));
+    concerns.slice(1).forEach(function (one) { box.appendChild(sysEl('p', 'sys-more', one.text)); });
+    if (missing.length && !nothing) box.appendChild(sysEl('p', 'sys-when', 'Not readable: ' + missing.join(', ')));
+    var up = typeof data.uptimeSeconds === 'number' && isFinite(data.uptimeSeconds) && data.uptimeSeconds >= 0 ? ' · on for ' + sysUptime(data.uptimeSeconds) : '';
+    box.appendChild(sysEl('p', 'sys-when', 'Updated ' + sysClock(typeof data.sampledAt === 'number' && isFinite(data.sampledAt) ? data.sampledAt : systemLastAt) + up));
+    return box;
+  }
+  // A card's number is rounded down, so 89.9% never reads as the 90% that would be marked high. The exact one is in the figures below.
+  // A temperature passes its own text to show, and its percent is the share of its limit, null without one.
+  function sysCard(title, percent, level, word, lines, trend, shown) {
+    var known = typeof percent === 'number' && isFinite(percent);
+    var card = sysEl('section', 'sys-card' + (level ? ' ' + level : ''));
+    var head = sysEl('div', 'sys-card-head');
+    head.appendChild(sysEl('h3', '', title));
+    if (level) head.appendChild(sysEl('span', 'sys-state ' + level, word));
+    card.appendChild(head);
+    card.appendChild(sysEl('div', 'sys-big' + (known || shown ? '' : ' sys-none'), shown || (known ? Math.floor(percent) + '%' : 'unavailable')));
+    if (!known && !shown) return card;
+    if (known) {
+      var meter = sysEl('div', 'sys-meter');
+      meter.setAttribute('aria-hidden', 'true');
+      var fill = sysEl('div', '');
+      fill.style.width = Math.max(0, Math.min(100, percent)) + '%';
+      meter.appendChild(fill);
+      card.appendChild(meter);
+    }
+    lines.forEach(function (line) { if (line) card.appendChild(sysEl('p', '', line)); });
+    if (trend) sysTrend(card, trend);
+    return card;
+  }
+  function sysTrend(card, key) {
+    var seen = systemTrend.filter(function (one) { return typeof one[key] === 'number' && isFinite(one[key]); });
+    if (seen.length < 3) return;
+    var chart = sysEl('div', 'sys-trend');
+    chart.setAttribute('aria-hidden', 'true');
+    var unit = key === 'temp' ? '°C' : '%';
+    var low = Infinity;
+    var high = 0;
+    seen.forEach(function (one) {
+      low = Math.min(low, one[key]);
+      high = Math.max(high, one[key]);
+      var bar = sysEl('div', '');
+      bar.style.height = Math.max(0, Math.min(100, one[key])) + '%';
+      chart.appendChild(bar);
+    });
+    card.appendChild(chart);
+    var seconds = Math.round((seen[seen.length - 1].at - seen[0].at) / 1000);
+    var range = Math.floor(low) === Math.floor(high) ? 'steady at ' + Math.floor(low) + unit : 'between ' + Math.floor(low) + unit + ' and ' + Math.floor(high) + unit;
+    card.appendChild(sysEl('div', 'sys-trend-text', 'Last ' + (seconds < 90 ? seconds + ' seconds' : '2 minutes') + ': ' + range));
+  }
+  function renderSystemNow(data) {
+    if (!systemNow) return;
+    systemNow.replaceChildren();
+    if (systemStale) {
+      systemNow.appendChild(sysEl('div', 'sys-stale-note sys-stale', 'Stale — showing the last values received' + (systemLastAt ? ' (' + sysAgo(Date.now() - systemLastAt) + ')' : '') + '.'));
+    }
+    systemNow.appendChild(sysVerdict(data));
+    var cards = [];
+    var memory = data.memory;
+    var swap = data.swap && data.swap.totalBytes > 0 ? 'Swap ' + sysPct(data.swap.usedPercent) + ' used' : data.swap ? 'No swap' : 'Swap unavailable';
+    var memoryLevel = memory ? sysLevel(memory.usedPercent) : '';
+    cards.push(sysCard('Memory', memory ? memory.usedPercent : null, memoryLevel, memoryLevel === 'high' ? 'Almost used up' : 'Getting tight',
+      memory ? [sysFmtBytes(memory.availableBytes) + ' available of ' + sysFmtBytes(memory.totalBytes), swap] : [], 'memory'));
+    var loadHigh = sysLoadHigh(data);
+    cards.push(sysCard('CPU', data.cpu ? data.cpu.percent : null, loadHigh ? 'high' : data.cpu && sysCpuBusy() ? 'watch' : '', loadHigh ? 'Overloaded' : 'Busy',
+      data.cpu ? [sysCount(data.cpu.cores) + ' cores', data.load ? 'Load ' + sysLoad(data.load.one) + (loadHigh ? ', above' : ' of') + ' the ' + sysCount(data.load.cores) + ' it can carry' : 'Load unavailable'] : [], 'cpu'));
+    // A machine without the sensor gets no card: nothing is wrong with it.
+    if (sysHasTemp(data)) {
+      var heat = data.cpuTemperature;
+      var limited = typeof heat.limitCelsius === 'number';
+      var heatLevel = sysTempLevel(data);
+      var room = limited ? Math.floor(heat.limitCelsius) - Math.floor(heat.celsius) : 0;
+      cards.push(sysCard('CPU temperature', limited ? heat.celsius / heat.limitCelsius * 100 : null, heatLevel, heatLevel === 'high' ? 'At its limit' : 'Hot',
+        [!limited ? 'Its limit is not reported' : room > 0 ? room + '° below its ' + sysTemp(heat.limitCelsius) + ' limit' : 'At its ' + sysTemp(heat.limitCelsius) + ' limit'], 'temp', sysTemp(heat.celsius)));
+    }
+    (data.disks || []).forEach(function (disk) {
+      // One that cannot be read is named under the headline and in the figures, and takes no card.
+      if (!sysReadable(disk)) return;
+      var level = sysLevel(disk.usedPercent);
+      cards.push(sysCard(sysDiskName(disk), disk.usedPercent, level, level === 'high' ? 'Almost full' : 'Filling up',
+        [sysFmtBytes(disk.freeBytes) + ' free of ' + sysFmtBytes(disk.totalBytes), sysHolds(disk)], null));
+    });
+    // What needs attention comes first; otherwise the order stays the same.
+    var grid = sysEl('div', 'sys-cards');
+    ['high', 'watch', ''].forEach(function (level) {
+      cards.forEach(function (card) { if (card.className === 'sys-card' + (level ? ' ' + level : '')) grid.appendChild(card); });
+    });
+    systemNow.appendChild(grid);
+  }
+  function renderSystemDetail(data) {
+    renderSystemNow(data);
+    if (!systemFigures) return;
+    systemFigures.replaceChildren();
     if (data.memory) {
       var mem = sysSection('Memory');
       var memList = sysList(mem);
@@ -609,8 +848,8 @@ export const systemScript = `
       sysRow(memList, 'Used', sysFmtBytes(data.memory.usedBytes) + ' (' + sysPct1(data.memory.usedPercent) + ')' + (memHigh ? ' — high' : ''), memHigh);
       sysRow(memList, 'Available', sysFmtBytes(data.memory.availableBytes));
       sysRow(memList, 'Total', sysFmtBytes(data.memory.totalBytes));
-      systemDetail.appendChild(mem);
-    } else systemDetail.appendChild(sysNoteSection('Memory', 'unavailable'));
+      systemFigures.appendChild(mem);
+    } else systemFigures.appendChild(sysNoteSection('Memory', 'unavailable'));
     if (data.swap && typeof data.swap.totalBytes === 'number' && data.swap.totalBytes > 0) {
       var swap = sysSection('Swap');
       var swapList = sysList(swap);
@@ -618,9 +857,9 @@ export const systemScript = `
       sysRow(swapList, 'Used', sysFmtBytes(data.swap.usedBytes) + ' (' + sysPct1(data.swap.usedPercent) + ')' + (swapHigh ? ' — high' : ''), swapHigh);
       sysRow(swapList, 'Free', sysFmtBytes(data.swap.freeBytes));
       sysRow(swapList, 'Total', sysFmtBytes(data.swap.totalBytes));
-      systemDetail.appendChild(swap);
-    } else if (data.swap) systemDetail.appendChild(sysNoteSection('Swap', 'none configured'));
-    else systemDetail.appendChild(sysNoteSection('Swap', 'unavailable'));
+      systemFigures.appendChild(swap);
+    } else if (data.swap) systemFigures.appendChild(sysNoteSection('Swap', 'none configured'));
+    else systemFigures.appendChild(sysNoteSection('Swap', 'unavailable'));
     if (data.cpu && typeof data.cpu.percent === 'number' && isFinite(data.cpu.percent)) {
       var cpu = sysSection('CPU');
       var cpuList = sysList(cpu);
@@ -628,8 +867,16 @@ export const systemScript = `
       // says so instead of letting it read as a measured average.
       sysRow(cpuList, 'Use', Math.round(data.cpu.percent) + '% (short sample)');
       sysRow(cpuList, 'Cores', sysCount(data.cpu.cores));
-      systemDetail.appendChild(cpu);
-    } else systemDetail.appendChild(sysNoteSection('CPU', 'unavailable'));
+      systemFigures.appendChild(cpu);
+    } else systemFigures.appendChild(sysNoteSection('CPU', 'unavailable'));
+    if (sysHasTemp(data)) {
+      var temp = sysSection('CPU temperature');
+      var tempList = sysList(temp);
+      var tempHigh = sysTempLevel(data) === 'high';
+      sysRow(tempList, 'Now', data.cpuTemperature.celsius + '°C' + (tempHigh ? ' — high' : ''), tempHigh);
+      sysRow(tempList, 'Limit', typeof data.cpuTemperature.limitCelsius === 'number' ? data.cpuTemperature.limitCelsius + '°C' : 'not reported');
+      systemFigures.appendChild(temp);
+    } else systemFigures.appendChild(sysNoteSection('CPU temperature', 'no sensor to read'));
     if (data.load) {
       var load = sysSection('Load');
       var loadList = sysList(load);
@@ -638,8 +885,8 @@ export const systemScript = `
       sysRow(loadList, '5 minutes', sysLoad(data.load.five));
       sysRow(loadList, '15 minutes', sysLoad(data.load.fifteen));
       sysRow(loadList, 'Cores', sysCount(data.load.cores));
-      systemDetail.appendChild(load);
-    } else systemDetail.appendChild(sysNoteSection('Load', 'unavailable'));
+      systemFigures.appendChild(load);
+    } else systemFigures.appendChild(sysNoteSection('Load', 'unavailable'));
     if (data.disks && data.disks.length) {
       data.disks.forEach(function (disk) {
         var sec = sysSection(sysDiskName(disk));
@@ -658,14 +905,14 @@ export const systemScript = `
           if (reserved !== null && reserved >= 0) sysRow(list, 'Reserved by the system', sysFmtBytes(reserved));
           sysRow(list, 'Size', sysFmtBytes(disk.totalBytes));
         } else sec.appendChild(sysEl('div', 'sys-note', 'unavailable'));
-        systemDetail.appendChild(sec);
+        systemFigures.appendChild(sec);
       });
-    } else systemDetail.appendChild(sysNoteSection('Disks', 'unavailable'));
+    } else systemFigures.appendChild(sysNoteSection('Disks', 'unavailable'));
     var sysSec = sysSection('System');
     var sysListEl = sysList(sysSec);
     sysRow(sysListEl, 'Uptime', typeof data.uptimeSeconds === 'number' && isFinite(data.uptimeSeconds) && data.uptimeSeconds >= 0 ? sysUptime(data.uptimeSeconds) : 'unavailable');
     sysRow(sysListEl, 'Last updated', sysClock(typeof data.sampledAt === 'number' && isFinite(data.sampledAt) ? data.sampledAt : systemLastAt));
-    systemDetail.appendChild(sysSec);
+    systemFigures.appendChild(sysSec);
   }
   function systemIsOpen() { return systemOpen || !!(systemDialog && systemDialog.open); }
   function systemChip(data) {
@@ -685,8 +932,9 @@ export const systemScript = `
     // dialog's scroll is put back afterwards because replacing the body
     // can otherwise let the browser clamp it while the height changes.
     var dialogScroll = systemDialog ? systemDialog.scrollTop : 0;
-    systemDetail.replaceChildren();
     if (!systemLast) {
+      if (systemNow) systemNow.replaceChildren();
+      if (systemFigures) systemFigures.replaceChildren();
       systemSummary.textContent = 'Machine unavailable';
       if (systemToggle) { systemToggle.hidden = true; systemToggle.setAttribute('aria-expanded', 'false'); }
       return;
@@ -748,6 +996,8 @@ export const systemScript = `
       systemLast = data;
       systemLastAt = Date.now();
       systemStale = false;
+      systemTrend.push({ at: systemLastAt, cpu: data.cpu ? data.cpu.percent : null, memory: data.memory ? data.memory.usedPercent : null, temp: sysHasTemp(data) ? data.cpuTemperature.celsius : null });
+      systemTrend = systemTrend.filter(function (one) { return systemLastAt - one.at <= SYS_TREND_MS; }).slice(-SYS_TREND_MAX);
       renderSystemStrip();
     }, function () { markSystemStale(); });
   }

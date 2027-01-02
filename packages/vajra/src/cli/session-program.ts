@@ -93,6 +93,8 @@ export interface CliSessionOptions {
   stopWithParent?: boolean
   configGrants?: boolean
   lockAgentSettings?: boolean
+  agentApart?: boolean
+  codexForHelpers?: boolean
   agentLoginFd?: string
   keepOut?: string[]
   keepUnchanged?: string[]
@@ -186,8 +188,10 @@ export function addSessionOptions<T extends Command>(command: T): T {
     .option('--trace', 'Record which commands the session runs and which files it writes, so settings can be tuned from what the agent really did (off by default: each file write costs about 0.2 ms; denied attempts are marked with the deciding rule)')
     .option('--no-trace', 'Do not record commands or file operations: turn off the recording an interactive session does by default')
     .option('--trace-exec', 'Record only which commands the session runs (no file operations and no denied-file verdicts); off for headless runs unless asked')
-    .option('--delegate <file>', 'Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project')
+    .option('--delegate <file>', 'Let Claude, OpenCode or Codex hand tasks to confined helpers, within the limits in this file (`vajra --delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project')
     .addOption(new Option('--no-config-grants', 'Leave out the folders granted in the user configuration (Vajra starts a helper this way)').hideHelp())
+    .addOption(new Option('--agent-apart', 'Give the locked agent nothing of its own folders (Vajra starts a helper this way)').hideHelp())
+    .addOption(new Option('--codex-for-helpers', 'Let this session have the sign-in kept for Codex helpers as its Codex home (Vajra starts the Codex they share this way)').hideHelp())
     .addOption(new Option('--lock-agent-settings', 'Lock the agent settings (Vajra starts a helper this way)').hideHelp())
     .addOption(new Option('--agent-login-fd <number>', 'Read the login for the locked agent from this open file (Vajra starts a helper this way)').hideHelp().argParser(readInheritedText))
     .addOption(new Option('--keep-unchanged <path>', 'Refuse to start if the session could change this file or folder; repeatable (Vajra starts a helper this way)').hideHelp().argParser((value: string, before: string[] | undefined) => [...(before ?? []), value]))
@@ -263,6 +267,8 @@ export function sessionOptions(options: CliSessionOptions) {
     ...(options.stopWithParent ? { stopWithParent: true } : {}),
     ...(options.configGrants === false ? { noConfigGrants: true } : {}),
     ...(options.lockAgentSettings === true ? { lockAgentSettings: true } : {}),
+    ...(options.agentApart === true ? { agentApart: true } : {}),
+    ...(options.codexForHelpers === true ? { codexForHelpers: true } : {}),
     ...(options.agentLoginFd !== undefined ? { agentLogin: options.agentLoginFd } : {}),
     ...(options.keepOut !== undefined ? { keepOut: options.keepOut } : {}),
     ...(options.keepUnchanged !== undefined ? { keepUnchanged: options.keepUnchanged } : {}),

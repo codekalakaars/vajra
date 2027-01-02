@@ -139,3 +139,27 @@ test('the notice says how to change such a file, and says nothing when there is 
   assert.match(text, /Device or resource busy/)
   assert.doesNotMatch(buildNotice({ writable: ['src'], hidden: [] }), /in place/)
 })
+
+test('--deny-read on a name at the top of the project hides it, and takes away new files there', { skip }, t => {
+  const f = fixture(t)
+  for (const name of ['docs', './docs/', join(f.project, 'docs')]) {
+    const result = f.run(['--allow-edit', 'src', '--deny-read', name], 'ls docs keep.txt; echo x > new.txt || echo REFUSED; echo new > src/a.txt && echo CHANGED')
+    assert.deepEqual(result.stdout.trim().split('\n'), ['keep.txt', 'REFUSED', 'CHANGED'], result.stderr)
+    assert.match(flat(result.stderr), /new files cannot be created at the project root because hidden docs is there/)
+  }
+  const file = f.run(['--deny-read', 'keep.txt'], 'cat keep.txt || echo HIDDEN')
+  assert.match(file.stdout, /HIDDEN/, file.stderr)
+  const deeper = f.run(['--deny-read', 'docs/b.txt'], 'ls docs; echo x > new.txt && echo MADE')
+  assert.match(deeper.stdout, /MADE/, 'a name further inside leaves the top as it was')
+  // Said by a policy of the person's own, it is a contradiction to be told about.
+  writeFileSync(join(f.root, 'own.json'), JSON.stringify({ version: 1, default: { read: true, create: true } }))
+  assert.notEqual(f.run(['--policy', join(f.root, 'own.json'), '--deny-read', 'docs'], 'true').status, 0)
+})
+
+test('a folder opened or hidden for the run is not listed among the read-only ones', { skip }, t => {
+  const f = fixture(t)
+  assert.match(flat(f.run([], 'true').stderr), /read-only folders in the default policy: docs\/, src\//)
+  assert.match(flat(f.run(['--allow-edit', 'src/'], 'true').stderr), /read-only folders in the default policy: docs\/\./)
+  assert.doesNotMatch(flat(f.run(['--allow-edit', 'src', '--deny-read', 'docs'], 'true').stderr), /read-only folders/)
+  assert.match(flat(f.run(['--allow-edit', 'src/a.txt'], 'true').stderr), /read-only folders in the default policy: docs\/, src\//, 'one file in it is not the folder')
+})

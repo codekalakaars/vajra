@@ -2,7 +2,6 @@ import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { activityRoot } from '../activity/log.js'
-import type { LoginFormat } from '../delegate/login.js'
 
 // Each profile names only the agent's own state, never a shared parent: ~/.local, ~/.config and ~/.cache hold other programs' secrets.
 export interface AgentProfile {
@@ -21,20 +20,25 @@ export interface AgentProfile {
   // Service directories covered by empty, writable mounts in the session view.
   privateServiceDirs?: (env: AgentEnv) => readonly string[]
   helperLoginHosts?: readonly string[]
-  helperSettings?: (env: AgentEnv) => HelperSettings
+  // `apart` is for a helper of the main agent's own kind: that agent can write these folders, so the helper gets nothing of them but a login that was checked. Undefined when a helper simply uses the folders as they are.
+  helperSettings?: (env: AgentEnv, apart?: boolean) => HelperSettings | undefined
 }
 
 export interface HelperSettings {
   home: string
-  // The agent's own variable for that folder. A helper always gets it, with the folder's real path.
-  homeVariable: string
+  // More folders the agent writes, empty and temporary like the first.
+  extraHomes?: readonly string[]
+  // The agent's own variable for that folder, if it has one. A helper always gets it, with the folder's real path.
+  homeVariable?: string
+  // Set when the folders the agent only reads stay: the main agent cannot write them either.
+  keepsReads?: true
   // Variables the agent takes a login from before it looks in the file, which is then not needed.
   loginEnv?: readonly string[]
   // Variables a helper does not get.
   withoutEnv?: readonly string[]
-  // Not one of `files`: whoever starts the helper reads it once and passes on a copy without what renews it (delegate/login.ts).
-  login: string
-  loginFormat: LoginFormat
+  // Not one of `files`: whoever starts the helper reads it once and passes on a copy without what renews it (delegate/login.ts). Without one, a helper runs only with a login from `loginEnv`.
+  login?: string
+  loginFormat?: LoginFormat
   files: readonly string[]
   existingFile?: (name: string) => boolean
   directories: readonly string[]
@@ -53,16 +57,11 @@ export interface ConcealedFiles {
 }
 
 export type AgentName = 'claude' | 'opencode' | 'codex'
+export type LoginFormat = 'codex' | 'opencode'
 
-// Whether a helper is given anything of the user's own folder for that agent, beside a copy of the login.
+// Whether a helper is given anything of the user's own folder for that agent.
 export function sharesSettings(settings: HelperSettings): boolean {
-  return settings.files.length > 0 || settings.directories.length > 0 || settings.existingFile !== undefined
-}
-
-// Whether a helper of this kind gets nothing of the user's own folder but a copy of the login, so that it can also help an agent of the same kind.
-export function helpsItsOwnKind(name: AgentName): boolean {
-  const settings = AGENTS.find(agent => agent.name === name)?.helperSettings?.({ home: '/', env: {} })
-  return settings !== undefined && !sharesSettings(settings)
+  return settings.login !== undefined || settings.files.length > 0 || settings.directories.length > 0 || settings.existingFile !== undefined
 }
 
 export interface AgentEnv {
@@ -147,15 +146,13 @@ export const AGENTS: readonly AgentProfile[] = [
     },
     writeFiles: e => (overridden(e, 'CLAUDE_CONFIG_DIR') ? [] : [join(e.home, '.claude.json')]),
     helperLoginHosts: ['platform.claude.com:443'],
-    // Only the login: the main agent can be Claude too, and write this folder, so a setting, hook or instruction from it would let that agent change what a helper does after the user approved its task.
+    // Nothing of the folder: the main agent can be Claude too, and write it, so a setting, hook or instruction from it would let that agent change what a helper does after the user approved its task.
     helperSettings: e => ({
       home: claudeHome(e),
       // Without it .claude.json is kept beside the folder, not in it.
       homeVariable: 'CLAUDE_CONFIG_DIR',
       loginEnv: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'],
       withoutEnv: ['CLAUDE_CODE_OAUTH_REFRESH_TOKEN'],
-      login: '.credentials.json',
-      loginFormat: 'claude',
       files: [],
       directories: [],
       serviceDirs: [],
@@ -173,6 +170,17 @@ export const AGENTS: readonly AgentProfile[] = [
       opencodeStateDir(e),
       join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
+    // Its database holds the sign-ins and the conversations, and its cache the plugins it runs. The settings are read-only for the main agent too.
+    helperSettings: (e, apart = false) => (!apart ? undefined : {
+      home: join(xdg(e, 'XDG_DATA_HOME', '.local/share'), 'opencode'),
+      extraHomes: [opencodeStateDir(e), join(xdg(e, 'XDG_CACHE_HOME', '.cache'), 'opencode')],
+      keepsReads: true,
+      login: 'auth.json',
+      loginFormat: 'opencode',
+      files: [],
+      directories: [],
+      serviceDirs: [],
+    }),
     read: e => [opencodeConfigDir(e)],
     readDirs: e => [opencodeConfigDir(e)],
     env: ['OPENCODE_*', 'XDG_*'],
@@ -199,22 +207,29 @@ export const AGENTS: readonly AgentProfile[] = [
     write: e => [codexHome(e)],
     privateServiceDirs: e => CODEX_SERVICE_DIRS.map(name => join(codexHome(e), name)),
     helperLoginHosts: ['auth.openai.com:443'],
-    helperSettings: e => ({
+    helperSettings: (e, apart = false) => ({
       home: codexHome(e),
       homeVariable: 'CODEX_HOME',
       login: 'auth.json',
       loginFormat: 'codex',
       // Without .env, which is there to hold keys.
-      files: ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
-      existingFile: name => name.endsWith('.config.toml'),
-      directories: ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
+      files: apart ? [] : ['config.toml', 'managed_config.toml', 'hooks.json', 'environments.toml', 'AGENTS.md', 'AGENTS.override.md'],
+      ...(apart ? {} : { existingFile: (name: string) => name.endsWith('.config.toml') }),
+      // Its own installer puts the program in there, and then no session can change that part (programPins). Otherwise it is a folder like the others.
+      directories: apart ? (programInside('codex', join(codexHome(e), 'packages'), e.env.PATH ?? '') ? ['packages'] : []) : ['agents', 'agent-plugins', 'hooks', 'packages', 'plugins', 'prompts', 'rules', 'skills'],
       serviceDirs: CODEX_SERVICE_DIRS,
     }),
-    read: () => [],
+    // With CODEX_HOME set to another folder, Codex's own installer still has the program in the usual one.
+    read: e => { const usual = join(e.home, '.codex', 'packages'); return codexHome(e) !== join(e.home, '.codex') && programInside('codex', usual, e.env.PATH ?? '') ? [usual] : [] },
     env: ['OPENAI_*', 'CODEX_*'],
     note: 'its own command sandbox cannot start inside this one (seen with 0.180.0); --sandbox danger-full-access turns it off, and this one still applies',
   },
 ]
+
+function programInside(name: string, folder: string, pathValue: string): boolean {
+  const program = executablesOnPath(name, pathValue)[0]
+  return program !== undefined && pathInsideDir(program, folder)
+}
 
 export class UnknownAgentError extends Error {}
 
@@ -233,9 +248,9 @@ export function executablesOnPath(name: string, pathValue: string): string[] {
 }
 
 export function pathInsideDir(path: string, root: string): boolean {
-  const inside = (candidate: string): boolean => candidate === root || candidate.startsWith(`${root}/`)
-  if (inside(path)) return true
-  try { return inside(realpathSync(path)) } catch { return false }
+  const inside = (candidate: string, folder: string): boolean => candidate === folder || candidate.startsWith(`${folder}/`)
+  if (inside(path, root)) return true
+  try { return inside(realpathSync(path), root) || inside(realpathSync(path), realpathSync(root)) } catch { return false }
 }
 
 export interface InstalledDetection {
