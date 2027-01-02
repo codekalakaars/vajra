@@ -156,6 +156,7 @@ test('Ctrl-C goes to the command before what it started, and not to another grou
   const table = [at(40, 90, 5), at(60, 101, 60), at(61, 60, 60), at(62, 61, 5), at(90, 102, 5), at(101, 100, 5), at(102, 101, 5), at(300, 1, 5)]
   assert.deepEqual(reachedByInterrupt(101, table), [102, 90, 40, 62])
   assert.deepEqual(reachedByInterrupt(999, table), [])
+  assert.deepEqual(reachedByInterrupt(101, [at(101, 100, 5), at(102, 101, 102), at(103, 102, 5)]), [101, 103], 'a command with a group of its own still hears of it')
 })
 
 test('countTree counts a supplied table the same way it counted /proc', () => {

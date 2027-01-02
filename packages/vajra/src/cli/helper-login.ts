@@ -18,16 +18,17 @@ const say = (message: string): void => { printWrapped(message, process.stdout) }
 
 /** Shows what Codex prints, and opens the sign-in page in it once. */
 function follow(child: ChildProcess): void {
-  let printed: string | null = ''
+  let found = false
   const streams = [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const
   for (const [from, to] of streams) {
+    let printed = ''
     from?.on('data', (data: Buffer) => {
       to.write(data)
-      if (printed === null) return
+      if (found) return
       printed = (printed + data.toString()).slice(-16_384)
       const page = signInPage(printed)
       if (page === null) return
-      printed = null
+      found = true
       void openBrowser(page).then(opened => say(opened ? '\nThe sign-in page opens in your browser. If it does not, open the address above yourself.' : '\nNo browser could be opened from here. Open the address above in a browser on this machine, or stop this and use `vajra helper-login --device`.'))
     })
   }

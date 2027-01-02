@@ -158,7 +158,7 @@ export function findShellInnerPid(rootPid: number, source?: ProcessListSource): 
   return found[0]?.pid ?? null
 }
 
-// The confined command and what it started and has not given a group of its own: what a terminal's Ctrl-C reaches. Each comes before what it started: a shell that learns of the Ctrl-C only after its program ended by it goes on with its next command.
+// The confined command and what it started and has not given a group of its own: what a terminal's Ctrl-C reaches. Each comes before what it started: a shell that learns of the Ctrl-C only after its program ended by it goes on with its next command. A command that took a group of its own is told by shell-inner, which then comes first.
 export function reachedByInterrupt(shellInnerPid: number, source?: ProcessListSource): number[] {
   const all = processes(source)
   const group = all.find(proc => proc.pid === shellInnerPid)?.group
@@ -173,7 +173,7 @@ export function reachedByInterrupt(shellInnerPid: number, source?: ProcessListSo
     }
     level = next.map(proc => proc.pid)
   }
-  return found
+  return all.some(proc => proc.parent === shellInnerPid && proc.group === group) ? found : [shellInnerPid, ...found]
 }
 
 export function quote(word: string): string {

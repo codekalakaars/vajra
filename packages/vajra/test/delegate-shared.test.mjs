@@ -318,6 +318,7 @@ test('only the sign-in page of OpenAI that answers to this machine is opened', (
   const page = 'https://auth.openai.com/oauth/authorize?client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=y'
   assert.equal(signInPage(`navigate to this URL:\n\n${page}\n`), page)
   assert.equal(signInPage(`${page}\x1b[0m`), page)
+  assert.equal(signInPage(`https://auth.openai.com/oauth/authorize?client_id=x\n${page}\n`), page, 'another one before it does not hide it')
   for (const text of [
     page, page.slice(0, 60), '', `${page.replace('auth.openai.com', 'auth.openai.com.example.invalid')}\n`, `${page.replace('auth.openai.com', 'x@example.invalid')}\n`, `${page.replace('https', 'http')}\n`,
     `${page.replace('/oauth/authorize', '/oauth/../log-out')}\n`, `${page.replace('localhost', 'example.invalid')}\n`, `${page}&redirect_uri=https%3A%2F%2Fexample.invalid\n`, `${page.replace(/redirect_uri=[^&]+&/, '')}\n`, 'file:///etc/passwd\n',
