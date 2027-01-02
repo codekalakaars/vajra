@@ -12,6 +12,7 @@ import type { ProjectPolicy } from '../guard/project-policy.js'
 import { checkSettingName, parseSettingValue, settingDef, SettingsError, type SettingName, type SettingValue } from '../settings/registry.js'
 import type { SettingsView } from './settings.js'
 import type { Desk } from '../delegate/desk.js'
+import { noGrants, type SessionGrants } from '../session/permissions-db.js'
 
 // A session's rule changes only through this private Unix socket, which the dashboard reaches after
 // verifying the session's process. The socket file's permissions (0600, in a 0700 state directory the
@@ -52,8 +53,10 @@ export interface ControlServerOptions {
   overload?: () => PanelOverload | null
   // The session's own settings (see settings/registry.ts): the shell supplies how they are read and changed, and this server only validates what arrives and answers. Without it the routes answer 404.
   settings?: SettingsPort
+  // The path rights typed for this session (--allow-edit and the like). They lie over the rules shown here, which the page edits, and a restart keeps them.
+  grants?: () => SessionGrants
   // The delegation request waiting for the developer, and the one place it is answered. The agent's own socket is another one, with no way to answer. Without it the routes answer 404.
-  delegation?: Pick<Desk, 'pending' | 'decide'> & Partial<Pick<Desk, 'ceiling' | 'revoke'>>
+  delegation?: Pick<Desk, 'pending' | 'decide'> & Partial<Pick<Desk, 'ceiling' | 'revoke' | 'helpers' | 'stop'>>
 }
 
 export interface SettingsPort {
@@ -263,7 +266,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
         const staged = draftView()
         // A staged batch restarts the shell when saved, exactly like a change already on disk, so
         // the preview of what resumes and what ends is offered for it too, before anything is saved.
-        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' || staged !== null ? options.preview?.() ?? null : null, draft: staged, agent: options.agent(), problem, overload, delegation: options.delegation?.pending() ?? null, helpersOn: (options.delegation?.ceiling?.() ?? null) !== null })
+        return send(res, 200, { project: options.projectRoot, git, pending: change.kind !== 'none', change, preview: change.kind === 'restart' || staged !== null ? options.preview?.() ?? null : null, draft: staged, agent: options.agent(), problem, overload, typed: options.grants?.() ?? noGrants(), delegation: options.delegation?.pending() ?? null, helpers: options.delegation?.helpers?.() ?? [], helpersOn: (options.delegation?.ceiling?.() ?? null) !== null })
       }
       if (req.method === 'GET' && url.pathname === '/api/list') {
         const rel = cleanRelative(url.searchParams.get('path') ?? '')
@@ -487,6 +490,15 @@ export async function startControlServer(options: ControlServerOptions): Promise
         if (typeof body.id !== 'string' || typeof body.digest !== 'string') throw new RightsError('the answer must name the request it is for')
         // The digest names exactly what was shown, so an answer can never land on another request.
         if (!options.delegation.decide(body.id, body.digest, flag(body, 'allow'))) return send(res, 409, { error: 'that request is no longer waiting for an answer' })
+        return send(res, 200, { ok: true })
+      }
+      // One helper only. Like taking them all away, it needs no confirmation.
+      if (req.method === 'POST' && url.pathname === '/api/helper-stop') {
+        const body = await readJson(req)
+        if (typeof body.id !== 'string') throw new RightsError('the helper to stop must be named')
+        // Not a request still waiting: that one is denied, where it is shown whole.
+        const running = options.delegation?.helpers?.().some(helper => helper.id === body.id && helper.endedAt === null) === true
+        if (!running || options.delegation?.stop?.(body.id) !== true) return send(res, 409, { error: 'that helper is not running any more' })
         return send(res, 200, { ok: true })
       }
       // Taking helpers away needs no restart and no confirmation: it only narrows, and may be urgent.

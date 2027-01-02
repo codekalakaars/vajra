@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { Command } from 'commander'
 import { safe } from '../activity/sanitize.js'
 import { POLICY_FILE } from '../guard/project-policy.js'
@@ -103,7 +105,9 @@ async function runTrust(options: TrustOptions): Promise<number> {
   const where = tildePath(consent.project, home)
 
   if (!resolution.hasPolicyFile) {
-    out(`There is no ${POLICY_FILE} in ${where}, so there is nothing to trust.`)
+    out(existsSync(join(projectRoot, POLICY_FILE))
+      ? `${POLICY_FILE} in ${where} is not read when a session starts, so there is nothing to trust. To use its rules for one run, review it and pass --policy ${POLICY_FILE}.`
+      : `There is no ${POLICY_FILE} in ${where}, so there is nothing to trust.`)
     return 0
   }
   if (consent.fileHash === null) {

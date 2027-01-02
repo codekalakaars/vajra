@@ -114,3 +114,10 @@ test('nothing in a request can look like something else when it is shown for app
   for (const bad of ['src/a\u202eb', 'src/a\u200bb/']) assert.match(checkRequest(made, { ...asked, read: [bad] }, 0).reason, /cannot be shown/)
   assert.equal(checkRequest(made, { ...asked, task: 'one\n\ttwo \\x09 caf\u00e9' }, 0).kind, 'fits')
 })
+
+test('how many helpers may run at once is a small whole number', () => {
+  const base = { version: 1, helpers: { opencode: ['m'] }, read: ['src/'], maxMinutes: 5, maxRuns: 9 }
+  assert.equal(parseCeiling(base).maxAtOnce, undefined)
+  assert.equal(parseCeiling({ ...base, maxAtOnce: 4 }).maxAtOnce, 4)
+  for (const maxAtOnce of [0, 5, 1.5, '2', null]) assert.throws(() => parseCeiling({ ...base, maxAtOnce }), /maxAtOnce/)
+})

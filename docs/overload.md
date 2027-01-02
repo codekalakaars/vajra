@@ -50,8 +50,9 @@ vajra claude --max-processes 500      # process count (0 = no limit)
 
 - `--max-memory` and `--max-cpu` warn at 80% and act at the limit, after the
   grace period.
-- `--max-processes` and `--max-disk` stop the session **at once** when crossed,
-  with no warning or grace.
+- `--max-processes` and `--max-disk` stop the session when a check finds them crossed
+  (every 2 s and every 10 s), with no warning or grace. With
+  kernel limits, a process past `--max-processes` is refused and the session goes on.
 
 To make them permanent, use your configuration (or a policy file you pass with `--policy` for a session):
 

@@ -191,3 +191,90 @@ test('the dashboard list hears when a request starts and stops waiting, however 
   await desk({ onWaiting: waiting => heard.push(waiting) }).submit(inside)
   assert.deepEqual(heard, [], 'a request inside the ceiling never waits')
 })
+
+const several = (over = {}) => parseCeiling({ version: 1, helpers: { opencode: ['m'], codex: ['c'] }, read: ['src/'], maxMinutes: 5, maxRuns: 9, maxAtOnce: 3, ...over })
+
+test('as many helpers as allowed run together, and each place is free again only when its helper has ended', async () => {
+  const d = desk({ ceiling: several() })
+  const all = await Promise.all([d.submit(inside), d.submit(inside), d.submit(inside), d.submit(inside)])
+  assert.deepEqual(all.map(one => one.state ?? 'refused'), ['running', 'running', 'running', 'refused'], 'also when they arrive together')
+  assert.match(all[3].refused, /3 helpers/)
+  d.stop(all[1].id)
+  assert.ok((await d.submit(inside)).refused, 'one being stopped is still there')
+  d.started[1].finish(ok)
+  assert.equal(await outcome(d, all[1].id), 'stopped')
+  assert.equal((await d.submit(inside)).state, 'running')
+  d.started[0].finish(ok)
+  assert.equal(await outcome(d, all[0].id), 'ok')
+  assert.deepEqual(await d.wait(all[2].id, 5), { state: 'running' }, 'the others go on')
+})
+
+test('one question at a time, others run beside it, and what they used up is not allowed again by its answer', async () => {
+  const d = desk({ ceiling: several({ maxRuns: 2 }) })
+  const asked = await d.submit(outside)
+  assert.equal(asked.state, 'waiting')
+  assert.match((await d.submit({ ...outside, read: ['lib/'] })).refused, /already waiting for the user/)
+  const { digest } = d.pending()
+  for (let i = 0; i < 2; i++) assert.equal((await d.submit(inside)).state, 'running')
+  assert.equal(d.pending().digest, digest)
+  assert.ok(d.decide(asked.id, digest, true))
+  assert.equal(await outcome(d, asked.id), 'not-started')
+  assert.equal(d.started.length, 2)
+})
+
+test('new limits, turning helpers off and closing end every helper, not only one', async () => {
+  for (const act of [d => d.setCeiling(several({ maxRuns: 1 })), d => d.revoke(), d => { void d.close() }]) {
+    const d = desk({ ceiling: several() })
+    for (let i = 0; i < 2; i++) await d.submit(inside)
+    const { id } = await d.submit(outside)
+    act(d)
+    assert.deepEqual(d.started.map(helper => helper.stops), [1, 1])
+    assert.equal(d.pending(), null)
+    assert.equal(await outcome(d, id), 'stopped')
+  }
+  const d = desk({ ceiling: several() })
+  for (let i = 0; i < 2; i++) await d.submit(inside)
+  let closed = false
+  const closing = d.close().then(() => { closed = true })
+  d.started[0].finish(ok)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(closed, false, 'the second one has not ended')
+  d.started[1].finish(ok)
+  await closing
+})
+
+test('what helpers do is kept for the developer: running ones and the last few that ended', async () => {
+  const say = []
+  const finish = []
+  const d = desk({ ceiling: several(), start: (job, tell) => { say.push(tell); return { done: new Promise(resolve => finish.push(resolve)), stop: () => {} } } })
+  assert.deepEqual(d.helpers(), [])
+  const { id } = await d.submit({ ...inside, task: '\nfirst line\nsecond' })
+  for (let i = 0; i < 150; i++) say[0](`step ${i}`)
+  const [view] = d.helpers()
+  assert.deepEqual([view.id, view.agent, view.model, view.task, view.endedAt], [id, 'opencode', 'm', 'first line', null])
+  assert.equal(view.log.length, 100)
+  assert.equal(view.log.at(-1).text, 'step 149')
+  view.log.length = 0
+  assert.equal(d.helpers()[0].log.length, 100, 'what is handed out is a copy')
+  finish[0](ok); await d.wait(id, 1000)
+  say[0]('too late')
+  assert.deepEqual([d.helpers()[0].outcome, d.helpers()[0].log.at(-1).text], [ok, 'step 149'])
+  for (let i = 1; i < 6; i++) { const next = await d.submit(inside); finish[i](ok); await d.wait(next.id, 1000) }
+  assert.equal(d.helpers().length, 3)
+})
+
+test('a request allowed while another is still arriving does not let both pass the session limit', async () => {
+  const commits = []
+  const d = desk({ ceiling: { ...ceiling, maxRuns: 1, maxAtOnce: 2 }, base: () => new Promise(resolve => { commits.push(() => resolve('c'.repeat(40))) }) })
+  const first = d.submit(outside)
+  await new Promise(setImmediate)
+  commits[0]()
+  const { id } = await first
+  const second = d.submit(inside)
+  await new Promise(setImmediate)
+  assert.equal(commits.length, 2, 'the second is waiting for the commit')
+  assert.equal(d.decide(id, d.pending().digest, true), true)
+  commits[1]()
+  assert.match((await second).refused, /used up its limit for helpers in the meantime/)
+  assert.equal(d.started.length, 1)
+})

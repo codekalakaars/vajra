@@ -299,7 +299,7 @@ export function sessionExport(selector: string, format: ExportFormat, now = Date
 }
 
 // Refuse a symlink or non-regular file at the output even with force, so --force can never write through a link to a path the developer did not name.
-export function writeSessionExport(content: string, output: string, force: boolean): void {
+export function writeSessionExport(content: string, output: string, force: boolean, hint = 'use --force to overwrite it'): void {
   if (output === '') throw new Error('the output path is empty; give --output <file> a file to write')
   let exists = false
   try {
@@ -314,7 +314,7 @@ export function writeSessionExport(content: string, output: string, force: boole
   try {
     writeFileSync(output, content, { encoding: 'utf-8', mode: 0o600, flag: force ? 'w' : 'wx' })
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${output} already exists; use --force to overwrite it`)
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${output} already exists; ${hint}`)
     throw new Error(`could not write ${output}: ${error instanceof Error ? error.message : String(error)}`)
   }
   if (force) chmodSync(output, 0o600)

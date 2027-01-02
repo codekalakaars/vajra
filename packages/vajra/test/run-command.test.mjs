@@ -404,6 +404,15 @@ test('not found is 127, an unusable executable is 126, and a refusal is 125', { 
   assert.equal(notFound.status, 127, notFound.stderr)
   assert.match(notFound.stderr, /command not found/)
 
+  writeFileSync(join(fx.project, 'plain.sh'), 'exit 0\n')
+  chmodSync(join(fx.project, 'plain.sh'), 0o644)
+  for (const there of ['./plain.sh', './']) {
+    const plain = fx.run(['run', '--no-browser', '--agent', 'none', '--', there])
+    assert.equal(plain.status, 126, plain.stderr)
+    assert.match(plain.stderr, /is not an executable file/)
+  }
+  assert.equal(fx.run(['run', '--no-browser', '--agent', 'none', '--', './missing.sh']).status, 127)
+
   writeFileSync(join(fx.bin, 'badexec'), '#!/nonexistent/interpreter\n')
   chmodSync(join(fx.bin, 'badexec'), 0o755)
   const badExec = fx.run(['run', '--no-browser', '--agent', 'none', '--', 'badexec'])

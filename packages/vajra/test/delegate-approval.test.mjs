@@ -17,13 +17,13 @@ const outside = { task: 'line one\nline two', agent: 'opencode', model: 'm', rea
 async function session(t, withDesk = true) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vajra-delegate-ui-')))
   const started = []
-  const desk = createDesk({ ceiling, base: async () => 'c'.repeat(40), canApprove: () => true, note: () => {}, start: job => { started.push(job); return { done: new Promise(() => {}), stop: () => {} } } })
+  const desk = createDesk({ ceiling, base: async () => 'c'.repeat(40), canApprove: () => true, note: () => {}, start: (job, say) => { started.push(job); say('read: docs/x'); return { done: new Promise(() => {}), stop: () => {} } } })
   const socket = join(root, 'control.sock')
   const server = await startControlServer({ projectRoot: root, controlSocket: socket, appliedPolicy: () => '', agent: () => 'claude', onApply: () => {}, ...(withDesk ? { delegation: desk } : {}) })
   t.after(async () => { await server.close(); rmSync(root, { recursive: true, force: true }) })
   const answer = body => controlCall(socket, '/api/delegation', { method: 'POST', body })
   const waiting = async () => (await (await controlCall(socket, '/api/status')).json()).delegation
-  return { desk, started, answer, waiting }
+  return { desk, started, answer, waiting, socket }
 }
 
 test('a waiting request is shown whole, and allowing it starts exactly that one', async t => {
@@ -58,4 +58,21 @@ test('a session without delegation has nothing to answer', async t => {
   const s = await session(t, false)
   assert.equal(await s.waiting(), null)
   assert.equal((await s.answer({ id: 'x', digest: 'y', allow: true })).status, 404)
+})
+
+test('the developer sees what a helper does and can stop that one, but not a request still waiting', async t => {
+  const s = await session(t)
+  const status = async () => (await controlCall(s.socket, '/api/status')).json()
+  const stop = body => controlCall(s.socket, '/api/helper-stop', { method: 'POST', body })
+  assert.deepEqual((await status()).helpers, [])
+  const { id } = await s.desk.submit(outside)
+  assert.equal((await stop({ id })).status, 409)
+  assert.equal((await status()).delegation.id, id, 'the question is still there')
+  await s.answer({ id, digest: (await s.waiting()).digest, allow: true })
+  const [helper] = (await status()).helpers
+  assert.deepEqual([helper.id, helper.task, helper.log[0].text, helper.stopping], [id, 'line one', 'read: docs/x', false])
+  assert.equal((await stop({})).status, 400)
+  assert.equal((await stop({ id: '0'.repeat(12) })).status, 409)
+  assert.equal((await stop({ id })).status, 200)
+  assert.equal((await status()).helpers[0].stopping, true)
 })

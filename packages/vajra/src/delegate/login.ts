@@ -1,34 +1,29 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
+import type { LoginFormat } from '../guard/agents.js'
 
-// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json and Claude's .credentials.json.
+// The login a helper is given, and the check that it does not come back out. Written for Codex's auth.json: only a key made for programs is passed on. A ChatGPT sign-in is not, since one file is not to be used by several programs at once; those helpers share one Codex (codex/places.ts). Claude's own login file is never read: Anthropic asks that other programs do not store or pass on a claude.ai login (code.claude.com/docs/en/legal-and-compliance, 2026-12-27), so a Claude helper runs only with a token or key the user put in the environment.
 
 const MAX_LOGIN_BYTES = 1024 * 1024
 // Named one by one, and only as text, so anything else in the file stays out: other signed-in accounts, and whatever is added later.
-const KEPT = ['auth_mode', 'last_refresh']
-const KEPT_TOKENS = ['id_token', 'access_token', 'account_id']
+const KEPT = ['auth_mode']
 const PIECE = 32
 // Shorter than this, a value would be found in ordinary text.
 const SHORTEST = 12
-// Claude's file also holds the logins of MCP servers. These scopes are what running a model takes; the others are for connectors, uploads and cloud sessions.
-const CLAUDE_KEPT = ['accessToken', 'subscriptionType', 'rateLimitTier']
-// The main agent can write this file when it is Claude too, so a kept field may only look like what it is: a key, or a short name.
-const CLAUDE_KEY = /^[\x21-\x7e]{1,4096}$/
-const CLAUDE_NAME = /^[\w.-]{1,64}$/
-const CLAUDE_SCOPES = ['user:inference', 'user:profile']
-// Codex renews a login this long before its end.
-const RENEWED_BEFORE_MS = 5 * 60_000
+// A main agent of the same kind can write this file, so a kept field may only look like what it is, and carries no words to the helper.
+const KEY = /^[\x21-\x7e]{1,16384}$/
+const PROVIDER = /^[A-Za-z0-9][\w.-]{0,63}$/
+const NAME = /^[\w.:+-]{0,128}$/
 
 export class LoginError extends Error {}
 
-export type LoginFormat = 'codex' | 'claude'
-
 export interface HelperLogin {
-  claudeAiOauth?: { accessToken?: string; refreshToken: ''; expiresAt?: number; scopes?: string[]; subscriptionType?: string; rateLimitTier?: string }
   auth_mode?: string
   OPENAI_API_KEY?: string
-  last_refresh?: string
   personal_access_token?: string
-  tokens?: { id_token?: string; access_token?: string; account_id?: string; refresh_token: '' }
+  // Signed in with ChatGPT. None of it is here.
+  chatgpt?: true
+  // OpenCode's: the key of one provider, by its name.
+  providers?: Record<string, { type: 'api'; key: string }>
 }
 
 type Fields = Record<string, unknown>
@@ -40,6 +35,7 @@ function pickText(from: Fields, names: readonly string[]): Fields {
     const value = Object.hasOwn(from, name) ? from[name] : null
     if (value === null || value === undefined) continue
     if (typeof value !== 'string') throw new LoginError('a field of it is not text')
+    if (!(name.endsWith('_token') || name === 'OPENAI_API_KEY' ? KEY : NAME).test(value)) throw new LoginError(`its ${name} does not look like one`)
     found[name] = value
   }
   return found
@@ -56,33 +52,50 @@ function credentialUsed(all: Fields, mode: string | undefined): Credential {
   return used
 }
 
-function claudeLogin(all: Fields): HelperLogin {
-  const own = Object.hasOwn(all, 'claudeAiOauth') ? all.claudeAiOauth : undefined
-  if (own === undefined || own === null) return {}
-  if (!isFields(own)) throw new LoginError('its login is not an object')
-  const { expiresAt, scopes } = own
-  const kept = pickText(own, CLAUDE_KEPT)
-  for (const [name, value] of Object.entries(kept)) {
-    if (!(name === 'accessToken' ? CLAUDE_KEY : CLAUDE_NAME).test(value as string)) throw new LoginError(`its ${name} does not look like one`)
+// OpenCode's auth.json, cut down to the plain API keys in it. A sign-in of another kind can renew itself, which a helper must not.
+function openCodeLogin(all: Fields): HelperLogin {
+  const providers: NonNullable<HelperLogin['providers']> = Object.create(null) as NonNullable<HelperLogin['providers']>
+  for (const [name, entry] of Object.entries(all).slice(0, 200)) {
+    if (!PROVIDER.test(name) || !isFields(entry) || entry.type !== 'api' || typeof entry.key !== 'string' || !KEY.test(entry.key)) continue
+    providers[name] = { type: 'api', key: entry.key }
   }
-  // Without its end, a login that has run out would only be found by the helper failing.
-  if (typeof expiresAt !== 'number') throw new LoginError('it does not say when the login ends')
-  if (scopes !== undefined && !Array.isArray(scopes)) throw new LoginError('its scopes are not a list')
-  return { claudeAiOauth: { ...kept, refreshToken: '', expiresAt, scopes: CLAUDE_SCOPES.filter(scope => scopes === undefined || scopes.includes(scope)) } }
+  return { providers }
 }
 
-// The login without what renews it. Both agents take an empty renewal key as "cannot be renewed" (Codex 0.180.0, Claude Code 2.1.358), and Codex requires the field.
+// Only the provider the model is asked of. Null when there is no key for it.
+export function onlyProvider(login: HelperLogin | null, provider: string): HelperLogin | null {
+  const entry = login?.providers !== undefined && Object.hasOwn(login.providers, provider) ? login.providers[provider] : undefined
+  return entry === undefined ? null : { providers: { [provider]: entry } }
+}
+
+// What `opencode auth export` printed, in the shape of auth.json. OpenCode 2 keeps its sign-ins in a database and only imports that file.
+export function fromOpenCodeExport(text: string): HelperLogin {
+  let all: unknown
+  try { all = JSON.parse(text) } catch { throw new LoginError('it is not JSON') }
+  if (!Array.isArray(all)) throw new LoginError('it is not a list')
+  const file: Fields = Object.create(null) as Fields
+  for (const one of all) {
+    const value = isFields(one) ? one.value : undefined
+    if (!isFields(one) || typeof one.integrationID !== 'string' || one.active === false || !isFields(value) || value.type !== 'key') continue
+    file[one.integrationID] = { type: 'api', key: value.key }
+  }
+  return openCodeLogin(file)
+}
+
 export function helperLogin(text: string, format: LoginFormat = 'codex'): HelperLogin {
   let all: unknown
   try { all = JSON.parse(text) } catch { throw new LoginError('it is not JSON') }
   if (!isFields(all)) throw new LoginError('it is not a JSON object')
-  if (format === 'claude') return claudeLogin(all)
+  if (format === 'opencode') return openCodeLogin(all)
   const login: HelperLogin = pickText(all, KEPT)
   const used = credentialUsed(all, login.auth_mode)
-  if (used !== 'tokens') return { ...login, ...pickText(all, [used]) }
-  if (all.tokens === undefined || all.tokens === null) return login
-  if (!isFields(all.tokens)) throw new LoginError('its tokens are not an object')
-  return { ...login, tokens: { ...pickText(all.tokens, KEPT_TOKENS), refresh_token: '' } }
+  if (used === 'tokens') return all.tokens === undefined || all.tokens === null ? login : { chatgpt: true }
+  return { ...login, ...pickText(all, [used]) }
+}
+
+// As the agent's own file has it.
+export function loginFileText(login: HelperLogin): string {
+  return JSON.stringify(login.providers ?? login)
 }
 
 // Null when there is no such file. The errors never quote the file.
@@ -107,7 +120,7 @@ export function readLogin(path: string, format: LoginFormat = 'codex'): HelperLo
 }
 
 export function loginSecrets(login: HelperLogin | null): string[] {
-  return [login?.claudeAiOauth?.accessToken, login?.OPENAI_API_KEY, login?.personal_access_token, login?.tokens?.id_token, login?.tokens?.access_token].filter(value => value !== undefined)
+  return [...Object.values(login?.providers ?? {}).map(entry => entry.key), login?.OPENAI_API_KEY, login?.personal_access_token].filter(value => value !== undefined)
 }
 
 // A login can also come in the environment. `patterns` are the agent's own variables, such as OPENAI_*.
@@ -139,15 +152,4 @@ export function holdsSecret(data: string | Buffer, pieces: readonly string[]): b
   // Reading bytes as UTF-8 keeps every plain character, whatever is around it, so no odd byte can hide a key.
   const text = (typeof data === 'string' ? data : data.toString('utf-8')).toLowerCase()
   return pieces.some(piece => text.includes(piece))
-}
-
-export function loginHasRunOut(login: HelperLogin | null, now: number = Date.now(), before: number = RENEWED_BEFORE_MS): boolean {
-  const end = login?.claudeAiOauth?.expiresAt
-  if (end !== undefined) return end <= now + before
-  const token = login?.tokens?.access_token
-  if (token === undefined) return false
-  try {
-    const claims: unknown = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf-8'))
-    return isFields(claims) && typeof claims.exp === 'number' && claims.exp * 1000 <= now + before
-  } catch { return false }
 }

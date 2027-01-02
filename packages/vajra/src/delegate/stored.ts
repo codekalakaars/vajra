@@ -1,6 +1,6 @@
 import { describeValue } from '../guard/policy-error.js'
 import { safe } from '../activity/sanitize.js'
-import { helpsItsOwnKind, type AgentName } from '../guard/agents.js'
+import type { AgentName } from '../guard/agents.js'
 import { HELPER_ADAPTERS } from './adapters.js'
 import { DelegateError, covers, isHidden, parseCeiling, type Ceiling } from './ceiling.js'
 import type { ConfigView } from './shown.js'
@@ -8,17 +8,15 @@ import type { ConfigView } from './shown.js'
 // What the developer allows helpers in every session of one main agent, chosen in the dashboard and kept in the user configuration (agents.<main>.helpers) or for one project in vajra.db.
 // A project's own choice replaces the general one whole. Two half-applied choices would be hard to read, and a project could not be switched on alone.
 
-export const HELPER_MAINS = ['claude', 'opencode'] as const
+export const HELPER_MAINS = ['claude', 'opencode', 'codex'] as const
 export type HelperMain = (typeof HELPER_MAINS)[number]
 
 export function isHelperMain(value: unknown): value is HelperMain {
   return (HELPER_MAINS as readonly unknown[]).includes(value)
 }
 
-// An agent of the same kind would share the main agent's own login and settings folder, writable by both, unless its helpers get a folder of their own.
-export function helpersFor(main: HelperMain): AgentName[] {
-  return (Object.keys(HELPER_ADAPTERS) as AgentName[]).filter(agent => agent !== main || helpsItsOwnKind(agent))
-}
+// Every agent can help every other, and its own kind: that one gets folders of its own, empty but for a login (guard/agents.ts, `apart`).
+export const HELPER_AGENTS = Object.keys(HELPER_ADAPTERS) as AgentName[]
 
 // `ceiling` is null while helpers are off. `kept` is the value as stored, so switching off does not lose the choices.
 export interface HelperPolicy {
@@ -35,7 +33,7 @@ export function parseHelperPolicy(value: unknown, main: HelperMain): HelperPolic
   if (!enabled && Object.keys(rest).length === 0) return { ceiling: null, kept: { enabled } }
   const ceiling = parseCeiling({ version: 1, ...rest }, { saved: true })
   for (const agent of ceiling.helpers.keys()) {
-    if (!helpersFor(main).includes(agent)) throw new DelegateError(`helpers: ${agent} cannot help ${main}${agent === main ? ', because both would use the same login and settings folder' : ' yet'}; choose from ${helpersFor(main).join(', ')}`)
+    if (!HELPER_AGENTS.includes(agent)) throw new DelegateError(`helpers: ${agent} cannot help ${main} yet; choose from ${HELPER_AGENTS.join(', ')}`)
   }
   return { ceiling: enabled ? ceiling : null, kept: { enabled, ...rest } }
 }
@@ -69,6 +67,8 @@ export function widening(before: Ceiling | null, after: Ceiling | null): string[
   limit('runs in a session', after.maxRuns, before?.maxRuns)
   limit('runs a day', after.maxRunsPerDay, before?.maxRunsPerDay)
   limit('minutes a day', after.maxMinutesPerDay, before?.maxMinutesPerDay)
+  const atOnce = after.maxAtOnce ?? 1
+  if (atOnce > (before?.maxAtOnce ?? 1)) out.push(`up to ${atOnce} helpers at once`)
   return out
 }
 

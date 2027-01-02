@@ -2,15 +2,15 @@
 
 Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 
-**On this page:** [Support promise](#support-promise-for-003) ·
+**On this page:** [Support promise](#support-promise-for-004) ·
 [Requirements](#requirements) · [Kernels](#landlock-abi-and-kernels) ·
 [Old kernels](#what-vajra-does-on-a-kernel-below-the-floor) ·
 [Installing](#installing-without-a-build-toolchain) ·
 [State files](#state-files-and-upgrades) · [Testing](#what-has-been-tested)
 
-## Support promise for 0.0.3
+## Support promise for 0.0.4
 
-0.0.3 is the third public release of the CLI, and it is experimental.
+0.0.4 is the fourth public release of the CLI, and it is experimental.
 
 ### Supported
 
@@ -26,8 +26,8 @@ Run `vajra doctor`: it checks your machine and exits 1 if Vajra cannot run.
 
 These may change or be removed without notice.
 
-- **Helpers.** Claude hands a task to OpenCode, Codex or another Claude, or OpenCode
-  to Codex or Claude, in a sandbox of its own, within limits you choose in the
+- **Helpers.** Claude, OpenCode or Codex hands a task to any of the three, its own kind
+  included, in a sandbox of its own, within limits you choose in the
   [dashboard](dashboard.md#helpers) or with [`--delegate`](cli.md#handing-a-task-to-a-helper).
 - **cgroup2 kernel limits.** Automatic where your machine delegates a cgroup to
   you (usual on systemd; `vajra doctor` reports it), or with `--cgroup-dir`.

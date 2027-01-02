@@ -754,3 +754,37 @@ test('a helper request is passed on whole or not at all, and an answer carries o
   assert.equal((await ui.call(at('/delegation'), { method: 'POST', body: answer, token: null })).status, 401)
   assert.equal(received.length, 1, 'neither of those reached the session')
 })
+
+test('dashboard API: what helpers do is passed on cleaned and bounded, and stopping one names only that one', async t => {
+  const fx = fixture(t)
+  const verified = await fx.spawnDashboard(['--new'])
+  const id = '20260101-000100-f0df'
+  fx.record(id, { pid: verified.pid, procStartTime: procStartTime(verified.pid) })
+  assert.ok(prepareControlDir(fx.env) !== null)
+  const helper = { id: 'a'.repeat(12), agent: 'opencode', model: 'm', task: 'x\u001b[2J', minutes: 5, startedAt: 1000, endedAt: null, outcome: null, stopping: false, junk: 'drop me', log: [...Array(150)].map((_, i) => ({ at: i, text: `step ${i}\u202e`, junk: 'drop me' })) }
+  const received = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      if (req.method === 'POST') received.push({ url: req.url, body: JSON.parse(body) })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(req.method === 'POST' ? { ok: true } : { git: 'read-only', helpers: [helper, null, { ...helper, id: '../x' }, { ...helper, startedAt: 'now' }, { ...helper, id: 'b'.repeat(12), endedAt: 2000, outcome: { kind: 'limit', message: 'late' }, log: 'x' }] }))
+    })
+  })
+  await listenSocket(t, server, controlSocketPath(verified.pid, fx.env))
+  const ui = await fx.spawnDashboard()
+  const at = suffix => `/api/sessions/${id}/control${suffix}`
+  const { helpers } = await (await ui.call(at('/status'))).json()
+  assert.deepEqual(helpers.map(one => one.id), ['a'.repeat(12), 'b'.repeat(12)])
+  assert.equal(helpers[0].log.length, 100)
+  assert.deepEqual(helpers[0].log.at(-1), { at: 149, text: 'step 149\\u202e' })
+  assert.equal(helpers[0].task, 'x\\x1b[2J')
+  assert.deepEqual([helpers[1].outcome, helpers[1].log], [{ ok: false, message: 'late' }, []])
+  assert.ok(!JSON.stringify(helpers).includes('drop me'))
+  assert.equal((await ui.call(at('/helper-stop'), { method: 'POST', body: { id: 'a'.repeat(12), junk: 1 } })).status, 200)
+  assert.deepEqual(received, [{ url: '/api/helper-stop', body: { id: 'a'.repeat(12) } }])
+  assert.equal((await ui.call(at('/helper-stop'), { method: 'POST', body: {} })).status, 400)
+  assert.equal((await ui.call(at('/helper-stop'), { method: 'POST', body: { id: 'a'.repeat(12) }, token: null })).status, 401)
+  assert.equal(received.length, 1)
+})

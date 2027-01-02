@@ -14,6 +14,8 @@ const MAX_PATH = 1024
 const MAX_MINUTES = 24 * 60
 const MAX_RUNS = 1000
 const MAX_DAY_MINUTES = 7 * 24 * 60
+// Each one is a whole sandboxed session, and holds a connection of the main agent while it waits.
+export const MAX_AT_ONCE = 4
 
 export interface Ceiling {
   helpers: ReadonlyMap<AgentName, readonly string[]>
@@ -26,6 +28,8 @@ export interface Ceiling {
   // Counted over every session and project of this user (usage.ts). Absent means no daily limit.
   maxRunsPerDay?: number
   maxMinutesPerDay?: number
+  // Absent means one.
+  maxAtOnce?: number
 }
 
 export interface DayUse {
@@ -55,7 +59,7 @@ export type RequestCheck =
   // Malformed, or naming something no approval can give.
   | { kind: 'never'; reason: string }
 
-const CEILING_KEYS = new Set(['version', 'helpers', 'read', 'write', 'hide', 'hosts', 'maxMinutes', 'maxRuns', 'maxRunsPerDay', 'maxMinutesPerDay'])
+const CEILING_KEYS = new Set(['version', 'helpers', 'read', 'write', 'hide', 'hosts', 'maxMinutes', 'maxRuns', 'maxRunsPerDay', 'maxMinutesPerDay', 'maxAtOnce'])
 // The whole project. Only limits saved in the dashboard may say it, where the page spells out what it means: a --delegate file names its folders, and a request names the files and folders it needs, so the copy's own top folder, where the task file is, is never writable.
 export const WHOLE_PROJECT = './'
 const REQUEST_KEYS = new Set(['task', 'agent', 'model', 'read', 'write', 'hosts', 'minutes'])
@@ -199,6 +203,7 @@ export function parseCeiling(value: unknown, options: { saved?: boolean } = {}):
     maxRuns: whole(top.maxRuns, '"maxRuns"', MAX_RUNS),
     ...(top.maxRunsPerDay === undefined ? {} : { maxRunsPerDay: whole(top.maxRunsPerDay, '"maxRunsPerDay"', MAX_RUNS) }),
     ...(top.maxMinutesPerDay === undefined ? {} : { maxMinutesPerDay: whole(top.maxMinutesPerDay, '"maxMinutesPerDay"', MAX_DAY_MINUTES) }),
+    ...(top.maxAtOnce === undefined ? {} : { maxAtOnce: whole(top.maxAtOnce, '"maxAtOnce"', MAX_AT_ONCE) }),
   }
 }
 

@@ -12,6 +12,7 @@ import { statusCommand, stopCommand } from './status.js'
 import { restartCommand } from './restart.js'
 import { undoCommand } from './undo.js'
 import { trustCommand } from './trust.js'
+import { helperLoginCommand, codexServiceCommand } from './helper-login.js'
 import { uiCommand } from './ui.js'
 import { addSessionCommands, baseProgram, strict, usageError } from './session-program.js'
 
@@ -55,6 +56,8 @@ Docs: docs/quickstart.md in the Vajra repository.`)
   program.addCommand(strict(undoCommand()))
   program.addCommand(strict(trustCommand()))
   program.addCommand(strict(uiCommand()))
+  program.addCommand(strict(helperLoginCommand()))
+  program.addCommand(strict(codexServiceCommand()), { hidden: true })
   program.addCommand(strict(completionCommand(() => buildProgram(), usageError)))
   program.addCommand(strict(manpageCommand(() => buildProgram())), { hidden: true })
 

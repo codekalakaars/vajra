@@ -87,6 +87,14 @@ ${helpersCss}
   .ctl-banner { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--bad); border-radius: 8px; }
   .ctl-banner.problem { border-color: var(--bad); }
   .delegation { border-color: var(--warn); }
+  .helper-runs { margin: 12px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; }
+  .helper-runs h3 { margin: 0 0 4px; font-size: 14px; }
+  .helper-run { padding: 8px 0; border-top: 1px solid var(--line); }
+  .helper-run > strong { margin-right: 8px; }
+  .helper-run .helper-state, .helper-task { margin-top: 2px; overflow-wrap: anywhere; }
+  .helper-run .actions { justify-content: flex-start; margin-top: 6px; }
+  .helper-run .actions button { font-size: 12px; padding: 2px 10px; }
+  .helper-steps { margin-top: 8px; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--panel); font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; }
   .delegation h3 { margin: 0 0 6px; }
   .delegation ul { margin: 4px 0; padding-left: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .delegation pre { margin: 4px 0 10px; padding: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 8px; }
@@ -284,6 +292,17 @@ ${helpersCss}
   .empty-guide .guide-tabs { margin: 16px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; font-size: 13px; }
   .empty-guide dt { font-weight: 600; }
   .empty-guide dd { margin: 0; color: var(--muted); }
+  /* Beside each other, the session list and the session scroll on their own and the page never does. On a narrow screen they are stacked, and the page scrolls. */
+  @media (min-width: 761px) {
+    body:not(.stopped) { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    body > header, #banner { flex: none; }
+    #layout { flex: 1; min-height: 0; }
+    #list-pane, #detail-pane { min-height: 0; }
+    /* Holds the labels only screen readers see, which would otherwise stretch the page itself. */
+    #session-list, #detail { position: relative; }
+    /* As wide as the pane, so the wheel works and the scroll bar sits at the window's edge; the padding keeps the text column centred. */
+    #detail { min-height: 0; max-width: none; padding-inline: max(var(--space-5), calc(50% - 496px)); }
+  }
   @media (max-width: 760px) {
     header { padding: 8px 12px; }
     #layout { flex-direction: column; min-height: 0; }
@@ -402,6 +421,8 @@ ${CONTROL_RENDER_JS}
   // Which kind of session the list shows ('sessions' or 'commands'); kept here, not in the rebuilt list, so the poll keeps the chosen view.
   var listView = 'sessions';
   var activeTab = 'overview';
+  // Which session and tab the detail pane last showed.
+  var detailPlace = '';
   // Activity merges the old Timeline and Commands tabs: one switch picks which list it shows.
   var activityView = 'timeline';
   var confirmStopFor = null;
@@ -1153,6 +1174,67 @@ ${SIDEBAR_JS}
     into.appendChild(box);
   }
 
+  // What helpers are doing, as they do it. Their words are the agent's own, so they are text only.
+  var helperLogsOpen = Object.create(null);
+  var helperLogTops = Object.create(null);
+  function renderHelperRuns(into, detail) {
+    if (!controlStatus || controlSessionId !== detail.session.id || !controlStatus.helpers || !controlStatus.helpers.length) return;
+    var forId = detail.session.id;
+    var box = el('div', 'helper-runs');
+    box.id = 'helper-runs';
+    var tops = [];
+    var working = controlStatus.helpers.filter(function (one) { return one.endedAt === null; }).length;
+    box.appendChild(el('h3', '', working ? working + (working === 1 ? ' helper' : ' helpers') + ' working' : 'Helpers'));
+    controlStatus.helpers.forEach(function (one) {
+      var running = one.endedAt === null;
+      var row = el('div', 'helper-run');
+      var name = helperName(one.agent);
+      var last = one.log.length ? one.log[one.log.length - 1].text : 'Starting';
+      var minutes = Math.max(0, Math.floor(((running ? Date.now() : one.endedAt) - one.startedAt) / 60000));
+      row.appendChild(el('strong', '', name));
+      row.appendChild(el('span', 'muted', one.model + ' \u00b7 ' + (minutes < 1 ? 'under a minute' : minutes + ' min') + (running && one.minutes ? ' of ' + one.minutes : '')));
+      var state = running ? ['ok', one.stopping ? 'Stopping' : last] : one.outcome && one.outcome.ok ? ['', 'Done: ' + one.outcome.message] : ['warn', 'Ended: ' + (one.outcome ? one.outcome.message : 'no result')];
+      row.appendChild(el('div', 'helper-state ' + state[0], state[1]));
+      if (one.task) row.appendChild(el('div', 'muted helper-task', 'Task: ' + one.task));
+      var actions = el('div', 'actions');
+      var open = helperLogsOpen[one.id] === true;
+      var more = el('button', 'secondary', open ? 'Hide steps' : 'Show steps');
+      more.type = 'button';
+      more.id = 'helper-steps-' + one.id;
+      more.setAttribute('aria-expanded', open ? 'true' : 'false');
+      more.onclick = function () { helperLogsOpen[one.id] = !open; pollDetail(); };
+      actions.appendChild(more);
+      if (running) {
+        var stop = el('button', 'secondary', 'Stop');
+        stop.type = 'button';
+        stop.id = 'helper-stop-' + one.id;
+        stop.setAttribute('aria-label', 'Stop this ' + name + ' helper');
+        stop.disabled = one.stopping;
+        stop.onclick = function () {
+          stop.disabled = true;
+          api('/api/sessions/' + encodeURIComponent(forId) + '/control/helper-stop', { id: one.id }).then(function () { if (forId === selectedId) pollDetail(); }, function (error) { if (forId !== selectedId) return; show(error.message, true); pollDetail(); });
+        };
+        actions.appendChild(stop);
+      }
+      row.appendChild(actions);
+      if (open) {
+        var steps = el('div', 'helper-steps');
+        steps.setAttribute('tabindex', '0');
+        steps.setAttribute('role', 'log');
+        steps.setAttribute('aria-label', 'What this helper did');
+        // The newest first, so it is in sight without scrolling.
+        one.log.slice().reverse().forEach(function (entry) { steps.appendChild(el('div', '', clockTime(new Date(entry.at).toISOString()) + '  ' + entry.text)); });
+        if (!one.log.length) steps.appendChild(el('div', '', 'Nothing yet'));
+        steps.onscroll = function () { helperLogTops[one.id] = steps.scrollTop; };
+        tops.push(function () { steps.scrollTop = helperLogTops[one.id] || 0; });
+        row.appendChild(steps);
+      }
+      box.appendChild(row);
+    });
+    into.appendChild(box);
+    tops.forEach(function (put) { put(); });
+  }
+
   function renderStopBox(into, session) {
     if (!session || session.state === 'ended') return;
     var wrap = el('div'); wrap.id = 'stop-box';
@@ -1336,6 +1418,24 @@ ${SIDEBAR_JS}
     parts.push('everything else ' + ctlLevelLabel(ctlLevelOf(true, controlDefaultRights(), false)).toLowerCase());
     return parts.join(' · ');
   }
+  // What was allowed or hidden when the session was started (--allow-edit and the like), as [level, paths].
+  // The rules beside it do not hold these, so without this line an editable folder would read as read only.
+  function typedRights() {
+    var typed = controlStatus && controlStatus.typed;
+    if (!typed) return [];
+    var write = typed.allowWrite || [];
+    var remove = typed.allowDelete || [];
+    var both = write.filter(function (path) { return remove.indexOf(path) >= 0; });
+    return [
+      ['Edit and delete', both],
+      ['Edit', write.filter(function (path) { return both.indexOf(path) < 0; })],
+      ['Delete', remove.filter(function (path) { return both.indexOf(path) < 0; })],
+      ['Hidden', typed.denyRead || []]
+    ].filter(function (group) { return group[1].length > 0; });
+  }
+  function typedText() {
+    return typedRights().map(function (group) { return group[0] + ': ' + group[1].join(', '); }).join(' \u00b7 ');
+  }
   function blockedFileAttemptsCount(detail) {
     var session = detail.session;
     if (session.deniedFileAttempts !== null && session.deniedFileAttempts !== undefined) return session.deniedFileAttempts;
@@ -1367,6 +1467,7 @@ ${SIDEBAR_JS}
     }
     var filesText = overviewFilesSummary();
     linkRow('Files', filesText === null ? 'See Files' : filesText, 'files');
+    if (typedText()) linkRow('This session', typedText(), 'files');
     var networkText;
     if (session.network === 'open') networkText = 'Open';
     else if (session.network === 'restricted') networkText = 'Restricted' + (session.allowlistSize === null || session.allowlistSize === undefined ? '' : ': ' + session.allowlistSize + ' allowed host' + (session.allowlistSize === 1 ? '' : 's'));
@@ -1875,6 +1976,7 @@ ${SIDEBAR_JS}
     });
     var rest = ctlLevelOf(true, controlDefaultRights(), false);
     line(box, 'Everything else: ' + ctlLevelLabel(rest), 'muted');
+    if (typedText()) line(box, 'Given to this session when it started, on top of the rules here: ' + typedText());
     into.appendChild(box);
   }
   function scrollAndFocus(target) {
@@ -2684,7 +2786,10 @@ ${SIDEBAR_JS}
     // there, instead of losing them every couple of seconds while someone types a search.
     var focused = document.activeElement;
     if (focused && focused.dataset && focused.dataset.focusKind) detailFocusKind = focused.dataset.focusKind;
-    var detailScroll = detailEl.scrollTop;
+    // A poll keeps the place being read; another session or tab starts at its top.
+    var place = detail ? detail.session.id + ' ' + activeTab : '';
+    var detailScroll = place === detailPlace ? detailEl.scrollTop : 0;
+    detailPlace = place;
     detailEl.replaceChildren();
     if (!detail) {
       var emptyText;
@@ -2735,6 +2840,7 @@ ${SIDEBAR_JS}
     detailEl.appendChild(card);
     renderControlBanners(detailEl, detail);
     renderDelegation(detailEl, detail);
+    renderHelperRuns(detailEl, detail);
     renderAttention(detailEl, detail);
     var tabs = el('div'); tabs.id = 'tabs';
     tabs.setAttribute('role', 'tablist');

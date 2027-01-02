@@ -131,6 +131,11 @@ export async function runGuarded(options: GuardOptions): Promise<number> {
   const realPathValue = pathValue.split(delimiter).filter(dir => !launchers.has(dir)).join(delimiter)
   const executable = findExecutable(command[0] as string, pathValue)
   if (!executable) {
+    // As a shell says it: a path that is there, but is a folder or lacks the execute bit.
+    if ((command[0] as string).includes('/') && existsSync(command[0] as string)) {
+      write(`vajra: ${command[0]} is not an executable file`)
+      return GUARD_EXIT_NOT_EXECUTABLE
+    }
     write(`vajra: command not found: ${command[0]}`)
     return GUARD_EXIT_NOT_FOUND
   }

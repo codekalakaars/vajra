@@ -529,7 +529,7 @@ async function runBugreport(options: { session?: string; output?: string; json?:
   const output = options.output !== undefined ? resolve(process.cwd(), options.output) : join(process.cwd(), defaultBugreportFilename())
   try {
     const { writeSessionExport } = await import('../activity/export.js')
-    writeSessionExport(result.content, output, false)
+    writeSessionExport(result.content, output, false, 'name another file with --output')
   } catch (error) {
     printWrapped(`vajra: bugreport: ${briefSafe(error instanceof Error ? error.message : String(error), 1000)}`, process.stderr, { indent: ' '.repeat(17) })
     process.exitCode = 1

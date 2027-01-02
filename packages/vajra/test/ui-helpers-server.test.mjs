@@ -338,7 +338,6 @@ test('a wrong value, main or missing value answers 400 and writes nothing', asyn
   const ui = await fx.startDashboard()
   const invalid = [
     ['unknown helper agent', { main: 'claude', value: choice({ helpers: { gemini: ['m'] } }) }],
-    ['opencode helping opencode', { main: 'opencode', value: choice({ helpers: { opencode: ['m'] } }) }],
     ['bad model name', { main: 'claude', value: choice({ helpers: { opencode: ['--bad'] } }) }],
     ['model name with a space', { main: 'claude', value: choice({ helpers: { opencode: ['bad model'] } }) }],
     ['dot dot in a path', { main: 'claude', value: choice({ read: ['../secret'] }) }],
@@ -346,7 +345,6 @@ test('a wrong value, main or missing value answers 400 and writes nothing', asyn
     ['zero maxRuns', { main: 'claude', value: choice({ maxRuns: 0 }) }],
     ['zero maxRunsPerDay', { main: 'claude', value: choice({ maxRunsPerDay: 0 }) }],
     ['zero maxMinutesPerDay', { main: 'claude', value: choice({ maxMinutesPerDay: 0 }) }],
-    ['codex as main', { main: 'codex', value: choice() }],
     ['unknown main', { main: 'nonsense', value: choice() }],
     ['missing main', { value: choice() }],
     ['missing value', { main: 'claude' }],

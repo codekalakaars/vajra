@@ -38,10 +38,11 @@ async function fixture(t, script) {
   const told = []
   const helpers = join(root, 'helpers')
   const commit = await lastCommit(project)
-  const start = (request = {}, over = {}) => createRunner({
+  const said = []
+  const start = (request = {}, over = {}, id = 'abcdefabcdef') => createRunner({
     project, root: helpers, hide: ['src/keys/'], home, env, tell: (_id, text) => told.push(text), publish: (id, files) => published.set(id, files), ...over,
-  })({ id: 'abcdefabcdef', commit, request: { task: 'the task\n', agent: 'opencode', model: 'free/model', read: ['src/', 'lib/'], write: ['src/'], hosts: [], minutes: 1, ...request } })
-  return { root, project, home, helpers, git, published, told, start, env }
+  })({ id, commit, request: { task: 'the task\n', agent: 'opencode', model: 'free/model', read: ['src/', 'lib/'], write: ['src/'], hosts: [], minutes: 1, ...request } }, text => said.push(text))
+  return { root, project, home, helpers, git, published, told, said, start, env }
 }
 
 test('a helper does its task in its own sandbox and hands back a reply and a patch', options, async t => {
@@ -317,4 +318,46 @@ test('a project inside Vajra\'s own copy of OpenCode\'s state is out of reach', 
   mkdirSync(join(f.home, '.local/state/opencode'), { recursive: true }); cpSync(f.project, join(state, 'repo'), { recursive: true })
   assert.equal((await f.start({}, { project: join(state, 'repo') }).done).kind, 'not-started')
   assert.match(f.told.join('\n'), /would reach .*opencode-state\/repo through/)
+})
+
+test('two helpers at once each work on a copy of their own, and say what they do as they do it', options, async t => {
+  // Each waits until the other runs too, so this passes only when they really overlap.
+  const f = await fixture(t, `
+for arg in "$@"; do case "$prev" in --file) task=$arg;; esac; prev=$arg; done
+me=$(cat "$task"); echo "$me" >> src/a.txt; shared="$HOME/.local/share/opencode"
+printf '%s\\n' "{\\"type\\":\\"tool_use\\",\\"part\\":{\\"tool\\":\\"write\\",\\"state\\":{\\"input\\":{\\"path\\":\\"$PWD/src/$me\\"}}}}"
+touch "$shared/$me"
+n=0; while [ $n -lt 200 ] && ! { [ -e "$shared/left" ] && [ -e "$shared/right" ]; }; do sleep 0.1; n=$((n+1)); done
+[ $n -lt 200 ] || exit 3
+${say('finished')}`)
+  const ids = { left: 'aaaaaaaaaaaa', right: 'bbbbbbbbbbbb' }
+  const running = Object.entries(ids).map(([task, id]) => f.start({ task }, {}, id))
+  const writes = () => f.said.filter(text => text.startsWith('write')).sort()
+  for (let i = 0; i < 300 && writes().length < 2; i++) await delay(50)
+  assert.deepEqual(writes(), ['write: src/left', 'write: src/right'], 'without the folder of the copy')
+  for (const { done } of running) assert.equal((await done).kind, 'ok', f.told.join('\n'))
+  for (const [task, id] of Object.entries(ids)) {
+    const patch = f.published.get(id).patch.toString()
+    assert.match(patch, new RegExp(`^\\+${task}$`, 'm'))
+    assert.doesNotMatch(patch, new RegExp(`^\\+${task === 'left' ? 'right' : 'left'}$`, 'm'))
+  }
+})
+
+test('a Claude helper may print much more than is kept, and its login is never shown as progress', options, async t => {
+  const f = await fixture(t, 'exit 1')
+  const line = value => `printf '%s\\n' '${JSON.stringify(value)}'`
+  const text = words => ({ type: 'assistant', message: { content: [{ type: 'text', text: words }] } })
+  put(f.root, 'bin/claude', `#!/bin/sh
+${line(text('starting'))}
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"key %s"}]}}\\n' "$ANTHROPIC_API_KEY"
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"\\\\u004f%s"}]}}\\n' "\${ANTHROPIC_API_KEY#O}"
+n=0; while [ $n -lt 20 ]; do printf '{"type":"user","read":"'; head -c 1000000 /dev/zero | tr '\\0' x; printf '"}\\n'; n=$((n+1)); done
+echo two >> src/a.txt
+${line({ type: 'result', is_error: false, result: 'read it all' })}
+`)
+  chmodSync(join(f.root, 'bin/claude'), 0o755)
+  const outcome = await f.start({ agent: 'claude', model: 'haiku' }).done
+  assert.equal(outcome.kind, 'ok', `${outcome.message}\n${f.told.join('\n')}`)
+  assert.equal(f.published.get('abcdefabcdef').summary, 'read it all')
+  assert.deepEqual(f.said, ['starting'])
 })

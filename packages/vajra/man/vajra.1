@@ -1,4 +1,4 @@
-.TH VAJRA 1 "" "vajra 0.0.3" "User Commands"
+.TH VAJRA 1 "" "vajra 0.0.4" "User Commands"
 .SH NAME
 \fBvajra\fR \- Confine a shell so an AI coding agent running inside it cannot go haywire
 .SH SYNOPSIS
@@ -15,7 +15,7 @@ Vajra confines the current directory by default. The balanced preset leaves exis
 .TP
 .B vajra [options]
 Confine a shell so an AI coding agent running inside it cannot go haywire
-Subcommands: doctor, why, config, settings, init, activity, session, bugreport, status, stop, restart, undo, trust, ui, completion, manpage, run, claude, opencode, codex.
+Subcommands: doctor, why, config, settings, init, activity, session, bugreport, status, stop, restart, undo, trust, ui, helper\-login, codex\-service, completion, manpage, run, claude, opencode, codex.
 .PP
 Options:
 .TP
@@ -143,7 +143,7 @@ Do not record commands or file operations: turn off the recording an interactive
 Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
 .TP
 .B \-\-delegate <file>
-Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project
+Let Claude, OpenCode or Codex hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project
 .TP
 .B \-\-clipboard\-images
 Let this session receive an image you copy (off by default): Ctrl+V in Claude Code, and vajra\-paste for other agents. The agent can then read any image you copy while the session runs, even while you are away
@@ -606,7 +606,7 @@ Print help for this command and exit.
 .SS vajra undo
 .TP
 .B vajra undo [options]
-List the saved copies of .vajra.json from edits made in the dashboard, or restore one of them
+List the copies of .vajra.json saved when vajra init or \-\-learn\-write replaced it, or restore one of them
 .PP
 Options:
 .TP
@@ -666,6 +666,32 @@ Stop the running dashboard recorded in the state directory, and exit
 .TP
 .B \-\-foreground
 Serve from this terminal until Ctrl\-C instead of in the background (shows why a dashboard does not start)
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra helper\-login
+.TP
+.B vajra helper\-login [options]
+Sign in to Codex for helpers: one ChatGPT sign\-in, used by nothing else, that every Codex helper shares. Your own Codex sign\-in is not touched
+.PP
+Options:
+.TP
+.B \-\-device
+Sign in with a code on another device, for a machine without a browser
+.TP
+.B \-\-status
+Say whether there is a sign\-in for helpers
+.TP
+.B \-\-remove
+Remove the sign\-in, and stop the helpers that use it
+.TP
+.B \-h, \-\-help
+Print help for this command and exit.
+.SS vajra codex\-service
+.TP
+.B vajra codex\-service
+.PP
+Options:
 .TP
 .B \-h, \-\-help
 Print help for this command and exit.
@@ -825,7 +851,7 @@ Do not record commands or file operations: turn off the recording an interactive
 Record only which commands the session runs (no file operations and no denied\-file verdicts); off for headless runs unless asked
 .TP
 .B \-\-delegate <file>
-Let Claude or OpenCode hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project
+Let Claude, OpenCode or Codex hand tasks to confined helpers, within the limits in this file (`vajra \-\-delegate <file> claude`), whatever is saved in the dashboard. The file is read once, and must be outside the project
 .TP
 .B \-\-clipboard\-images
 Let this session receive an image you copy (off by default): Ctrl+V in Claude Code, and vajra\-paste for other agents. The agent can then read any image you copy while the session runs, even while you are away
