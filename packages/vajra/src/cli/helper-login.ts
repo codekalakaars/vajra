@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,13 +6,32 @@ import { fileURLToPath } from 'node:url'
 import { Command } from 'commander'
 import { forgetSignIn, helperCodexHome, signedIn, withoutKeys, writeHome } from '../delegate/codex/places.js'
 import { runService, stopService } from '../delegate/codex/service.js'
+import { signInPage } from '../delegate/codex/sign-in-page.js'
 import { executablesOnPath } from '../guard/agents.js'
 import { projectCacheDir } from '../session/caches.js'
 import { removeTree } from '../session/remove-tree.js'
+import { openBrowser } from '../ui/browser.js'
 import { printWrapped } from './format.js'
 
 const fail = (message: string): void => { printWrapped(`vajra: helper-login: ${message}`, process.stderr); process.exitCode = 1 }
 const say = (message: string): void => { printWrapped(message, process.stdout) }
+
+/** Shows what Codex prints, and opens the sign-in page in it once. */
+function follow(child: ChildProcess): void {
+  let printed: string | null = ''
+  const streams = [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const
+  for (const [from, to] of streams) {
+    from?.on('data', (data: Buffer) => {
+      to.write(data)
+      if (printed === null) return
+      printed = (printed + data.toString()).slice(-16_384)
+      const page = signInPage(printed)
+      if (page === null) return
+      printed = null
+      void openBrowser(page).then(opened => say(opened ? '\nThe sign-in page opens in your browser. If it does not, open the address above yourself.' : '\nNo browser could be opened from here. Open the address above in a browser on this machine, or stop this and use `vajra helper-login --device`.'))
+    })
+  }
+}
 
 // Codex's own sign-in, in a session that reaches only what it needs. Its browser page answers to port 1455 of this machine.
 async function signIn(home: string, device: boolean): Promise<number> {
@@ -26,7 +45,8 @@ async function signIn(home: string, device: boolean): Promise<number> {
     const child = spawn(process.execPath, [
       fileURLToPath(new URL('./index.js', import.meta.url)), 'run', '--headless', '--stop-with-parent', '--no-trace', '--no-config-grants', '--policy', policy, '--project', dir, '--agent', 'codex', '--codex-for-helpers', '--name', 'codex-sign-in',
       ...(device ? [] : ['--publish', '1455']), '--', 'codex', 'login', ...(device ? ['--device-auth'] : []),
-    ], { cwd: '/', env: { ...env, CODEX_HOME: home, VAJRA_DASHBOARD: '0' }, stdio: 'inherit' })
+    ], { cwd: '/', env: { ...env, CODEX_HOME: home, VAJRA_DASHBOARD: '0' }, stdio: device ? 'inherit' : ['inherit', 'pipe', 'pipe'] })
+    follow(child)
     // Ctrl-C reaches the session too; the others are passed on, so that this one can clean up after it.
     const pass = (signal: NodeJS.Signals): void => { if (signal !== 'SIGINT') child.kill(signal) }
     const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { asExecEvent } from '../dist/delegate/codex/brain.js'
+import { signInPage } from '../dist/delegate/codex/sign-in-page.js'
 import { checkSplit } from '../dist/delegate/codex/check.js'
 import { helperCodexHome, serviceFolder, socketOf } from '../dist/delegate/codex/places.js'
 import { reachService, startShared, stopService } from '../dist/delegate/codex/service.js'
@@ -311,6 +312,34 @@ test('vajra helper-login signs in for helpers only, says so, and takes it away',
   assert.equal((await f.helper('echo works').done).kind, 'not-started')
   writeFileSync(join(f.bin, 'codex.mjs.refuses'), '')
   assert.match(login(['--device']).stderr, /no new sign-in was made/)
+})
+
+test('only the sign-in page of OpenAI that answers to this machine is opened', () => {
+  const page = 'https://auth.openai.com/oauth/authorize?client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=y'
+  assert.equal(signInPage(`navigate to this URL:\n\n${page}\n`), page)
+  assert.equal(signInPage(`${page}\x1b[0m`), page)
+  for (const text of [
+    page, page.slice(0, 60), '', `${page.replace('auth.openai.com', 'auth.openai.com.example.invalid')}\n`, `${page.replace('auth.openai.com', 'x@example.invalid')}\n`, `${page.replace('https', 'http')}\n`,
+    `${page.replace('/oauth/authorize', '/oauth/../log-out')}\n`, `${page.replace('localhost', 'example.invalid')}\n`, `${page}&redirect_uri=https%3A%2F%2Fexample.invalid\n`, `${page.replace(/redirect_uri=[^&]+&/, '')}\n`, 'file:///etc/passwd\n',
+  ]) assert.equal(signInPage(text), null, text)
+})
+
+const free = port => new Promise(done => { const server = createServer(); server.once('error', () => done(false)); server.listen(port, '127.0.0.1', () => server.close(() => done(true))) })
+
+test('vajra helper-login opens the sign-in page in the browser, once', options, async t => {
+  if (!await free(1455)) return t.skip('something uses port 1455, where a sign-in answers')
+  const f = fixture(t, { signedIn: false })
+  const opened = join(f.root, 'opened')
+  writeFileSync(join(f.bin, 'xdg-open'), `#!/bin/sh\nprintf '%s\\n' "$@" >> ${quote(opened)}\n`, { mode: 0o755 })
+  const login = env => spawnSync(process.execPath, [cli, 'helper-login'], { cwd: f.project, env: { ...f.env, ...env }, encoding: 'utf-8', timeout: 60_000 })
+  const made = login({ DISPLAY: ':none' })
+  assert.equal(made.status, 0, made.stdout + made.stderr)
+  assert.equal(readFileSync(opened, 'utf-8'), 'https://auth.openai.com/oauth/authorize?client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=y\n')
+  assert.match(made.stderr, /navigate to this URL/)
+  assert.match(made.stdout, /opens in your browser/)
+  const without = login({})
+  assert.match(without.stdout, /No browser could be opened/)
+  assert.equal(readFileSync(opened, 'utf-8').split('\n').length, 2)
 })
 
 test('a main Codex hands tasks to Codex helpers, and what an earlier run left in the shared home is gone', options, async t => {

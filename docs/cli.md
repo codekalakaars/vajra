@@ -822,7 +822,8 @@ Replace `your-codex-model` with a model available to your Codex installation.
 - The main agent is told which hosts a helper was refused, so it can ask for
   them.
 - **With a ChatGPT account, all Codex helpers share one Codex.** It has a sign-in of its
-  own, which you make once with `vajra helper-login`; your own Codex sign-in is not used
+  own, which you make once with `vajra helper-login`. That opens OpenAI's sign-in page in
+  your browser, and no other page Codex may print. Your own Codex sign-in is not used
   or copied. OpenAI asks that one `auth.json` is not shared by jobs running at once, and
   so it is not: one process uses it, however many helpers run. That Codex runs in a
   Vajra session of its own, without your project, and reaches only the hosts ChatGPT

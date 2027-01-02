@@ -48,7 +48,7 @@ earlier, so please upgrade. If you used 0.0.3, these things behave differently:
 ### Changed
 
 - **Codex helpers on a ChatGPT account share one Codex with a sign-in of its own.** Run
-  `vajra helper-login` once. No helper holds a copy of your login any more, one process
+  `vajra helper-login` once; it opens the sign-in page in your browser. No helper holds a copy of your login any more, one process
   uses the sign-in as OpenAI asks, and each helper still has a sandbox of its own. These
   helpers get none of your Codex settings, rules or skills. With an API key nothing
   changes.

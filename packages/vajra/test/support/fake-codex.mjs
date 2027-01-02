@@ -22,6 +22,8 @@ const say = value => process.stdout.write(`${JSON.stringify(value)}\n`)
 
 if (args[0] === 'login') {
   if (existsSync(`${process.argv[1]}.refuses`)) process.exit(1)
+  // In two pieces, as a pipe may deliver it.
+  if (args[1] === undefined) { process.stderr.write('If your browser did not open, navigate to this URL to authenticate:\n\nhttps://auth.openai.com/oauth/authorize?client_id=x&redirect_uri=http%3A%2F%2Flocalhost'); await new Promise(done => setTimeout(done, 300)); process.stderr.write('%3A1455%2Fauth%2Fcallback&state=y\n\n'); await new Promise(done => setTimeout(done, 500)) }
   writeFileSync(join(home, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'HELPERSIGNIN' }, how: args.slice(1) }))
   console.log('Successfully logged in')
 } else if (args[0] === 'exec-server') {
