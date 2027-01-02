@@ -16,7 +16,7 @@ const {
   parentOf,
   waitGone,
 } = await import(pathToFileURL(join(dist, 'platform', 'processes.js')).href)
-const { findAgent, findCommand, findShellInnerPid } = await import(pathToFileURL(join(dist, 'session', 'resume.js')).href)
+const { findAgent, findCommand, findShellInnerPid, reachedByInterrupt } = await import(pathToFileURL(join(dist, 'session', 'resume.js')).href)
 const { countTree } = await import(pathToFileURL(join(dist, 'session', 'guardrails.js')).href)
 
 test('listProcesses for a non-Linux platform is an empty list, not a guess', () => {
@@ -148,6 +148,14 @@ test('findCommand and findShellInnerPid work on a supplied table', () => {
   assert.equal(findCommand(100, ['mytool', '--serve'], table), 102)
   assert.equal(findCommand(100, ['mytool'], table), 103, 'the newest match wins, as before')
   assert.equal(findCommand(100, [], table), null)
+})
+
+test('Ctrl-C goes to the command before what it started, and not to another group or to shell-inner', () => {
+  const at = (pid, ppid, pgrp) => ({ pid, ppid, pgrp, name: 'x', args: ['x'] })
+  // Listed the other way round, as pids are after they start again from the lowest.
+  const table = [at(40, 90, 5), at(60, 101, 60), at(61, 60, 60), at(62, 61, 5), at(90, 102, 5), at(101, 100, 5), at(102, 101, 5), at(300, 1, 5)]
+  assert.deepEqual(reachedByInterrupt(101, table), [102, 90, 40, 62])
+  assert.deepEqual(reachedByInterrupt(999, table), [])
 })
 
 test('countTree counts a supplied table the same way it counted /proc', () => {
