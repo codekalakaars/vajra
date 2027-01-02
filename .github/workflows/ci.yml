@@ -1,9 +1,16 @@
 name: CI
 
+# A branch is tested through its pull request (a draft one will do), not for each push as well: both tested the same code. Without a pull request, start a run by hand.
 on:
   push:
-    branches: ["**"]
+    branches: [staging, main]
   pull_request:
+  workflow_dispatch:
+
+# A newer push to a pull request stops the run for the older one. Every other run has a group of its own, so nothing ever stops it. That includes a run started again: otherwise repeating an old one would stop the newest.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('pull-request-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,39 +39,19 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           # Anything unclear (a missing commit, an empty diff) counts as a change to everything: running too much is safe, running too little is not.
           code=true
           site=true
-          # Where the branch left staging or main, whichever is closer (fewer commits away). Empty when neither is known.
-          branch_point() {
-            local ref candidate distance closest="" point=""
-            for ref in origin/staging origin/main; do
-              candidate=$(git merge-base "$HEAD_SHA" "$ref" 2>/dev/null || true)
-              [ -n "$candidate" ] || continue
-              distance=$(git rev-list --count "$candidate..$HEAD_SHA" 2>/dev/null || true)
-              [ -n "$distance" ] || continue
-              if [ -z "$closest" ] || [ "$distance" -lt "$closest" ]; then closest="$distance"; point="$candidate"; fi
-            done
-            printf '%s' "$point"
-          }
-          # A pull request is compared with its target, and staging and main with what they held before the push.
-          # Any other branch is compared with where it left them first, like its pull request: a website branch that takes in the latest staging has not changed the code itself. Then with its last push, so a website commit on top of tested code stays quick.
-          if [ "$EVENT" = "pull_request" ]; then bases="$BASE_SHA"
-          elif [ "$REF_NAME" = "staging" ] || [ "$REF_NAME" = "main" ]; then bases="$BEFORE_SHA"
-          else bases="$(branch_point) $BEFORE_SHA"; fi
-          for base in $bases; do
-            git cat-file -e "$base^{commit}" 2>/dev/null || continue
-            # A moved file must count on both sides, and names must come out unquoted, or a change could be missed.
-            files=$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$HEAD_SHA") || continue
-            [ -n "$files" ] || continue
+          # A pull request is compared with its target, and staging and main with what they held before the push. A run started by hand has neither and tests everything.
+          if [ "$EVENT" = "pull_request" ]; then base="$BASE_SHA"; else base="$BEFORE_SHA"; fi
+          # A moved file must count on both sides, and names must come out unquoted, or a change could be missed.
+          if git cat-file -e "$base^{commit}" 2>/dev/null && files=$(git -c core.quotePath=false diff --no-renames --name-only "$base" "$HEAD_SHA") && [ -n "$files" ]; then
             echo "changed since $base:"; printf '%s\n' "$files"
             # The code jobs run for anything outside site/; the site is built from site/ alone, but a workflow change can alter how it is checked, so it counts too.
             if printf '%s\n' "$files" | grep -qv '^site/'; then code=true; else code=false; fi
             if printf '%s\n' "$files" | grep -Eq '^(site/|\.github/workflows/)'; then site=true; else site=false; fi
-            if [ "$code" = "false" ]; then break; fi
-          done
+          fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "site=$site" >> "$GITHUB_OUTPUT"
           echo "::notice::code checks: $code, site checks: $site"

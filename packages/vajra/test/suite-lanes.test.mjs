@@ -84,6 +84,20 @@ test('the picker reads the ways a test names what it loads', () => {
   assert.deepEqual(references("import { a } from './support/x.mjs'\nconst b = await import(pathToFileURL(join(dist, 'view', 'plan.js')).href)\nload('guard/policy.js')").sort(), ['./support/x.mjs', 'guard/policy.js', 'view/plan.js'])
 })
 
+test('a test that only asks launch.js whether bubblewrap works is no test of it, and one that takes more is', () => {
+  const path = "await import(pathToFileURL(join(dist, 'view', 'launch.js')).href)"
+  for (const probe of [`const { probeBubblewrap } = ${path}`, `  const { probeBubblewrap, probeNetworkNamespace } = ${path}`, "import { probeBubblewrap } from '../dist/view/launch.js'", "const { probeBubblewrap } = await load('view', 'launch.js')"]) {
+    assert.deepEqual(references(`${probe}\nload('guard/policy.js')`), ['guard/policy.js'], probe)
+  }
+  for (const use of [`const { bubblewrapArgs, probeBubblewrap } = ${path}`, `const { probeBubblewrap, requireNetworkNamespace } = ${path}`, `const launch = ${path}`]) {
+    assert.deepEqual(references(use), ['view/launch.js'], use)
+  }
+  assert.deepEqual(references(`const { probeBubblewrap } = ${path}; const { bubblewrapArgs } = ${path}`), ['view/launch.js'], 'both on one line')
+  const { tests } = affected(['src/view/launch.ts'], buildGraph())
+  for (const name of ['view-launch', 'network-isolation']) assert.ok(tests.includes(`test/${name}.test.mjs`), name)
+  assert.ok(tests.length <= 12, `picked ${tests.length}`)
+})
+
 test('the picker finds the tests nearest to a change, and says when there are none', () => {
   const graph = buildGraph()
   const pick = file => affected([file], graph).tests.map(name => name.replace(/^test\/|\.test\.mjs$/g, ''))
