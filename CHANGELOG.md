@@ -6,7 +6,7 @@ aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.0.4] - 2027-01-02
+## [0.0.4] - 2027-01-03
 
 The fourth release, still an experimental one. It fixes security problems in 0.0.3 and
 earlier, so please upgrade. If you used 0.0.3, these things behave differently:
