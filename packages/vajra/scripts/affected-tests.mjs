@@ -15,7 +15,7 @@ const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export function references(source) {
   const found = new Set()
   // Most tests load view/launch.js only to ask whether bubblewrap works here, which makes them no test of it. One that takes anything else from it still counts.
-  const text = source.replace(/^.*\{\s*probe\w+(?:\s*,\s*probe\w+)*\s*\}\s*(?:=|from)[^\n]*\blaunch\.js\b.*$/gm, '')
+  const text = source.replace(/\{\s*probe\w+(?:\s*,\s*probe\w+)*\s*\}\s*(?:=|from)[^\n;{]*?(?<![\w-])launch\.js\b/g, '')
   for (const match of text.matchAll(/(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) found.add(match[1])
   for (const match of text.matchAll(/\bjoin\(([^()]*)\)/g)) {
     const parts = [...match[1].matchAll(/['"]([^'"]*)['"]/g)].map(part => part[1])

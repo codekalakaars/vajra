@@ -37,14 +37,15 @@ Most tests start the CLI and can reach any source, so the full suite decides.
 - Without such a run it compares with `origin/staging`. `--changed <base>` always
   compares with `base`.
 - A full run that fails, is stopped, or tests an older build leaves nothing to
-  compare with, and neither does one during which a file changed. A run with another
+  compare with, and neither does one during which a file was written. A run with another
   Node or kernel does not count either.
 
 **Run the full suite once, when the change is finished and its review is answered.**
 Repeat it after that only for a change to what is allowed, hidden or enforced, to
 code or test helpers that many parts share, or to the build, or when you cannot tell
-what a change reaches. For anything smaller `--changed` is enough, because CI runs
-the full suite on every pull request before it can be merged.
+what a change reaches. For anything smaller, run `--changed` and name the files that
+had failed: CI runs the full suite before a pull request can be merged, unless the
+pull request touches only `site/`.
 
 A run of at most 12 named files takes one of **two small slots** on the machine and
 runs two files at once. Anything larger, or a pattern, waits for the full lock. So

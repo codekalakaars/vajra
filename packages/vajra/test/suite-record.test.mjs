@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -32,16 +32,18 @@ function repository(t) {
   const put = (name, text) => writeFileSync(join(dir, name), text)
   const build = () => {
     for (const name of ['vajra', 'sandbox']) for (const folder of ['dist', 'src']) mkdirSync(join(repo, 'packages', name, folder), { recursive: true })
-    for (const name of ['vajra', 'sandbox']) writeFileSync(join(repo, 'packages', name, 'dist', 'one.js'), `// ${Date.now()}\n`)
+    mkdirSync(join(repo, 'packages', 'native', 'src'), { recursive: true })
+    for (const name of ['vajra/dist/one.js', 'vajra/dist/two.js', 'sandbox/dist/index.js', 'native/vajra-native.node']) writeFileSync(join(repo, 'packages', name), `// ${Date.now()}\n`)
   }
   build()
   for (const name of ['scripts', 'test']) mkdirSync(join(dir, name))
   for (const name of ['run-suite.sh', 'suite-record.mjs', 'affected-tests.mjs']) { copyFileSync(join(scripts, name), join(dir, 'scripts', name)); chmodSync(join(dir, 'scripts', name), 0o755) }
-  writeFileSync(join(repo, '.gitignore'), 'dist/\n')
+  writeFileSync(join(repo, '.gitignore'), 'dist/\n*.node\n')
   for (const name of ['one', 'two']) {
     put(`src/${name}.ts`, `// ${name}\n`)
     put(`test/${name}.test.mjs`, `import { test } from 'node:test'\nimport { join } from 'node:path'\nexport const subject = join('dist', '${name}.js')\ntest('${name}', () => {})\n`)
   }
+  writeFileSync(join(repo, 'packages', 'native', 'src', 'lib.rs'), '// native\n')
   git('init', '-q')
   git('add', '-A')
   git('commit', '-qm', 'first')
@@ -106,6 +108,10 @@ test('a run that fails, is stopped or is a stand-in leaves no record behind', as
   env.VAJRA_SUITE_COMMAND = 'true'
   assert.equal((await run()).code, 0)
   assert.equal(recorded(), false, 'after a stand-in')
+  // The watchdog's tests use stand-ins in the real checkout, where the record of a real run has to survive them.
+  writeFileSync(recordPath(dir), 'an older record')
+  assert.equal((await run()).code, 0)
+  assert.equal(readFileSync(recordPath(dir), 'utf-8'), 'an older record')
 })
 
 test('a run on an older build, or one during which a file changed, is not remembered', async t => {
@@ -128,14 +134,31 @@ test('a run on an older build, or one during which a file changed, is not rememb
   assert.equal(existsSync(recordPath(dir)), false)
 })
 
-test('a rebuild during the run is noticed', t => {
-  const { root, dir } = repository(t)
+test('each built file is held against its own source, and any write during the run is noticed', async t => {
+  const { root, repo, dir, put } = repository(t)
   const note = join(root, 'note')
-  assert.equal(begin(note, dir), null)
-  const later = new Date(Date.now() + 5000)
-  utimesSync(join(dir, 'dist', 'one.js'), later, later)
-  assert.match(save(note, dir), /build changed/)
-  assert.equal(readRecord(dir), null)
+  const old = new Date(Date.now() - 86_400_000)
+  const age = path => utimesSync(path, old, old)
+  const addon = join(repo, 'packages', 'native', 'vajra-native.node')
+  for (const path of [join(dir, 'dist', 'one.js'), addon]) {
+    age(path)
+    assert.match(begin(note, dir), /older than the sources/, 'newer files beside it do not hide an old one')
+    writeFileSync(path, '// built again\n')
+    assert.equal(begin(note, dir), null)
+  }
+  // Each write is put back or dated as before, so only the time of the write itself gives it away.
+  const text = readFileSync(join(dir, 'test', 'one.test.mjs'), 'utf-8')
+  for (const [name, why, write] of [
+    ['an addon', /build changed/, () => { const { mtime } = statSync(addon); writeFileSync(addon, '// other\n'); utimesSync(addon, mtime, mtime) }],
+    ['a built file', /build changed/, () => { const path = join(dir, 'dist', 'two.js'); const { mtime } = statSync(path); writeFileSync(path, '// other\n'); utimesSync(path, mtime, mtime) }],
+    ['a test put back', /written while it ran/, () => { put('test/one.test.mjs', '// other\n'); put('test/one.test.mjs', text) }],
+  ]) {
+    assert.equal(begin(note, dir), null, name)
+    await delay(20) // the clock behind these times moves every few milliseconds
+    write()
+    assert.match(save(note, dir), why, name)
+    assert.equal(readRecord(dir), null, name)
+  }
 })
 
 test('a snapshot sees every kind of change, whatever the file is called', t => {

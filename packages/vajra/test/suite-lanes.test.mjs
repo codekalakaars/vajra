@@ -92,6 +92,7 @@ test('a test that only asks launch.js whether bubblewrap works is no test of it,
   for (const use of [`const { bubblewrapArgs, probeBubblewrap } = ${path}`, `const { probeBubblewrap, requireNetworkNamespace } = ${path}`, `const launch = ${path}`]) {
     assert.deepEqual(references(use), ['view/launch.js'], use)
   }
+  assert.deepEqual(references(`const { probeBubblewrap } = ${path}; const { bubblewrapArgs } = ${path}`), ['view/launch.js'], 'both on one line')
   const { tests } = affected(['src/view/launch.ts'], buildGraph())
   for (const name of ['view-launch', 'network-isolation']) assert.ok(tests.includes(`test/${name}.test.mjs`), name)
   assert.ok(tests.length <= 12, `picked ${tests.length}`)
