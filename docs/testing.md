@@ -29,11 +29,22 @@ From `packages/vajra`:
 | You know the file | `./scripts/run-suite.sh test/status.test.mjs` | Yes, in a small slot |
 | Before you call it done | `./scripts/run-suite.sh` | One full run at a time |
 
-`--changed [base]` picks the test files nearest to what changed since `base`
-(default `origin/staging`), uncommitted work included: the changed tests, the tests
-that load a changed source, and those named after it. **It is a shortcut, not a
-proof.** Most tests start the CLI and can reach any source, so the full suite
-decides.
+`--changed` picks the test files nearest to what changed since the whole suite last
+passed in this worktree, uncommitted work included: the changed tests, the tests that
+load a changed source, and those named after it. **It is a shortcut, not a proof.**
+Most tests start the CLI and can reach any source, so the full suite decides.
+
+- Without such a run it compares with `origin/staging`. `--changed <base>` always
+  compares with `base`.
+- A full run that fails, is stopped, or tests an older build leaves nothing to
+  compare with, and neither does one during which a file changed. A run with another
+  Node or kernel does not count either.
+
+**Run the full suite once, when the change is finished and its review is answered.**
+Repeat it after that only for a change to what is allowed, hidden or enforced, to
+code or test helpers that many parts share, or to the build, or when you cannot tell
+what a change reaches. For anything smaller `--changed` is enough, because CI runs
+the full suite on every pull request before it can be merged.
 
 A run of at most 12 named files takes one of **two small slots** on the machine and
 runs two files at once. Anything larger, or a pattern, waits for the full lock. So

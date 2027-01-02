@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 // Name the test files a change is most likely to break, so a developer can run those while working: run-suite.sh --changed uses it.
-//   node scripts/affected-tests.mjs [base]    changes since the merge base with base (default origin/staging), plus uncommitted and untracked files
+//   node scripts/affected-tests.mjs           changes since the last successful run of the whole suite in this worktree (suite-record.mjs); without one, as with origin/staging
+//   node scripts/affected-tests.mjs <base>    changes since the merge base with base, plus uncommitted and untracked files
 // It is a shortcut and not a proof. A test that starts the CLI can reach any source, so the full suite still decides before a change is done.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { difference, readRecord, snapshot } from './suite-record.mjs'
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** What a source or test file loads: import statements, dynamic imports, and the join('…', 'x.js') paths the tests build. */
-export function references(text) {
+export function references(source) {
   const found = new Set()
+  // Most tests load view/launch.js only to ask whether bubblewrap works here, which makes them no test of it. One that takes anything else from it still counts.
+  const text = source.replace(/^.*\{\s*probe\w+(?:\s*,\s*probe\w+)*\s*\}\s*(?:=|from)[^\n]*\blaunch\.js\b.*$/gm, '')
   for (const match of text.matchAll(/(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) found.add(match[1])
   for (const match of text.matchAll(/\bjoin\(([^()]*)\)/g)) {
     const parts = [...match[1].matchAll(/['"]([^'"]*)['"]/g)].map(part => part[1])
@@ -93,19 +97,29 @@ export function changedFiles(base) {
   const from = git(['merge-base', base, 'HEAD'])
   const top = git(['rev-parse', '--show-toplevel'])
   if (from === null || top === null) return null
-  const names = [...(git(['diff', '--name-only', from[0]]) ?? []), ...(git(['ls-files', '--others', '--exclude-standard', '--full-name', top[0]]) ?? [])]
-  return [...new Set(names)].map(name => relative(packageDir, join(top[0], name)))
+  const edited = git(['diff', '--name-only', from[0]])
+  const added = git(['ls-files', '--others', '--exclude-standard', '--full-name', top[0]])
+  if (edited === null || added === null) return null
+  return [...new Set([...edited, ...added])].map(name => relative(packageDir, join(top[0], name)))
+}
+
+/** The same names, for what differs from the content that run tested. */
+export function changedSince(record) {
+  const now = snapshot(packageDir)
+  const top = git(['rev-parse', '--show-toplevel'])
+  return now === null || top === null ? null : difference(record.files, now).map(name => relative(packageDir, join(top[0], name)))
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const record = process.argv[2] ? null : readRecord()
   const base = process.argv[2] ?? 'origin/staging'
-  const changed = changedFiles(base)
-  if (changed === null) { console.error(`affected-tests: no common commit with ${base}`); process.exit(2) }
+  const changed = record ? changedSince(record) : changedFiles(base)
+  if (changed === null) { console.error(`affected-tests: Git cannot compare with ${record ? 'the last full run' : base}`); process.exit(2) }
   const { tests, alone } = affected(changed, buildGraph())
   const docs = alone.filter(file => file.endsWith('.md'))
   if (docs.length > 0 && !tests.includes('test/docs-check.test.mjs')) tests.push('test/docs-check.test.mjs')
   const other = [...new Set(alone.map(file => /^\.\.\/(sandbox|native)\//.exec(file)?.[1]).filter(Boolean))]
-  console.error(`affected-tests: ${changed.length} changed file(s) since ${base}, ${tests.length} test file(s) picked`)
+  console.error(`affected-tests: ${changed.length} changed file(s) since ${record ? `the full run that passed at ${record.date}` : base}, ${tests.length} test file(s) picked`)
   for (const name of other) console.error(`affected-tests: packages/${name} changed too: run its own tests (pnpm --filter @codekalakaars/vajra-${name} test) and the full suite here`)
   const unseen = alone.filter(file => !docs.includes(file) && !/^\.\.\/(sandbox|native)\//.test(file))
   if (unseen.length > 0) console.error(`affected-tests: no test file loads: ${unseen.slice(0, 8).join(', ')}${unseen.length > 8 ? ` and ${unseen.length - 8} more` : ''}`)

@@ -2,7 +2,7 @@
 # Run vajra tests without overloading the machine, however many checkouts are testing at once (low priority; build first).
 #   scripts/run-suite.sh                     the whole suite: one at a time on this machine, 4 test files at once
 #   scripts/run-suite.sh <test files...>     a few files: does not wait for a full run
-#   scripts/run-suite.sh --changed [base]    the test files nearest to what changed since base (default origin/staging)
+#   scripts/run-suite.sh --changed [base]    the test files nearest to what changed since the whole suite last passed in this worktree, or since base (origin/staging when there is no such run)
 # Full runs share one lock. A run of at most 12 files takes one of 2 small slots instead and runs 2 files at once, so the worst case is 4 + 2 x 2 = 8 test files at once on the machine.
 # Watchdog: the idle timeout (default 600s) must stay above the 300s per-test timeout, or a merely slow test is mistaken for a hung one.
 set -uo pipefail
@@ -45,7 +45,8 @@ small=1
 if [ ${#files[@]} -eq 0 ] || [ ${#files[@]} -gt "$SMALL_FILES" ]; then small=0; fi
 # A pattern can stand for any number of files, so it counts as a full run.
 for file in "${files[@]}"; do case "$file" in *[*?[]*) small=0 ;; esac; done
-[ ${#files[@]} -eq 0 ] && files=("test/**/*.test.mjs")
+whole=0
+[ ${#files[@]} -eq 0 ] && whole=1 && files=("test/**/*.test.mjs")
 
 # Hold the machine-wide lock on a descriptor this supervisor keeps for the whole run (no flock parent to orphan it; the runner closes the descriptor before exec, so no descendant can hold the lock after we exit).
 if [ ! -d "$(dirname "$LOCK")" ]; then
@@ -80,6 +81,13 @@ close_lock="exec ${lockfd}>&-"
 
 log_file=$(mktemp "${TMPDIR:-/tmp}/.vajra-suite-log.XXXXXX") || exit 1
 marker_file=$(mktemp "${TMPDIR:-/tmp}/.vajra-suite-start.XXXXXX") || { rm -f "$log_file"; exit 1; }
+
+# What this run tests, for --changed afterwards. A stand-in runner tests nothing.
+note_file=""
+if [ "$whole" -eq 1 ] && [ -z "${VAJRA_SUITE_COMMAND:-}" ]; then
+  note_file=$(mktemp "${TMPDIR:-/tmp}/.vajra-suite-note.XXXXXX") || exit 1
+  node scripts/suite-record.mjs begin "$note_file" || { rm -f "$note_file"; note_file=""; }
+fi
 
 runner_pid=""
 tail_pid=""
@@ -215,7 +223,7 @@ cleanup_run() {
     fi
   fi
   if [ -n "$tail_pid" ]; then kill "$tail_pid" 2>/dev/null || true; fi
-  rm -f "$log_file" "$marker_file"
+  rm -f "$log_file" "$marker_file" ${note_file:+"$note_file"}
 }
 
 on_signal() {
@@ -278,4 +286,5 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 0.1
 done
 
+if [ -n "$note_file" ] && [ "$runner_status" -eq 0 ]; then node scripts/suite-record.mjs save "$note_file" || true; fi
 exit "$runner_status"
