@@ -45,8 +45,8 @@ function world(t) {
   return { root, home, project }
 }
 
-function runTraced({ home, project }, script, extra = []) {
-  const env = { ...process.env, HOME: home }
+function runTraced({ home, project }, script, extra = [], environment = {}) {
+  const env = { ...process.env, HOME: home, ...environment }
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
   delete env.XAUTHORITY
@@ -90,7 +90,8 @@ test('trace: exec and file events name what the session ran and wrote', { skip }
     `touch ${join(home, 'evil.txt')}`,
     'echo done',
   ].join('\n')
-  const result = runTraced({ home, project }, script)
+  // The system's own tools: a wrapper script for one of them earlier in PATH runs programs of its own, and each would be recorded too.
+  const result = runTraced({ home, project }, script, [], { PATH: '/usr/bin:/bin' })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /done/)
 
