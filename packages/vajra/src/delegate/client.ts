@@ -77,6 +77,7 @@ main().catch(error => finish(1, 'vajra-delegate: ' + error.message))
 export function writeDelegateShim(dir: string, node: string, socket?: string): void {
   writeFileSync(join(dir, 'delegate-client.mjs'), delegateClientSource(socket), { mode: 0o444 })
   const file = join(dir, 'vajra-delegate')
-  writeFileSync(file, `#!/bin/sh\nexec '${node.replace(/'/g, `'\\''`)}' "$(dirname "$0")/delegate-client.mjs" "$@"\n`)
+  // Node 22 warns about the proxy setting every session has, in the middle of what the agent reads.
+  writeFileSync(file, `#!/bin/sh\nexec '${node.replace(/'/g, `'\\''`)}' --no-warnings "$(dirname "$0")/delegate-client.mjs" "$@"\n`)
   chmodSync(file, 0o555)
 }

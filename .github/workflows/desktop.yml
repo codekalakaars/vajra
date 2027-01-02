@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
+          # The top package.json names pnpm, which setup-node would look for. This folder uses npm.
+          package-manager-cache: false
       # No install scripts: node-pty ships its Linux binaries, and these tests never start Electron.
       - run: npm ci --ignore-scripts
       - run: npm test
